@@ -1,0 +1,16 @@
+[package]
+name="clipx-ui"
+version="0.1.0"
+edition="2024"
+
+[dependencies]
+clipx-core={path="../clipx-core"}
+clipx-downloader={path="../clipx-downloader"}
+clipx-platform={path="../clipx-platform"}
+gpui="0.3"
+gpui-component="1.1"
+gpui-kit-assets={version="1.1", features=['bundled']}
+gpui_platform={version="0.3", features=['wayland', 'x11', 'font-kit']}
+async-channel="2"
+anyhow="1"
+gpui-base={version="1.1",default-features=false,features=["gpui-pre"]}

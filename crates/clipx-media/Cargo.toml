@@ -1,0 +1,8 @@
+[package]
+name="clipx-media"
+version="0.1.0"
+edition="2024"
+
+[dependencies]
+clipx-core={path="../clipx-core"}
+serde_json="1"
