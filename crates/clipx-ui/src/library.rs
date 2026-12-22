@@ -576,7 +576,7 @@ impl Screen {
                     .child(caption("·", p).flex_shrink_0())
                 })
                 .child(
-                    caption(format!("{:?}", j.state), p)
+                    caption(state_label(j.state), p)
                         .flex_shrink_0()
                         .text_color(if done {
                             p.ok
@@ -707,103 +707,117 @@ impl Screen {
                     let open_sc = if enter_enabled { "Enter" } else { "" };
                     m = m
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Open file", open_sc, p))
-                                .icon(icon("play").small())
-                                .accessibility_label("Open file")
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        w_open.update(cx, |s, cx| s.open_completed_job(id, w, cx));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-open-file"), open_sc, p)
+                            })
+                            .icon(icon("play").small())
+                            .accessibility_label(i18n::t("ctx-open-file"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_open.update(cx, |s, cx| s.open_completed_job(id, w, cx));
+                            }),
                         )
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Open containing folder", "", p)
+                                menu_row(i18n::t("ctx-open-folder"), "", p)
                             })
                             .icon(icon("folder-open").small())
-                            .accessibility_label("Open containing folder")
+                            .accessibility_label(i18n::t("ctx-open-folder"))
                             .on_click(move |_, _, _| clipx_platform::open(fold.clone())),
                         )
                         .separator()
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
-                                .icon(icon("copy").small())
-                                .accessibility_label("Copy URL")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Copy title", "", p))
-                                .icon(icon("copy").small())
-                                .accessibility_label("Copy title")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(t1.clone()))
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Copy file path", "", p))
-                                .icon(icon("copy").small())
-                                .accessibility_label("Copy file path")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(fp.clone()))
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Open source page", "", p))
-                                .icon(icon("external-link").small())
-                                .accessibility_label("Open source page")
-                                .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Rename", "F2", p))
-                                .icon(icon("pencil").small())
-                                .accessibility_label("Rename")
-                                .on_click(move |_, w, cx| {
-                                    let _ = w_rename.update(cx, |s, cx| {
-                                        s.selected = HashSet::from([id]);
-                                        s.edit(w, cx)
-                                    });
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-copy-url"), "Ctrl+C", p)
+                            })
+                            .icon(icon("copy").small())
+                            .accessibility_label(i18n::t("ctx-copy-url"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                            }),
                         )
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Properties", "Alt+Enter", p)
+                                menu_row(i18n::t("ctx-copy-title"), "", p)
+                            })
+                            .icon(icon("copy").small())
+                            .accessibility_label(i18n::t("ctx-copy-title"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(t1.clone()))
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-copy-path"), "", p)
+                            })
+                            .icon(icon("copy").small())
+                            .accessibility_label(i18n::t("ctx-copy-path"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(fp.clone()))
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-open-source"), "", p)
+                            })
+                            .icon(icon("external-link").small())
+                            .accessibility_label(i18n::t("ctx-open-source"))
+                            .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-rename"), "F2", p)
+                            })
+                            .icon(icon("pencil").small())
+                            .accessibility_label(i18n::t("ctx-rename"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_rename.update(cx, |s, cx| {
+                                    s.selected = HashSet::from([id]);
+                                    s.edit(w, cx)
+                                });
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-properties"), "Alt+Enter", p)
                             })
                             .icon(icon("info").small())
-                            .accessibility_label("Properties")
+                            .accessibility_label(i18n::t("ctx-properties"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
                             }),
                         )
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
-                                .icon(icon("terminal").small())
-                                .accessibility_label("View in Terminal")
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-view-in-terminal"), "", p)
+                            })
+                            .icon(icon("terminal").small())
+                            .accessibility_label(i18n::t("ctx-view-in-terminal"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                            }),
                         )
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Download again", "", p))
-                                .icon(icon("download").small())
-                                .accessibility_label("Download again")
-                                .on_click(move |_, w, cx| {
-                                    let _ = w_again.update(cx, |s, cx| {
-                                        s.page(Page::Downloads, w, cx);
-                                        set(&s.url, u3.clone(), w, cx);
-                                        s.inspect(w, cx);
-                                    });
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-download-again"), "", p)
+                            })
+                            .icon(icon("download").small())
+                            .accessibility_label(i18n::t("ctx-download-again"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_again.update(cx, |s, cx| {
+                                    s.page(Page::Downloads, w, cx);
+                                    set(&s.url, u3.clone(), w, cx);
+                                    s.inspect(w, cx);
+                                });
+                            }),
                         )
                         .separator()
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Remove from list", "Del", p)
+                                menu_row(i18n::t("ctx-remove-from-list"), "Del", p)
                             })
                             .icon(icon("trash").small())
-                            .accessibility_label("Remove from list")
+                            .accessibility_label(i18n::t("ctx-remove-from-list"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_remove.update(cx, |s, cx| {
                                     s.selected = HashSet::from([id]);
@@ -830,55 +844,64 @@ impl Screen {
                     let u2 = url.clone();
                     m = m
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Pause", "", p))
-                                .icon(icon("pause").small())
-                                .accessibility_label("Pause")
-                                .on_click(move |_, _, cx| {
-                                    let _ = w_pause.update(cx, |s, _| s.send(Request::Pause(id)));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-pause"), "", p)
+                            })
+                            .icon(icon("pause").small())
+                            .accessibility_label(i18n::t("ctx-pause"))
+                            .on_click(move |_, _, cx| {
+                                let _ = w_pause.update(cx, |s, _| s.send(Request::Pause(id)));
+                            }),
                         )
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Cancel", "", p))
-                                .icon(icon("circle-stop").small())
-                                .accessibility_label("Cancel")
-                                .on_click(move |_, _, cx| {
-                                    let _ = w_cancel.update(cx, |s, _| s.send(Request::Cancel(id)));
-                                }),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
-                                .icon(icon("copy").small())
-                                .accessibility_label("Copy URL")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Open source page", "", p))
-                                .icon(icon("external-link").small())
-                                .accessibility_label("Open source page")
-                                .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-cancel"), "", p)
+                            })
+                            .icon(icon("circle-stop").small())
+                            .accessibility_label(i18n::t("ctx-cancel"))
+                            .on_click(move |_, _, cx| {
+                                let _ = w_cancel.update(cx, |s, _| s.send(Request::Cancel(id)));
+                            }),
                         )
                         .separator()
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Properties", "Alt+Enter", p)
+                                menu_row(i18n::t("ctx-copy-url"), "Ctrl+C", p)
+                            })
+                            .icon(icon("copy").small())
+                            .accessibility_label(i18n::t("ctx-copy-url"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-open-source"), "", p)
+                            })
+                            .icon(icon("external-link").small())
+                            .accessibility_label(i18n::t("ctx-open-source"))
+                            .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-properties"), "Alt+Enter", p)
                             })
                             .icon(icon("info").small())
-                            .accessibility_label("Properties")
+                            .accessibility_label(i18n::t("ctx-properties"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
                             }),
                         )
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
-                                .icon(icon("terminal").small())
-                                .accessibility_label("View in Terminal")
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-view-in-terminal"), "", p)
+                            })
+                            .icon(icon("terminal").small())
+                            .accessibility_label(i18n::t("ctx-view-in-terminal"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                            }),
                         );
                 }
                 State::Queued => {
@@ -891,67 +914,73 @@ impl Screen {
                     let u1 = url.clone();
                     m = m
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Start now", "", p))
-                                .icon(icon("play").small())
-                                .accessibility_label("Start now")
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        w_start.update(cx, |s, _| s.send(Request::StartNow(id)));
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Move up", "", p))
-                                .icon(icon("chevron-up").small())
-                                .accessibility_label("Move up")
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        w_up.update(cx, |s, _| s.send(Request::MoveQueue(id, -1)));
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Move down", "", p))
-                                .icon(icon("chevron-down").small())
-                                .accessibility_label("Move down")
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        w_down.update(cx, |s, _| s.send(Request::MoveQueue(id, 1)));
-                                }),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
-                                .icon(icon("copy").small())
-                                .accessibility_label("Copy URL")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-start-now"), "", p)
+                            })
+                            .icon(icon("play").small())
+                            .accessibility_label(i18n::t("ctx-start-now"))
+                            .on_click(move |_, _, cx| {
+                                let _ = w_start.update(cx, |s, _| s.send(Request::StartNow(id)));
+                            }),
                         )
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Properties", "Alt+Enter", p)
+                                menu_row(i18n::t("ctx-move-up"), "", p)
+                            })
+                            .icon(icon("chevron-up").small())
+                            .accessibility_label(i18n::t("ctx-move-up"))
+                            .on_click(move |_, _, cx| {
+                                let _ = w_up.update(cx, |s, _| s.send(Request::MoveQueue(id, -1)));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-move-down"), "", p)
+                            })
+                            .icon(icon("chevron-down").small())
+                            .accessibility_label(i18n::t("ctx-move-down"))
+                            .on_click(move |_, _, cx| {
+                                let _ = w_down.update(cx, |s, _| s.send(Request::MoveQueue(id, 1)));
+                            }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-copy-url"), "Ctrl+C", p)
+                            })
+                            .icon(icon("copy").small())
+                            .accessibility_label(i18n::t("ctx-copy-url"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-properties"), "Alt+Enter", p)
                             })
                             .icon(icon("info").small())
-                            .accessibility_label("Properties")
+                            .accessibility_label(i18n::t("ctx-properties"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
                             }),
                         )
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
-                                .icon(icon("terminal").small())
-                                .accessibility_label("View in Terminal")
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-view-in-terminal"), "", p)
+                            })
+                            .icon(icon("terminal").small())
+                            .accessibility_label(i18n::t("ctx-view-in-terminal"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                            }),
                         )
                         .separator()
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Remove from queue", "Del", p)
+                                menu_row(i18n::t("ctx-remove-from-queue"), "Del", p)
                             })
                             .icon(icon("trash").small())
-                            .accessibility_label("Remove from queue")
+                            .accessibility_label(i18n::t("ctx-remove-from-queue"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_remove.update(cx, |s, cx| {
                                     s.selected = HashSet::from([id]);
@@ -968,37 +997,41 @@ impl Screen {
                     let w_remove = weak.clone();
                     let u1 = url.clone();
                     let err_msg = error_for_menu.clone();
-                    let resume_label = if matches!(state, State::Paused | State::Interrupted) {
-                        "Resume"
+                    let resume_key = if matches!(state, State::Paused | State::Interrupted) {
+                        "ctx-resume"
                     } else {
-                        "Retry"
+                        "ctx-retry"
                     };
                     m = m
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row(resume_label, "", p))
-                                .icon(icon("play").small())
-                                .accessibility_label(resume_label)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w_retry.update(cx, |s, _| s.send(Request::Resume(id)));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t(resume_key), "", p)
+                            })
+                            .icon(icon("play").small())
+                            .accessibility_label(i18n::t(resume_key))
+                            .on_click(move |_, _, cx| {
+                                let _ = w_retry.update(cx, |s, _| s.send(Request::Resume(id)));
+                            }),
                         )
                         .separator()
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
-                                .icon(icon("copy").small())
-                                .accessibility_label("Copy URL")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-copy-url"), "Ctrl+C", p)
+                            })
+                            .icon(icon("copy").small())
+                            .accessibility_label(i18n::t("ctx-copy-url"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                            }),
                         )
                         .when(!err_msg.is_empty(), |menu| {
                             let err_msg = err_msg.clone();
                             menu.item(
                                 PopupMenuItem::element(move |_, _| {
-                                    menu_row("View error details", "", p)
+                                    menu_row(i18n::t("ctx-view-error"), "", p)
                                 })
                                 .icon(icon("circle-alert").small())
-                                .accessibility_label("View error details")
+                                .accessibility_label(i18n::t("ctx-view-error"))
                                 .on_click(move |_, _, cx| {
                                     let _ = w_err.update(cx, |s, cx| {
                                         s.error = err_msg.clone();
@@ -1009,30 +1042,31 @@ impl Screen {
                         })
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Properties", "Alt+Enter", p)
+                                menu_row(i18n::t("ctx-properties"), "Alt+Enter", p)
                             })
                             .icon(icon("info").small())
-                            .accessibility_label("Properties")
+                            .accessibility_label(i18n::t("ctx-properties"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
                             }),
                         )
                         .item(
-                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
-                                .icon(icon("terminal").small())
-                                .accessibility_label("View in Terminal")
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
-                                }),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("ctx-view-in-terminal"), "", p)
+                            })
+                            .icon(icon("terminal").small())
+                            .accessibility_label(i18n::t("ctx-view-in-terminal"))
+                            .on_click(move |_, w, cx| {
+                                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                            }),
                         )
                         .separator()
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row("Remove from list", "Del", p)
+                                menu_row(i18n::t("ctx-remove-from-list"), "Del", p)
                             })
                             .icon(icon("trash").small())
-                            .accessibility_label("Remove from list")
+                            .accessibility_label(i18n::t("ctx-remove-from-list"))
                             .on_click(move |_, w, cx| {
                                 let _ = w_remove.update(cx, |s, cx| {
                                     s.selected = HashSet::from([id]);

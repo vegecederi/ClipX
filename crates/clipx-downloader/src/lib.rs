@@ -160,7 +160,7 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
             }
         });
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let (send, recv) = async_channel::unbounded();
         rt.spawn(clipx_platform::tray(send));

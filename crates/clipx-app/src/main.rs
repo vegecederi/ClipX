@@ -1,4 +1,10 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    clipx_platform::init_platform();
     if std::env::args()
         .skip(1)
         .any(|arg| arg == "--version" || arg == "-V")

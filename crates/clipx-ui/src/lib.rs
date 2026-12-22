@@ -39,7 +39,8 @@ actions!(
         NextJob,
         PreviousJob,
         OpenSelected,
-        ShowProperties
+        ShowProperties,
+        ShowWindowMenu
     ]
 );
 struct AppController {
@@ -377,6 +378,7 @@ pub fn run(client: Client) {
                 KeyBinding::new("up", PreviousJob, Some("ClipX")),
                 KeyBinding::new("enter", OpenSelected, Some("ClipX")),
                 KeyBinding::new("alt-enter", ShowProperties, Some("ClipX")),
+                KeyBinding::new("alt-space", ShowWindowMenu, Some("ClipX")),
             ]);
             let seen_history = client
                 .jobs
@@ -1170,7 +1172,11 @@ impl Screen {
                 s.inspect_mode = InspectMode::Smart;
                 s.smart_url = Some(norm);
                 s.loading = true;
-                s.notice = Some("Smart download · Fetching metadata…".into());
+                s.notice = Some(format!(
+                    "{} · {}…",
+                    i18n::t("action-smart-download"),
+                    i18n::t("status-extracting")
+                ));
                 s.send(Request::Inspect(text));
                 cx.notify();
             });
@@ -1332,12 +1338,10 @@ fn build_download_menu(weak: WeakEntity<Screen>, menu: PopupMenu, p: Palette) ->
                     .child(
                         row()
                             .w_full()
-                            .justify_between()
-                            .gap_3()
+                            .justify_start()
+                            .gap(px(6.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .font_family(UI_FONT)
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1362,12 +1366,10 @@ fn build_download_menu(weak: WeakEntity<Screen>, menu: PopupMenu, p: Palette) ->
                     .child(
                         row()
                             .w_full()
-                            .justify_between()
-                            .gap_3()
+                            .justify_start()
+                            .gap(px(6.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .font_family(UI_FONT)
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1381,7 +1383,7 @@ fn build_download_menu(weak: WeakEntity<Screen>, menu: PopupMenu, p: Palette) ->
                                     .text_color(p.dim),
                             ),
                     )
-                    .child(caption("Configure format, quality & folder", p).text_size(px(11.)))
+                    .child(caption(i18n::t("action-custom-download-desc"), p).text_size(px(11.)))
             })
             .accessibility_label(i18n::t("action-custom-download"))
             .on_click(move |_, w, cx| {
@@ -1421,7 +1423,8 @@ impl Screen {
                 .tab_stop(true)
                 .focus(|d| d.border_1().border_color(p.text))
                 .tooltip(|w, cx| {
-                    gpui_component::tooltip::Tooltip::new("Smart download").build(w, cx)
+                    gpui_component::tooltip::Tooltip::new(i18n::t("action-smart-download"))
+                        .build(w, cx)
                 })
                 .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
                     s.hovered_new_main = *hovered;
@@ -2623,6 +2626,9 @@ impl Render for Screen {
                     {
                         s.show_properties(id, w, cx);
                     }
+                }))
+                .on_action(cx.listener(|_, _: &ShowWindowMenu, _, _| {
+                    clipx_platform::show_native_window_menu_at_cursor();
                 }))
             })
             .when(

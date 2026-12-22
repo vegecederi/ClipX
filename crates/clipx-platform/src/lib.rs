@@ -3,6 +3,113 @@ use std::{
     process::Stdio,
 };
 use tokio::process::{Child, Command};
+
+/// Performs one-time platform initialization (e.g. AppUserModelID on Windows, process name on Linux).
+pub fn init_platform() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe {
+            libc::prctl(libc::PR_SET_NAME, c"ClipX".as_ptr(), 0, 0, 0);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        let id: Vec<u16> = "vegecederi.ClipX\0".encode_utf16().collect();
+        unsafe {
+            let _ = SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+        }
+    }
+}
+
+/// Opens the native Win32 window system menu (Restore/Move/Size/Minimize/Maximize/Close)
+/// at the current cursor position on Windows. Returns `true` if handled natively.
+pub fn show_native_window_menu_at_cursor() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnableMenuItem, GetActiveWindow, GetCursorPos, GetForegroundWindow, GetSystemMenu,
+            IsZoomed, MF_BYCOMMAND, MF_DISABLED, MF_ENABLED, MF_GRAYED, PostMessageW, SC_MAXIMIZE,
+            SC_MOVE, SC_RESTORE, SC_SIZE, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+            TPM_TOPALIGN, TrackPopupMenuEx, WM_SYSCOMMAND,
+        };
+        unsafe {
+            let mut hwnd = GetActiveWindow();
+            if hwnd.is_null() {
+                hwnd = GetForegroundWindow();
+            }
+            if hwnd.is_null() {
+                return false;
+            }
+            let hmenu = GetSystemMenu(hwnd, 0);
+            if hmenu.is_null() {
+                return false;
+            }
+            let zoomed = IsZoomed(hwnd) != 0;
+            EnableMenuItem(
+                hmenu,
+                SC_RESTORE,
+                MF_BYCOMMAND
+                    | if zoomed {
+                        MF_ENABLED
+                    } else {
+                        MF_GRAYED | MF_DISABLED
+                    },
+            );
+            EnableMenuItem(
+                hmenu,
+                SC_MAXIMIZE,
+                MF_BYCOMMAND
+                    | if zoomed {
+                        MF_GRAYED | MF_DISABLED
+                    } else {
+                        MF_ENABLED
+                    },
+            );
+            EnableMenuItem(
+                hmenu,
+                SC_MOVE,
+                MF_BYCOMMAND
+                    | if zoomed {
+                        MF_GRAYED | MF_DISABLED
+                    } else {
+                        MF_ENABLED
+                    },
+            );
+            EnableMenuItem(
+                hmenu,
+                SC_SIZE,
+                MF_BYCOMMAND
+                    | if zoomed {
+                        MF_GRAYED | MF_DISABLED
+                    } else {
+                        MF_ENABLED
+                    },
+            );
+            let mut pt = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut pt) == 0 {
+                return false;
+            }
+            let cmd = TrackPopupMenuEx(
+                hmenu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                hwnd,
+                std::ptr::null(),
+            );
+            if cmd != 0 {
+                PostMessageW(hwnd, WM_SYSCOMMAND, cmd as usize, 0);
+            }
+            true
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
 pub fn directories() -> (PathBuf, PathBuf) {
     let home = dirs::home_dir().unwrap_or_default();
     (
@@ -164,9 +271,13 @@ impl Drop for Process {
                 libc::kill(-(id as i32), libc::SIGKILL);
             }
             #[cfg(windows)]
-            let _ = std::process::Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &id.to_string()])
-                .status();
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &id.to_string()])
+                    .creation_flags(0x08000000)
+                    .status();
+            }
             let _ = self.0.start_kill();
         }
     }
@@ -240,6 +351,137 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
         Ok(_handle) => std::future::pending::<()>().await,
         Err(e) => eprintln!("StatusNotifier unavailable: {e}"),
     }
+}
+
+#[cfg(target_os = "windows")]
+pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_STRING, MSG,
+        RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    };
+
+    const TRAY_MSG: u32 = WM_APP + 1;
+    const CMD_SHOW: u32 = 1001;
+    const CMD_QUIT: u32 = 1002;
+    static TRAY_TX: OnceLock<async_channel::Sender<TrayEvent>> = OnceLock::new();
+    let _ = TRAY_TX.set(tx);
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == TRAY_MSG {
+            let ev = (lparam & 0xffff) as u32;
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                if let Some(tx) = TRAY_TX.get() {
+                    let _ = tx.try_send(TrayEvent::Show);
+                }
+                return 0;
+            }
+            if ev == WM_RBUTTONUP {
+                unsafe {
+                    let hmenu = CreatePopupMenu();
+                    if !hmenu.is_null() {
+                        let show_w: Vec<u16> = format!("{}\0", clipx_core::i18n::t("tray-show"))
+                            .encode_utf16()
+                            .collect();
+                        let quit_w: Vec<u16> = format!("{}\0", clipx_core::i18n::t("tray-quit"))
+                            .encode_utf16()
+                            .collect();
+                        AppendMenuW(hmenu, MF_STRING, CMD_SHOW as usize, show_w.as_ptr());
+                        AppendMenuW(hmenu, MF_STRING, CMD_QUIT as usize, quit_w.as_ptr());
+                        let mut pt = POINT { x: 0, y: 0 };
+                        GetCursorPos(&mut pt);
+                        SetForegroundWindow(hwnd);
+                        let cmd = TrackPopupMenuEx(
+                            hmenu,
+                            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                            pt.x,
+                            pt.y,
+                            hwnd,
+                            std::ptr::null(),
+                        ) as u32;
+                        DestroyMenu(hmenu);
+                        if let Some(tx) = TRAY_TX.get() {
+                            if cmd == CMD_SHOW {
+                                let _ = tx.try_send(TrayEvent::Show);
+                            } else if cmd == CMD_QUIT {
+                                let _ = tx.try_send(TrayEvent::Quit);
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    std::thread::spawn(move || unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let class_name: Vec<u16> = "ClipXTrayWindow\0".encode_utf16().collect();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: class_name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            eprintln!("Windows tray window creation failed");
+            return;
+        }
+        let mut hicon = LoadIconW(hinstance, 1 as *const u16);
+        if hicon.is_null() {
+            hicon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+        }
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = TRAY_MSG;
+        nid.hIcon = hicon;
+        let tip: Vec<u16> = "ClipX\0".encode_utf16().collect();
+        let len = tip.len().min(nid.szTip.len());
+        nid.szTip[..len].copy_from_slice(&tip[..len]);
+        if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
+            eprintln!("Windows Shell_NotifyIconW(NIM_ADD) failed");
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    });
+    std::future::pending::<()>().await;
 }
 
 /// Guards the single-instance IPC endpoint and cleans it up on exit.

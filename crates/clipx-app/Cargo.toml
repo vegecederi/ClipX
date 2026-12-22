@@ -7,7 +7,11 @@ repository="https://github.com/vegecederi/ClipX"
 
 [dependencies]
 clipx-core={path="../clipx-core"}
+clipx-platform={path="../clipx-platform"}
 clipx-ui={path="../clipx-ui"}
 clipx-downloader={path="../clipx-downloader"}
 tracing-subscriber="0.3"
 tokio={version="1",features=["rt-multi-thread"]}
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource="0.1"

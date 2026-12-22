@@ -381,7 +381,7 @@ fn win_btn(
 
 pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement {
     let max = w.is_maximized();
-    TitleBar::new()
+    let bar = TitleBar::new()
         .bg(p.rail)
         .border_color(p.line)
         .rounded_tl(radii.top_left)
@@ -394,13 +394,26 @@ pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement
                 .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
                 .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
                 .child(
-                    caption(app_version_display(), p)
-                        .text_size(px(11.))
-                        .border_1()
-                        .border_color(p.line)
-                        .rounded(px(4.))
-                        .px_1()
-                        .bg(p.rail),
+                    row()
+                        .gap(px(4.))
+                        .child(
+                            caption(app_version_short(), p)
+                                .text_size(px(11.))
+                                .border_1()
+                                .border_color(p.line)
+                                .rounded(px(4.))
+                                .px(px(5.))
+                                .bg(p.rail),
+                        )
+                        .child(
+                            caption(APP_CHANNEL, p)
+                                .text_size(px(11.))
+                                .border_1()
+                                .border_color(p.line)
+                                .rounded(px(4.))
+                                .px(px(5.))
+                                .bg(p.rail),
+                        ),
                 ),
         )
         .when(cfg!(target_os = "linux"), |bar| {
@@ -423,5 +436,13 @@ pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement
                         close(w, cx)
                     })),
             )
+        });
+    div()
+        .w_full()
+        .when(cfg!(target_os = "windows"), |d| {
+            d.on_mouse_up(MouseButton::Right, |_, _, _| {
+                clipx_platform::show_native_window_menu_at_cursor();
+            })
         })
+        .child(bar)
 }
