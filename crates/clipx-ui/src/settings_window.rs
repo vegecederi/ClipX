@@ -122,8 +122,8 @@ impl Default for SettingsUiState {
     fn default() -> Self {
         Self {
             category: SettingsCategory::General,
-            appearance_open: true,
-            advanced_open: true,
+            appearance_open: false,
+            advanced_open: false,
         }
     }
 }
@@ -231,15 +231,21 @@ impl SettingsView {
         } else {
             self.category == cat
         };
+        let tip_label = cat.label();
         row()
             .id(SharedString::from(format!("cat-{cat:?}")))
             .w_full()
             .h(px(32.))
-            .pl(px(if indent { 30. } else { 10. }))
+            .pl(px(10.))
             .pr(px(8.))
             .gap(px(8.))
             .rounded(px(6.))
             .cursor_pointer()
+            .when(indent, |d| {
+                d.tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip_label.clone()).build(w, cx)
+                })
+            })
             .bg(if is_sel && !has_children.is_some() {
                 p.selected
             } else {
@@ -337,8 +343,14 @@ impl Render for SettingsView {
                 cx,
             ));
             if open {
+                let mut sub_list = col()
+                    .ml(px(17.))
+                    .pl(px(6.))
+                    .gap(px(2.))
+                    .border_l_1()
+                    .border_color(p.line);
                 if show(SettingsCategory::ThemeSub) {
-                    tree = tree.child(self.nav_row(
+                    sub_list = sub_list.child(self.nav_row(
                         SettingsCategory::ThemeSub,
                         true,
                         None,
@@ -348,7 +360,7 @@ impl Render for SettingsView {
                     ));
                 }
                 if show(SettingsCategory::MetaSub) {
-                    tree = tree.child(self.nav_row(
+                    sub_list = sub_list.child(self.nav_row(
                         SettingsCategory::MetaSub,
                         true,
                         None,
@@ -358,7 +370,7 @@ impl Render for SettingsView {
                     ));
                 }
                 if show(SettingsCategory::StatusBarSub) {
-                    tree = tree.child(self.nav_row(
+                    sub_list = sub_list.child(self.nav_row(
                         SettingsCategory::StatusBarSub,
                         true,
                         None,
@@ -367,6 +379,7 @@ impl Render for SettingsView {
                         cx,
                     ));
                 }
+                tree = tree.child(sub_list);
             }
         }
         if show(SettingsCategory::Downloads) {
@@ -390,8 +403,14 @@ impl Render for SettingsView {
                 cx,
             ));
             if open {
+                let mut sub_list = col()
+                    .ml(px(17.))
+                    .pl(px(6.))
+                    .gap(px(2.))
+                    .border_l_1()
+                    .border_color(p.line);
                 if show(SettingsCategory::BehaviorSub) {
-                    tree = tree.child(self.nav_row(
+                    sub_list = sub_list.child(self.nav_row(
                         SettingsCategory::BehaviorSub,
                         true,
                         None,
@@ -401,7 +420,7 @@ impl Render for SettingsView {
                     ));
                 }
                 if show(SettingsCategory::PostProcSub) {
-                    tree = tree.child(self.nav_row(
+                    sub_list = sub_list.child(self.nav_row(
                         SettingsCategory::PostProcSub,
                         true,
                         None,
@@ -411,7 +430,7 @@ impl Render for SettingsView {
                     ));
                 }
                 if show(SettingsCategory::ToolsSub) {
-                    tree = tree.child(self.nav_row(
+                    sub_list = sub_list.child(self.nav_row(
                         SettingsCategory::ToolsSub,
                         true,
                         None,
@@ -420,6 +439,7 @@ impl Render for SettingsView {
                         cx,
                     ));
                 }
+                tree = tree.child(sub_list);
             }
         }
         if show(SettingsCategory::Terminal) {
@@ -429,6 +449,8 @@ impl Render for SettingsView {
             tree = tree.child(self.nav_row(SettingsCategory::About, false, None, p, reduce, cx));
         }
 
+        let has_query = !self.search.read(cx).value().trim().is_empty();
+        let clear_tip = i18n::t("tip-clear-search");
         let sidebar = col()
             .w(px(216.))
             .flex_shrink_0()
@@ -439,19 +461,51 @@ impl Render for SettingsView {
             .p_3()
             .gap_2()
             .child(
-                div()
+                row()
                     .w_full()
+                    .gap(px(2.))
+                    .pr(px(3.))
+                    .items_center()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(p.line)
                     .bg(p.bg)
                     .child(
-                        Input::new(&self.search)
-                            .small()
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false),
-                    ),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.search)
+                                .small()
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false),
+                        ),
+                    )
+                    .when(has_query, |d| {
+                        d.child(
+                            div()
+                                .id("settings-search-clear")
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(p.dim)
+                                .hover(|d| d.bg(p.hover).text_color(p.text))
+                                .tooltip(move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(clear_tip.clone())
+                                        .build(w, cx)
+                                })
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.search.update(cx, |inp, cx| {
+                                        inp.set_value(String::new(), w, cx);
+                                        inp.focus(w, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(icon("x").size(px(12.))),
+                        )
+                    }),
             )
             .child(tree);
 

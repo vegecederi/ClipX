@@ -4,6 +4,63 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
+/// Converts a UTC Unix timestamp (seconds) into a pseudo-Unix timestamp shifted by the
+/// system's local timezone offset (including DST rules for that timestamp).
+/// Use strictly for display and calendar-day grouping; keep stored timestamps in UTC.
+pub fn utc_to_local_secs(utc_secs: i64) -> i64 {
+    #[cfg(unix)]
+    {
+        let t = utc_secs as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let res = unsafe { libc::localtime_r(&t, &mut tm) };
+        if res.is_null() {
+            return utc_secs;
+        }
+        utc_secs.saturating_add(tm.tm_gmtoff as i64)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows_sys::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+        };
+        const WINDOWS_TICK_DIFF: i64 = 11_644_473_600;
+        const TICKS_PER_SEC: i64 = 10_000_000;
+        let Some(ticks) = utc_secs
+            .checked_add(WINDOWS_TICK_DIFF)
+            .and_then(|s| s.checked_mul(TICKS_PER_SEC))
+            .filter(|&v| v >= 0)
+        else {
+            return utc_secs;
+        };
+        let ft_utc = FILETIME {
+            dwLowDateTime: (ticks as u64) as u32,
+            dwHighDateTime: ((ticks as u64) >> 32) as u32,
+        };
+        unsafe {
+            let mut st_utc: SYSTEMTIME = std::mem::zeroed();
+            if FileTimeToSystemTime(&ft_utc, &mut st_utc) == 0 {
+                return utc_secs;
+            }
+            let mut st_local: SYSTEMTIME = std::mem::zeroed();
+            if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st_utc, &mut st_local) == 0 {
+                return utc_secs;
+            }
+            let mut ft_local: FILETIME = std::mem::zeroed();
+            if SystemTimeToFileTime(&st_local, &mut ft_local) == 0 {
+                return utc_secs;
+            }
+            let local_ticks =
+                ((ft_local.dwHighDateTime as u64) << 32) | (ft_local.dwLowDateTime as u64);
+            (local_ticks as i64 / TICKS_PER_SEC) - WINDOWS_TICK_DIFF
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        utc_secs
+    }
+}
+
 /// Performs one-time platform initialization (e.g. AppUserModelID on Windows, process name on Linux).
 pub fn init_platform() {
     #[cfg(target_os = "linux")]
@@ -198,6 +255,34 @@ pub fn resolve_executable_path(dir: &Path, override_path: &Path, name: &str) -> 
     }
     None
 }
+
+/// Detects an installed or bundled JavaScript runtime compatible with yt-dlp's EJS
+/// challenge solver, preferring Deno as recommended by yt-dlp, then Node.js, Bun, and QuickJS.
+pub fn detect_js_runtime(dir: &Path) -> Option<(&'static str, PathBuf)> {
+    let candidates: &[(&str, &str)] = &[
+        ("deno", "deno"),
+        ("node", "node"),
+        ("bun", "bun"),
+        ("quickjs", "qjs"),
+    ];
+    for &(runtime, bin) in candidates {
+        if let Some(p) = resolve_executable_path(dir, Path::new(""), bin) {
+            return Some((runtime, p));
+        }
+        // Also check common per-user Deno installation directory (~/.deno/bin/deno).
+        if runtime == "deno" {
+            let exe = format!("deno{}", std::env::consts::EXE_SUFFIX);
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+            if let Some(home) = home {
+                let p = PathBuf::from(home).join(".deno").join("bin").join(exe);
+                if p.is_file() {
+                    return Some((runtime, p));
+                }
+            }
+        }
+    }
+    None
+}
 pub fn is_system_managed_binary(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -304,6 +389,12 @@ pub fn open(path: PathBuf) {
         }
     });
 }
+/// Single entry point for playing a local media file.
+/// Currently delegates to the OS default player; structured as a single hook
+/// so a future built-in ClipX player can replace or supplement it cleanly.
+pub fn play_media(path: PathBuf) {
+    open(path);
+}
 pub fn notify(title: String, message: String) {
     std::thread::spawn(move || {
         let _ = notify_rust::Notification::new()
@@ -316,6 +407,9 @@ pub fn notify(title: String, message: String) {
 #[derive(Debug, Clone, Copy)]
 pub enum TrayEvent {
     Show,
+    SmartDownload,
+    CustomDownload,
+    Settings,
     Quit,
 }
 #[cfg(target_os = "linux")]
@@ -344,22 +438,24 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
             let _ = self.0.try_send(TrayEvent::Show);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            [
-                (clipx_core::i18n::t("tray-show"), TrayEvent::Show),
-                (clipx_core::i18n::t("tray-quit"), TrayEvent::Quit),
-            ]
-            .into_iter()
-            .map(|(label, ev)| {
+            let item = |key: &str, ev: TrayEvent| -> ksni::MenuItem<Self> {
                 StandardItem {
-                    label,
+                    label: clipx_core::i18n::t(key),
                     activate: Box::new(move |t: &mut Self| {
                         let _ = t.0.try_send(ev);
                     }),
                     ..Default::default()
                 }
                 .into()
-            })
-            .collect()
+            };
+            vec![
+                item("tray-show", TrayEvent::Show),
+                item("action-smart-download", TrayEvent::SmartDownload),
+                item("action-custom-download", TrayEvent::CustomDownload),
+                item("nav-settings", TrayEvent::Settings),
+                ksni::MenuItem::Separator,
+                item("tray-quit", TrayEvent::Quit),
+            ]
         }
     }
     match Tray(tx).spawn().await {
@@ -378,15 +474,18 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_STRING, MSG,
-        RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
-        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR,
+        MF_STRING, MSG, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
     };
 
     const TRAY_MSG: u32 = WM_APP + 1;
     const CMD_SHOW: u32 = 1001;
-    const CMD_QUIT: u32 = 1002;
+    const CMD_SMART: u32 = 1002;
+    const CMD_CUSTOM: u32 = 1003;
+    const CMD_SETTINGS: u32 = 1004;
+    const CMD_QUIT: u32 = 1005;
     static TRAY_TX: OnceLock<async_channel::Sender<TrayEvent>> = OnceLock::new();
     let _ = TRAY_TX.set(tx);
 
@@ -408,13 +507,21 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
                 unsafe {
                     let hmenu = CreatePopupMenu();
                     if !hmenu.is_null() {
-                        let show_w: Vec<u16> = format!("{}\0", clipx_core::i18n::t("tray-show"))
-                            .encode_utf16()
-                            .collect();
-                        let quit_w: Vec<u16> = format!("{}\0", clipx_core::i18n::t("tray-quit"))
-                            .encode_utf16()
-                            .collect();
+                        let to_wide = |key: &str| -> Vec<u16> {
+                            format!("{}\0", clipx_core::i18n::t(key))
+                                .encode_utf16()
+                                .collect()
+                        };
+                        let show_w = to_wide("tray-show");
+                        let smart_w = to_wide("action-smart-download");
+                        let custom_w = to_wide("action-custom-download");
+                        let settings_w = to_wide("nav-settings");
+                        let quit_w = to_wide("tray-quit");
                         AppendMenuW(hmenu, MF_STRING, CMD_SHOW as usize, show_w.as_ptr());
+                        AppendMenuW(hmenu, MF_STRING, CMD_SMART as usize, smart_w.as_ptr());
+                        AppendMenuW(hmenu, MF_STRING, CMD_CUSTOM as usize, custom_w.as_ptr());
+                        AppendMenuW(hmenu, MF_STRING, CMD_SETTINGS as usize, settings_w.as_ptr());
+                        AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
                         AppendMenuW(hmenu, MF_STRING, CMD_QUIT as usize, quit_w.as_ptr());
                         let mut pt = POINT { x: 0, y: 0 };
                         GetCursorPos(&mut pt);
@@ -429,10 +536,23 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
                         ) as u32;
                         DestroyMenu(hmenu);
                         if let Some(tx) = TRAY_TX.get() {
-                            if cmd == CMD_SHOW {
-                                let _ = tx.try_send(TrayEvent::Show);
-                            } else if cmd == CMD_QUIT {
-                                let _ = tx.try_send(TrayEvent::Quit);
+                            match cmd {
+                                CMD_SHOW => {
+                                    let _ = tx.try_send(TrayEvent::Show);
+                                }
+                                CMD_SMART => {
+                                    let _ = tx.try_send(TrayEvent::SmartDownload);
+                                }
+                                CMD_CUSTOM => {
+                                    let _ = tx.try_send(TrayEvent::CustomDownload);
+                                }
+                                CMD_SETTINGS => {
+                                    let _ = tx.try_send(TrayEvent::Settings);
+                                }
+                                CMD_QUIT => {
+                                    let _ = tx.try_send(TrayEvent::Quit);
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -676,6 +796,32 @@ mod tests {
         assert!(matches!(ev, TrayEvent::Show));
 
         drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn utc_to_local_secs_returns_plausible_offset() {
+        let sample = 1_797_897_600_i64; // 2026-12-22 00:00:00 UTC
+        let local = utc_to_local_secs(sample);
+        // Valid civil timezones on Earth fall within UTC-12..=UTC+14.
+        let offset = local - sample;
+        assert!(
+            (-12 * 3600..=14 * 3600).contains(&offset),
+            "Unexpected timezone offset: {offset}s"
+        );
+    }
+
+    #[test]
+    fn detects_bundled_deno_before_other_js_runtimes() {
+        let dir = std::env::temp_dir().join(format!("clipx-jsrt-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = dir.join(format!("node{}", std::env::consts::EXE_SUFFIX));
+        let deno = dir.join(format!("deno{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&node, b"stub").unwrap();
+        assert_eq!(detect_js_runtime(&dir).map(|(r, _)| r), Some("node"));
+        std::fs::write(&deno, b"stub").unwrap();
+        assert_eq!(detect_js_runtime(&dir).map(|(r, _)| r), Some("deno"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

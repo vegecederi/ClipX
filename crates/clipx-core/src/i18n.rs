@@ -413,6 +413,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -511,6 +514,9 @@ mod tests {
 
     #[test]
     fn pluralization_and_fallback_work_in_both_locales() {
+        let _guard = super::TEST_LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_locale(Locale::EnUs);
         assert_eq!(
             t_args("active-downloads", &[("count", 1usize.into())]),
@@ -519,6 +525,14 @@ mod tests {
         assert_eq!(
             t_args("active-downloads", &[("count", 3usize.into())]),
             "3 active downloads"
+        );
+        assert_eq!(
+            t_args("playlist-items-count", &[("count", 1usize.into())]),
+            "1 item"
+        );
+        assert_eq!(
+            t_args("playlist-items-count", &[("count", 2usize.into())]),
+            "2 items"
         );
 
         set_locale(Locale::PtBr);
@@ -529,6 +543,14 @@ mod tests {
         assert_eq!(
             t_args("active-downloads", &[("count", 3usize.into())]),
             "3 downloads ativos"
+        );
+        assert_eq!(
+            t_args("playlist-items-count", &[("count", 1usize.into())]),
+            "1 item"
+        );
+        assert_eq!(
+            t_args("playlist-items-count", &[("count", 2usize.into())]),
+            "2 itens"
         );
         assert_eq!(t("nav-settings"), "Configurações");
     }
@@ -557,6 +579,9 @@ mod tests {
 
     #[test]
     fn localized_number_parsing_accepts_pt_br_and_en_us() {
+        let _guard = super::TEST_LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_locale(Locale::PtBr);
         assert_eq!(parse_localized_f64("12,5"), Some(12.5));
         assert_eq!(parse_localized_f64("12.5"), Some(12.5));

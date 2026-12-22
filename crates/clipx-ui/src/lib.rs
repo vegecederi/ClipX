@@ -1,4 +1,5 @@
 mod design;
+mod download_window;
 mod library;
 mod panel;
 mod settings;
@@ -13,7 +14,7 @@ use gpui_component::{
     Disableable, Icon, Root, Sizable, Theme, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
 };
 use std::{
@@ -55,9 +56,12 @@ struct AppController {
     window: Option<WindowHandle<Root>>,
     settings_window: Option<WindowHandle<Root>>,
     settings_ui: settings_window::SettingsUiState,
+    download_window: Option<WindowHandle<Root>>,
+    download_view: Option<WeakEntity<download_window::NewDownloadView>>,
     screen: Option<WeakEntity<Screen>>,
     opening: bool,
     pending_quit_confirm: bool,
+    pending_tray_download: Option<InspectMode>,
 }
 impl Global for AppController {}
 
@@ -232,15 +236,24 @@ fn show_or_open_window(cx: &mut App) {
                 Ok(handle) => {
                     controller.window = Some(handle);
                     let confirm_quit = std::mem::take(&mut controller.pending_quit_confirm);
+                    let pending_dl = controller.pending_tray_download.take();
+                    let screen_weak = controller.screen.clone();
                     #[cfg(not(target_os = "linux"))]
                     cx.activate(true);
                     if confirm_quit {
                         open_quit_dialog(handle, cx);
+                    } else if let (Some(mode), Some(screen)) = (pending_dl, screen_weak) {
+                        let _ = handle.update(cx, |_, w, cx| {
+                            let _ = screen.update(cx, |s, cx| {
+                                s.launch_from_clipboard(mode, w, cx);
+                            });
+                        });
                     }
                 }
                 Err(e) => {
                     controller.screen = None;
                     controller.pending_quit_confirm = false;
+                    controller.pending_tray_download = None;
                     eprintln!("Could not open ClipX window: {e:#}");
                 }
             }
@@ -294,10 +307,42 @@ fn theme(s: &Settings, w: &mut Window, cx: &mut App) {
     }
 }
 
+fn dispatch_tray_download(mode: InspectMode, cx: &mut App) {
+    let existing = {
+        let c = cx.global::<AppController>();
+        (c.window, c.screen.clone())
+    };
+    if let (Some(handle), Some(screen)) = existing
+        && handle
+            .update(cx, |_, w, cx| {
+                #[cfg(not(target_os = "linux"))]
+                cx.activate(true);
+                w.activate_window();
+                let _ = screen.update(cx, |s, cx| {
+                    s.launch_from_clipboard(mode, w, cx);
+                });
+            })
+            .is_ok()
+    {
+        return;
+    }
+    cx.global_mut::<AppController>().pending_tray_download = Some(mode);
+    show_or_open_window(cx);
+}
+
 fn dispatch_app_event(event: Event, cx: &mut App) {
     match event {
         Event::Tray(TrayEvent::Show) => {
             show_or_open_window(cx);
+        }
+        Event::Tray(TrayEvent::SmartDownload) => {
+            dispatch_tray_download(InspectMode::Smart, cx);
+        }
+        Event::Tray(TrayEvent::CustomDownload) => {
+            dispatch_tray_download(InspectMode::Manual, cx);
+        }
+        Event::Tray(TrayEvent::Settings) => {
+            settings_window::open_settings_window(cx);
         }
         Event::Tray(TrayEvent::Quit) => {
             request_quit(cx);
@@ -408,9 +453,12 @@ pub fn run(client: Client) {
                 window: None,
                 settings_window: None,
                 settings_ui: settings_window::SettingsUiState::default(),
+                download_window: None,
+                download_view: None,
                 screen: None,
                 opening: false,
                 pending_quit_confirm: false,
+                pending_tray_download: None,
             });
             show_or_open_window(cx);
             cx.spawn(async move |cx| {
@@ -516,6 +564,7 @@ impl Page {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum InspectMode {
     #[default]
+    Unified,
     Manual,
     Smart,
 }
@@ -536,6 +585,70 @@ fn format_badge(count: usize) -> Option<String> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum SortKey {
+    #[default]
+    Added,
+    Name,
+    Size,
+    Duration,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum HistoryPeriod {
+    #[default]
+    All,
+    Today,
+    Yesterday,
+    Last7Days,
+    Last30Days,
+    Earlier,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FilterState {
+    pub kind: Option<MediaKind>,
+    pub format: Option<String>,
+    pub state: Option<State>,
+    pub platform: Option<String>,
+    pub resolution: Option<u32>,
+    pub period: HistoryPeriod,
+    pub sort: SortKey,
+    pub ascending: bool,
+}
+
+impl Default for FilterState {
+    fn default() -> Self {
+        Self {
+            kind: None,
+            format: None,
+            state: None,
+            platform: None,
+            resolution: None,
+            period: HistoryPeriod::All,
+            sort: SortKey::Added,
+            ascending: false,
+        }
+    }
+}
+
+impl FilterState {
+    pub fn active_count(&self) -> usize {
+        usize::from(self.kind.is_some())
+            + usize::from(self.format.is_some())
+            + usize::from(self.state.is_some())
+            + usize::from(self.platform.is_some())
+            + usize::from(self.resolution.is_some())
+            + usize::from(self.period != HistoryPeriod::All)
+    }
+    pub fn is_default(&self) -> bool {
+        self.active_count() == 0 && self.sort == SortKey::Added && !self.ascending
+    }
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 fn count_badge_for_jobs(
     jobs: &[Job],
     recent_completed: usize,
@@ -549,7 +662,8 @@ fn count_badge_for_jobs(
         Page::History => jobs
             .iter()
             .filter(|j| {
-                matches!(j.state, State::Completed | State::Failed | State::Cancelled)
+                !j.history_hidden
+                    && matches!(j.state, State::Completed | State::Failed | State::Cancelled)
                     && !seen_history.contains(&j.id)
             })
             .count(),
@@ -590,6 +704,7 @@ struct Screen {
     focus: FocusHandle,
     url: Field,
     search: Field,
+    playlist_popover_search: Field,
     name: Field,
     rename: Field,
     accent_input: Field,
@@ -603,9 +718,11 @@ struct Screen {
     hovered_section: Option<usize>,
     hovered_new_main: bool,
     pressed_new_main: bool,
-    hovered_new_menu: bool,
-    pressed_new_menu: bool,
     new_menu_open: bool,
+    open_playlist_popover: Option<i64>,
+    open_more_menu: Option<i64>,
+    open_filter_menu: bool,
+    open_alerts_menu: bool,
 
     recent_completed: usize,
     completed_badge_visible: bool,
@@ -613,11 +730,12 @@ struct Screen {
     seen_history: HashSet<i64>,
 
     searching: bool,
-    filter: usize,
+    filter: FilterState,
     loading: bool,
     inspect_mode: InspectMode,
-    playlist_mode: PlaylistMode,
-    playlist_selected: HashSet<usize>,
+    inspect_url: String,
+    inspect_stage: usize,
+    settings_hovered: bool,
     smart_url: Option<String>,
     notice: Option<String>,
     notice_seq: u64,
@@ -629,9 +747,6 @@ struct Screen {
     media: Option<Media>,
     exiting_media: Option<Media>,
     thumb: PathBuf,
-    format: usize,
-    output: String,
-    sub: String,
     folder: PathBuf,
     alerts: Vec<String>,
     last_clip: String,
@@ -659,6 +774,7 @@ impl Screen {
         let mut field = |s: String| cx.new(|cx| InputState::new(w, cx).placeholder(s));
         let url = field(i18n::t("action-paste-url-placeholder"));
         let search = field(Page::Downloads.search_placeholder());
+        let playlist_popover_search = field(i18n::t("playlist-popover-search"));
         let name = field(i18n::t("placeholder-filename"));
         let rename = field(i18n::t("placeholder-filename"));
         let light = !Theme::global(cx).is_dark();
@@ -684,14 +800,18 @@ impl Screen {
                 .placeholder(i18n::t("pref-proxy-placeholder"))
                 .default_value(proxy_init)
         });
-        cx.subscribe_in(&url, w, |s, _, ev: &InputEvent, w, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                s.inspect(w, cx)
-            }
+        cx.subscribe_in(&url, w, |s, _, ev: &InputEvent, w, cx| match ev {
+            InputEvent::PressEnter { .. } => s.inspect(w, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
         })
         .detach();
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
+        cx.subscribe(&playlist_popover_search, |_, _, _: &InputEvent, cx| {
+            cx.notify()
+        })
+        .detach();
         cx.subscribe_in(&rename, w, |s, field, ev: &InputEvent, w, cx| match ev {
             InputEvent::PressEnter { .. } => {
                 if let Some(id) = s.editing.take() {
@@ -818,6 +938,7 @@ impl Screen {
             focus: handle,
             url,
             search,
+            playlist_popover_search,
             name,
             rename,
             accent_input,
@@ -831,9 +952,11 @@ impl Screen {
             hovered_section: None,
             hovered_new_main: false,
             pressed_new_main: false,
-            hovered_new_menu: false,
-            pressed_new_menu: false,
             new_menu_open: false,
+            open_playlist_popover: None,
+            open_more_menu: None,
+            open_filter_menu: false,
+            open_alerts_menu: false,
 
             recent_completed: 0,
             completed_badge_visible: false,
@@ -841,11 +964,12 @@ impl Screen {
             seen_history,
 
             searching: false,
-            filter: 0,
+            filter: FilterState::default(),
             loading: false,
             inspect_mode: InspectMode::Manual,
-            playlist_mode: PlaylistMode::All,
-            playlist_selected: HashSet::new(),
+            inspect_url: String::new(),
+            inspect_stage: 0,
+            settings_hovered: false,
             smart_url: None,
             notice: None,
             notice_seq: 0,
@@ -857,9 +981,6 @@ impl Screen {
             media: None,
             exiting_media: None,
             thumb: PathBuf::new(),
-            format: 0,
-            output: String::new(),
-            sub: String::new(),
             folder: PathBuf::new(),
             alerts,
             last_clip: String::new(),
@@ -922,6 +1043,19 @@ impl Screen {
             }
         }));
     }
+    pub(crate) fn open_media_path(
+        &mut self,
+        path: &std::path::Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if path.as_os_str().is_empty() || !path.exists() {
+            self.show_notice(i18n::t("playlist-file-missing"), w, cx);
+            cx.notify();
+            return;
+        }
+        clipx_platform::play_media(path.to_path_buf());
+    }
     pub(crate) fn open_completed_job(&mut self, id: i64, w: &mut Window, cx: &mut Context<Self>) {
         let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
             return;
@@ -929,16 +1063,17 @@ impl Screen {
         if job.state != State::Completed {
             return;
         }
-        if job.file.as_os_str().is_empty() || !job.file.exists() {
-            self.show_notice(
-                "File not found on disk — it may have been moved or deleted",
-                w,
-                cx,
-            );
-            cx.notify();
+        if job.playlist {
+            if !job.folder.as_os_str().is_empty() && job.folder.exists() {
+                clipx_platform::open(job.folder.clone());
+            } else {
+                self.show_notice(i18n::t("playlist-no-playable-files"), w, cx);
+                cx.notify();
+            }
             return;
         }
-        clipx_platform::open(job.file.clone());
+        let path = job.file.clone();
+        self.open_media_path(&path, w, cx);
     }
     fn badge_count(&self, page: Page) -> usize {
         count_badge_for_jobs(&self.jobs, self.recent_completed, &self.seen_history, page)
@@ -959,24 +1094,74 @@ impl Screen {
         }
         self.save(cx);
     }
-    fn open_manual_panel(&mut self, m: Media, w: &mut Window, cx: &mut Context<Self>) {
-        self.folder = if self.prefs.folder.as_os_str().is_empty() {
-            clipx_platform::directories().1
-        } else {
-            self.prefs.folder.clone()
-        };
-        self.thumb = PathBuf::new();
-        self.sub.clear();
-        self.playlist_mode = if m.playlist {
-            PlaylistMode::All
-        } else {
-            PlaylistMode::Single
-        };
-        self.playlist_selected = m.entries.iter().map(|e| e.index).collect();
-        set(&self.name, filename(&m.title), w, cx);
-        self.exiting_media = None;
-        self.media = Some(m);
-        self.choose_default(false);
+    pub(crate) fn start_smart_from_media(
+        &mut self,
+        m: Media,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !m.playlist && is_duplicate_active(&self.jobs, &m.url) {
+            self.show_notice(i18n::t("notice-already-active"), w, cx);
+            cx.notify();
+            return;
+        }
+        match clipx_downloader::media::smart_plan(&m, &self.prefs) {
+            SmartPlan::Ready {
+                format_index,
+                output,
+                name,
+            } => {
+                let root = if self.prefs.folder.as_os_str().is_empty() {
+                    clipx_platform::directories().1
+                } else {
+                    self.prefs.folder.clone()
+                };
+                let format = m.formats[format_index].clone();
+                let meta = job_meta_from_media(&m, &format);
+                let temp_job = Job {
+                    format: format.clone(),
+                    output: output.clone(),
+                    playlist: m.playlist,
+                    ..Default::default()
+                };
+                let folder = self.prefs.destination_for(
+                    &root,
+                    temp_job.media_kind(),
+                    m.playlist.then_some(name.as_str()),
+                );
+                let _ = std::fs::create_dir_all(&folder);
+                let playlist_total = m.entries.len();
+                self.send(Request::Add(Box::new(Job {
+                    url: m.url,
+                    name: name.clone(),
+                    folder,
+                    thumbnail: self.thumb.clone(),
+                    format,
+                    output,
+                    sub: String::new(),
+                    playlist: m.playlist,
+                    playlist_total,
+                    playlist_selected_count: playlist_total,
+                    meta,
+                    ..Default::default()
+                })));
+                self.media = None;
+                self.exiting_media = None;
+                self.error.clear();
+                set(&self.url, String::new(), w, cx);
+                self.show_notice(format!("Added to queue · {name}"), w, cx);
+                self.page(Page::Downloads, w, cx);
+            }
+            SmartPlan::Ambiguous(reason) => {
+                self.show_notice(reason, w, cx);
+                download_window::open_download_window(
+                    m,
+                    self.thumb.clone(),
+                    download_window::WizardStep::Configure,
+                    cx,
+                );
+            }
+        }
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
@@ -1070,67 +1255,45 @@ impl Screen {
                     return;
                 }
                 self.loading = false;
-                let mode = std::mem::replace(&mut self.inspect_mode, InspectMode::Manual);
+                let mode = std::mem::replace(&mut self.inspect_mode, InspectMode::Unified);
                 self.smart_url = None;
-                if mode == InspectMode::Smart && !m.playlist {
-                    if is_duplicate_active(&self.jobs, &m.url) {
-                        self.show_notice(i18n::t("notice-already-active"), w, cx);
-                        cx.notify();
-                        return;
+                let effective = match mode {
+                    InspectMode::Smart => NewDownloadBehavior::Smart,
+                    InspectMode::Manual => NewDownloadBehavior::Custom,
+                    InspectMode::Unified => self.prefs.new_download_behavior,
+                };
+                match effective {
+                    NewDownloadBehavior::Smart if !m.playlist => {
+                        self.start_smart_from_media(*m, w, cx);
                     }
-                    match clipx_downloader::media::smart_plan(&m, &self.prefs) {
-                        SmartPlan::Ready {
-                            format_index,
-                            output,
-                            name,
-                        } => {
-                            let root = if self.prefs.folder.as_os_str().is_empty() {
-                                clipx_platform::directories().1
-                            } else {
-                                self.prefs.folder.clone()
-                            };
-                            let format = m.formats[format_index].clone();
-                            let meta = job_meta_from_media(&m, &format);
-                            let temp_job = Job {
-                                format: format.clone(),
-                                output: output.clone(),
-                                playlist: m.playlist,
-                                ..Default::default()
-                            };
-                            let folder = self.prefs.destination_for(
-                                &root,
-                                temp_job.media_kind(),
-                                m.playlist.then_some(name.as_str()),
-                            );
-                            let _ = std::fs::create_dir_all(&folder);
-                            self.send(Request::Add(Box::new(Job {
-                                url: m.url,
-                                name: name.clone(),
-                                folder,
-                                thumbnail: PathBuf::new(),
-                                format,
-                                output,
-                                sub: String::new(),
-                                playlist: m.playlist,
-                                meta,
-                                ..Default::default()
-                            })));
-                            self.error.clear();
-                            self.show_notice(format!("Added to queue · {name}"), w, cx);
-                        }
-                        SmartPlan::Ambiguous(reason) => {
-                            self.show_notice(reason, w, cx);
-                            self.open_manual_panel(*m, w, cx);
-                        }
+                    NewDownloadBehavior::Custom => {
+                        download_window::open_download_window(
+                            *m,
+                            PathBuf::new(),
+                            download_window::WizardStep::Configure,
+                            cx,
+                        );
                     }
-                } else {
-                    self.open_manual_panel(*m, w, cx);
+                    _ => {
+                        download_window::open_download_window(
+                            *m,
+                            PathBuf::new(),
+                            download_window::WizardStep::Method,
+                            cx,
+                        );
+                    }
                 }
             }
+            Event::PlaylistItem { .. }
+            | Event::PlaylistFileDone { .. }
+            | Event::PlaylistItemMoved { .. }
+            | Event::PlaylistItemFailed(_) => {}
+            Event::EntryImage { url, index, path } => {
+                download_window::update_entry_thumbnail(&url, index, &path, cx);
+            }
             Event::Image(url, path) => {
-                if self.media.as_ref().is_some_and(|m| m.url == url) {
-                    self.thumb = path
-                } else if !path.as_os_str().is_empty() {
+                download_window::update_thumbnail(&url, &path, cx);
+                if !path.as_os_str().is_empty() {
                     self.send(Request::SetThumbnail(url, path));
                 }
             }
@@ -1147,6 +1310,24 @@ impl Screen {
                 self.maintenance_msg = Some((ok, message));
             }
             Event::Terminal(chunk) => {
+                if self.loading {
+                    let lower = chunk.line.to_ascii_lowercase();
+                    let next_stage = if lower.contains("format") || lower.contains("info") {
+                        2
+                    } else if lower.contains("playlist") {
+                        3
+                    } else if lower.contains("downloading webpage")
+                        || lower.contains("extracting")
+                        || lower.contains("api json")
+                    {
+                        1
+                    } else {
+                        self.inspect_stage
+                    };
+                    if next_stage > self.inspect_stage {
+                        self.inspect_stage = next_stage;
+                    }
+                }
                 if !self.prefs.terminal.enabled {
                     return;
                 }
@@ -1169,11 +1350,63 @@ impl Screen {
                 cx.activate(true);
                 w.activate_window()
             }
+            Event::Tray(TrayEvent::SmartDownload) => {
+                self.launch_from_clipboard(InspectMode::Smart, w, cx);
+            }
+            Event::Tray(TrayEvent::CustomDownload) => {
+                self.launch_from_clipboard(InspectMode::Manual, w, cx);
+            }
+            Event::Tray(TrayEvent::Settings) => {
+                settings_window::open_settings_window(cx);
+            }
             Event::Tray(TrayEvent::Quit) => cx.quit(),
         }
         cx.notify()
     }
-    fn smart_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn start_inspect_url(
+        &mut self,
+        text: String,
+        mode: InspectMode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let norm = normalize_url(&text);
+        // Prevent duplicate in-flight metadata lookups for the same normalized URL.
+        if self.loading && normalize_url(&self.inspect_url) == norm {
+            return;
+        }
+        if mode == InspectMode::Smart
+            && (self.smart_url.as_deref() == Some(norm.as_str())
+                || is_duplicate_active(&self.jobs, &text))
+        {
+            self.show_notice(i18n::t("notice-already-active"), w, cx);
+            cx.notify();
+            return;
+        }
+        set(&self.url, text.clone(), w, cx);
+        self.error.clear();
+        self.inspect_mode = mode;
+        self.smart_url = (mode == InspectMode::Smart).then_some(norm);
+        if let Some(media) = self.media.take() {
+            self.exiting_media = Some(media);
+        }
+        self.loading = true;
+        self.inspect_stage = 0;
+        self.inspect_url = text.clone();
+        if mode == InspectMode::Smart {
+            self.notice = Some(format!(
+                "{} · {}…",
+                i18n::t("action-smart-download"),
+                i18n::t("status-extracting")
+            ));
+        } else {
+            self.notice = None;
+        }
+        self.send(Request::Inspect(text));
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+    fn launch_from_clipboard(&mut self, mode: InspectMode, w: &mut Window, cx: &mut Context<Self>) {
         let read = cx.read_from_clipboard_async();
         cx.spawn_in(w, async move |this, cx| {
             let text = read
@@ -1190,81 +1423,44 @@ impl Screen {
                     }
                     focus(&s.url, w, cx);
                     s.show_notice(
-                        if text.is_empty() {
-                            "Clipboard is empty — paste a media URL"
+                        i18n::t(if text.is_empty() {
+                            "notice-clipboard-empty"
                         } else {
-                            "Clipboard does not contain a valid URL"
-                        },
+                            "notice-clipboard-invalid"
+                        }),
                         w,
                         cx,
                     );
                     cx.notify();
                     return;
                 }
-                let norm = normalize_url(&text);
-                if s.smart_url.as_deref() == Some(norm.as_str())
-                    || is_duplicate_active(&s.jobs, &text)
-                {
-                    s.show_notice(i18n::t("notice-already-active"), w, cx);
-                    cx.notify();
-                    return;
-                }
-                s.error.clear();
-                s.inspect_mode = InspectMode::Smart;
-                s.smart_url = Some(norm);
-                s.loading = true;
-                s.notice = Some(format!(
-                    "{} · {}…",
-                    i18n::t("action-smart-download"),
-                    i18n::t("status-extracting")
-                ));
-                s.send(Request::Inspect(text));
-                cx.notify();
+                s.start_inspect_url(text, mode, w, cx);
             });
         })
         .detach();
     }
+    fn unified_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.launch_from_clipboard(InspectMode::Unified, w, cx);
+    }
+    #[allow(dead_code)]
+    fn smart_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.launch_from_clipboard(InspectMode::Smart, w, cx);
+    }
+    #[allow(dead_code)]
     fn custom_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let current = self.url.read(cx).value().trim().to_owned();
-        if clipx_downloader::valid(&current) {
-            self.inspect_mode = InspectMode::Manual;
-            self.smart_url = None;
-            self.inspect(w, cx);
-            return;
-        }
-        let read = cx.read_from_clipboard_async();
-        cx.spawn_in(w, async move |this, cx| {
-            let text = read
-                .await
-                .ok()
-                .flatten()
-                .and_then(|item| item.text())
-                .map(|t| t.trim().to_owned())
-                .unwrap_or_default();
-            let _ = this.update_in(cx, |s, w, cx| {
-                if clipx_downloader::valid(&text) {
-                    set(&s.url, text, w, cx);
-                    s.inspect_mode = InspectMode::Manual;
-                    s.smart_url = None;
-                    s.inspect(w, cx);
-                } else {
-                    if s.page != Page::Downloads {
-                        s.page(Page::Downloads, w, cx);
-                    }
-                    focus(&s.url, w, cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.launch_from_clipboard(InspectMode::Manual, w, cx);
     }
     fn paste(&mut self, automatic: bool, w: &mut Window, cx: &mut Context<Self>) {
         let read = cx.read_from_clipboard_async();
         cx.spawn_in(w, async move |this, cx| {
             if let Ok(Some(item)) = read.await
-                && let Some(text) = item.text()
+                && let Some(raw_text) = item.text()
             {
+                let text = raw_text.trim().to_owned();
                 let _ = this.update_in(cx, |s, w, cx| {
+                    if text.is_empty() {
+                        return;
+                    }
                     if automatic
                         && (!clipx_downloader::valid(&text)
                             || s.last_clip == text
@@ -1288,17 +1484,21 @@ impl Screen {
     }
     fn inspect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let url = self.url.read(cx).value().trim().to_owned();
-        self.error.clear();
-        self.notice = None;
-        self.inspect_mode = InspectMode::Manual;
-        self.smart_url = None;
-        if let Some(media) = self.media.take() {
-            self.exiting_media = Some(media);
+        if url.is_empty() || !clipx_downloader::valid(&url) {
+            focus(&self.url, w, cx);
+            self.show_notice(
+                i18n::t(if url.is_empty() {
+                    "notice-clipboard-empty"
+                } else {
+                    "notice-clipboard-invalid"
+                }),
+                w,
+                cx,
+            );
+            cx.notify();
+            return;
         }
-        self.loading = true;
-        self.send(Request::Inspect(url));
-        w.focus(&self.focus, cx);
-        cx.notify()
+        self.start_inspect_url(url, InspectMode::Unified, w, cx);
     }
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.editing.take().is_none() {
@@ -1330,6 +1530,9 @@ impl Screen {
         let search_ph = self.page.search_placeholder();
         self.search
             .update(cx, |s, cx| s.set_placeholder(search_ph, w, cx));
+        self.playlist_popover_search.update(cx, |s, cx| {
+            s.set_placeholder(i18n::t("playlist-popover-search"), w, cx)
+        });
         let file_ph = i18n::t("placeholder-filename");
         self.name
             .update(cx, |s, cx| s.set_placeholder(file_ph.clone(), w, cx));
@@ -1347,7 +1550,7 @@ impl Screen {
         self.page = p;
         self.selected.clear();
         self.searching = false;
-        self.filter = 0;
+        self.filter.reset();
         self.editing = None;
         self.sync_placeholders(w, cx);
         self.mark_seen(cx);
@@ -1370,96 +1573,15 @@ impl Screen {
         cx.notify()
     }
 }
-fn build_download_menu(weak: WeakEntity<Screen>, menu: PopupMenu, p: Palette) -> PopupMenu {
-    let smart_weak = weak.clone();
-    let custom_weak = weak;
-    menu.min_w(px(244.))
-        .item(
-            PopupMenuItem::element(move |_, _| {
-                col()
-                    .w_full()
-                    .gap(px(2.))
-                    .py(px(2.))
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_start()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .font_family(UI_FONT)
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(smart_gradient_label(
-                                        &i18n::t("action-smart-download"),
-                                        p.bg.l > 0.5,
-                                        0.0,
-                                    )),
-                            )
-                            .child(smart_glow_zap("menu-smart-zap", p.bg.l > 0.5, false, false)),
-                    )
-                    .child(caption(i18n::t("action-smart-download-desc"), p).text_size(px(11.)))
-            })
-            .accessibility_label(i18n::t("action-smart-download"))
-            .on_click(move |_, w, cx| {
-                let _ = smart_weak.update(cx, |s, cx| s.smart_download(w, cx));
-            }),
-        )
-        .item(
-            PopupMenuItem::element(move |_, _| {
-                col()
-                    .w_full()
-                    .gap(px(2.))
-                    .py(px(2.))
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_start()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .font_family(UI_FONT)
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .child(i18n::t("action-custom-download")),
-                            )
-                            .child(
-                                icon("sliders-horizontal")
-                                    .small()
-                                    .flex_shrink_0()
-                                    .text_color(p.dim),
-                            ),
-                    )
-                    .child(caption(i18n::t("action-custom-download-desc"), p).text_size(px(11.)))
-            })
-            .accessibility_label(i18n::t("action-custom-download"))
-            .on_click(move |_, w, cx| {
-                let _ = custom_weak.update(cx, |s, cx| s.custom_download(w, cx));
-            }),
-        )
-}
 
 impl Screen {
     fn split_button(&self, small: bool, p: Palette, cx: &Context<Self>) -> AnyElement {
         let reduce = self.prefs.reduce;
-        let menu_open = self.new_menu_open;
-        let weak_open = cx.weak_entity();
-        let weak_menu = cx.weak_entity();
-
-        let chevron = icon("chevron-down")
-            .xsmall()
-            .with_spring(
-                "new-chevron-rot",
-                section_spring(if menu_open { std::f32::consts::PI } else { 0. }, reduce),
-                |i, rad| i.rotate(Radians(rad)),
-            )
-            .into_any_element();
-
         if small {
-            let main_btn = div()
+            return div()
                 .id("new-main-compact")
                 .size(px(36.))
+                .mx_auto()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1471,7 +1593,7 @@ impl Screen {
                 .tab_stop(true)
                 .focus(|d| d.border_1().border_color(p.text))
                 .tooltip(|w, cx| {
-                    gpui_component::tooltip::Tooltip::new(i18n::t("action-smart-download"))
+                    gpui_component::tooltip::Tooltip::new(i18n::t("action-new-download"))
                         .build(w, cx)
                 })
                 .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
@@ -1499,10 +1621,10 @@ impl Screen {
                         cx.notify()
                     }),
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.smart_download(w, cx)))
+                .on_click(cx.listener(|s, _, w, cx| s.unified_download(w, cx)))
                 .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        s.smart_download(w, cx);
+                        s.unified_download(w, cx);
                     }
                 }))
                 .child(icon("plus").small())
@@ -1519,106 +1641,32 @@ impl Screen {
                         reduce,
                     ),
                     |d, t| d.opacity(t.clamp(0.75, 1.0)),
-                );
-
-            let menu_btn = MenuTrigger::new(
-                row()
-                    .id("new-menu-compact")
-                    .w(px(36.))
-                    .h(px(20.))
-                    .justify_center()
-                    .rounded_full()
-                    .bg(if menu_open || self.pressed_new_menu {
-                        p.selected
-                    } else if self.hovered_new_menu {
-                        p.hover
-                    } else {
-                        p.badge_bg
-                    })
-                    .text_color(if menu_open || self.hovered_new_menu {
-                        p.text
-                    } else {
-                        p.dim
-                    })
-                    .cursor_pointer()
-                    .focusable()
-                    .tab_stop(true)
-                    .focus(|d| d.border_1().border_color(p.accent))
-                    .tooltip(|w, cx| {
-                        gpui_component::tooltip::Tooltip::new("Download options").build(w, cx)
-                    })
-                    .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
-                        s.hovered_new_menu = *hovered;
-                        cx.notify()
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            s.pressed_new_menu = true;
-                            cx.notify()
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            s.pressed_new_menu = false;
-                            cx.notify()
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            s.pressed_new_menu = false;
-                            cx.notify()
-                        }),
-                    )
-                    .child(chevron),
-            )
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                build_download_menu(weak_menu.clone(), menu, p)
-            })
-            .on_open_change(move |open, _, cx| {
-                let _ = weak_open.update(cx, |s, cx| {
-                    s.new_menu_open = *open;
-                    if !*open {
-                        s.pressed_new_menu = false;
-                    }
-                    cx.notify();
-                });
-            });
-
-            return col()
-                .w_full()
-                .items_center()
-                .gap(px(5.))
-                .child(main_btn)
-                .child(menu_btn)
+                )
                 .into_any_element();
         }
 
-        let main_region = row()
+        row()
             .id("new-main")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_3()
-            .pr_2()
-            .gap(px(7.))
+            .w_full()
+            .h(px(36.))
+            .px_3()
+            .gap(px(8.))
             .justify_center()
-            .rounded_l(px(18.))
+            .rounded(px(18.))
+            .bg(if self.pressed_new_main {
+                p.accent_pressed
+            } else if self.hovered_new_main {
+                p.accent_hover
+            } else {
+                p.accent
+            })
+            .text_color(p.ink)
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
             .focus(|d| d.border_1().border_color(p.text))
-            .bg(if self.pressed_new_main {
-                p.ink.opacity(0.18)
-            } else if self.hovered_new_main {
-                p.ink.opacity(0.09)
-            } else {
-                gpui::transparent_black()
-            })
             .tooltip(|w, cx| {
-                gpui_component::tooltip::Tooltip::new(i18n::t("action-smart-download")).build(w, cx)
+                gpui_component::tooltip::Tooltip::new(i18n::t("action-new-download")).build(w, cx)
             })
             .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
                 s.hovered_new_main = *hovered;
@@ -1645,10 +1693,10 @@ impl Screen {
                     cx.notify()
                 }),
             )
-            .on_click(cx.listener(|s, _, w, cx| s.smart_download(w, cx)))
+            .on_click(cx.listener(|s, _, w, cx| s.unified_download(w, cx)))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
                 if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                    s.smart_download(w, cx);
+                    s.unified_download(w, cx);
                 }
             }))
             .child(icon("plus").small().flex_shrink_0())
@@ -1658,87 +1706,7 @@ impl Screen {
                     .whitespace_nowrap()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(i18n::t("action-new-download")),
-            );
-
-        let menu_region = MenuTrigger::new(
-            row()
-                .id("new-menu")
-                .w(px(34.))
-                .h(px(36.))
-                .flex_shrink_0()
-                .justify_center()
-                .rounded_r(px(18.))
-                .cursor_pointer()
-                .focusable()
-                .tab_stop(true)
-                .focus(|d| d.border_1().border_color(p.text))
-                .bg(if menu_open || self.pressed_new_menu {
-                    p.ink.opacity(0.20)
-                } else if self.hovered_new_menu {
-                    p.ink.opacity(0.10)
-                } else {
-                    gpui::transparent_black()
-                })
-                .tooltip(|w, cx| {
-                    gpui_component::tooltip::Tooltip::new("Download options").build(w, cx)
-                })
-                .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
-                    s.hovered_new_menu = *hovered;
-                    cx.notify()
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.pressed_new_menu = true;
-                        cx.notify()
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.pressed_new_menu = false;
-                        cx.notify()
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.pressed_new_menu = false;
-                        cx.notify()
-                    }),
-                )
-                .child(chevron),
-        )
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            build_download_menu(weak_menu.clone(), menu, p)
-        })
-        .on_open_change(move |open, _, cx| {
-            let _ = weak_open.update(cx, |s, cx| {
-                s.new_menu_open = *open;
-                if !*open {
-                    s.pressed_new_menu = false;
-                }
-                cx.notify();
-            });
-        });
-
-        row()
-            .gap_0()
-            .w_full()
-            .h(px(36.))
-            .rounded(px(18.))
-            .overflow_hidden()
-            .bg(p.accent)
-            .text_color(p.ink)
-            .child(main_region)
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(18.))
-                    .flex_shrink_0()
-                    .bg(p.ink.opacity(0.24)),
             )
-            .child(menu_region)
             .into_any_element()
     }
     fn nav_item(
@@ -2106,24 +2074,17 @@ impl Screen {
                 scroll_content
                     .flex_1()
                     .min_h_0()
+                    .pb_3()
                     .overflow_y_scrollbar()
                     .id("sidebar-nav-scroll"),
-            )
-            // Fixed bottom region: Settings
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(10.))
-                    .pt_2()
-                    .pb_3()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .child(self.nav_item(Page::Settings, small, true, p, cx)),
             )
     }
     fn main_area(&self, p: Palette, cx: &Context<Self>) -> Div {
         let weak = cx.weak_entity();
-        let selected = self.filter;
+        let active_filter = self.filter.clone();
+        let active_count = active_filter.active_count();
+        let current_page = self.page;
+        let is_listing_page = !matches!(current_page, Page::Settings | Page::Terminal);
         let mut header = row().h(px(61.)).flex_shrink_0().px_5().child(
             div()
                 .flex_1()
@@ -2141,53 +2102,359 @@ impl Screen {
                             .child(Input::new(&self.search).small()),
                     )
                     .child(
-                        tool("dismiss", "x", "Close search")
+                        tool("dismiss", "x", i18n::t("tip-close-search"))
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     )
             } else {
                 header = header.child(
-                    tool("find", "search", "Search  Ctrl+F")
+                    tool("find", "search", i18n::t("tip-search"))
                         .on_click(cx.listener(|s, _, w, cx| s.search(w, cx))),
                 )
             }
-            if self.page == Page::Downloads {
-                header = header.child(
-                    tool(
-                        "filter",
-                        if selected == 0 {
-                            "list-filter"
-                        } else {
-                            "funnel-x"
-                        },
-                        i18n::t("action-filter"),
+            if is_listing_page {
+                // Collect context-relevant facets from the current page's jobs
+                let page_jobs: Vec<&Job> = self
+                    .jobs
+                    .iter()
+                    .filter(|j| self.matches_page(j, current_page))
+                    .collect();
+                let mut formats: Vec<String> = page_jobs
+                    .iter()
+                    .filter_map(|j| j.effective_extension())
+                    .map(|e| e.to_uppercase())
+                    .collect();
+                formats.sort();
+                formats.dedup();
+                let mut platforms: Vec<String> =
+                    page_jobs.iter().filter_map(|j| j.platform_name()).collect();
+                platforms.sort();
+                platforms.dedup();
+                let mut resolutions: Vec<u32> = page_jobs
+                    .iter()
+                    .filter(|j| j.media_kind() != MediaKind::Audio)
+                    .filter_map(|j| {
+                        j.meta
+                            .height
+                            .or_else(|| (j.format.height > 0).then_some(j.format.height))
+                    })
+                    .collect();
+                resolutions.sort_unstable_by(|a, b| b.cmp(a));
+                resolutions.dedup();
+
+                let filter_open = self.open_filter_menu;
+                let weak_filter_open = cx.weak_entity();
+                let filter_btn = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        Button::new("filter")
+                            .ghost()
+                            .small()
+                            .icon(icon(if active_count == 0 {
+                                "list-filter"
+                            } else {
+                                "funnel"
+                            }))
+                            .when(!filter_open, |b| b.tooltip(i18n::t("action-filter")))
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                                let f = active_filter.clone();
+                                let w_base = weak.clone();
+                                // 1. Media type (only on mixed-type pages)
+                                if matches!(
+                                    current_page,
+                                    Page::Downloads | Page::Queue | Page::Completed | Page::History
+                                ) {
+                                    menu = menu.label(i18n::t("filter-group-type"));
+                                    for (val, label) in [
+                                        (None, i18n::t("filter-all-types")),
+                                        (Some(MediaKind::Video), i18n::t("nav-video")),
+                                        (Some(MediaKind::Audio), i18n::t("nav-audio")),
+                                        (Some(MediaKind::Other), i18n::t("nav-other")),
+                                    ] {
+                                        let w = w_base.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(label)
+                                                .checked(f.kind == val)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |s, cx| {
+                                                        s.filter.kind = val;
+                                                        s.selected.clear();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                }
+
+                                // 2. File format (when multiple formats exist or filter active)
+                                if formats.len() > 1 || f.format.is_some() {
+                                    menu = menu.label(i18n::t("filter-group-format"));
+                                    let w = w_base.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(i18n::t("filter-all-formats"))
+                                            .checked(f.format.is_none())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.format = None;
+                                                    s.selected.clear();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                    for fmt in &formats {
+                                        let w = w_base.clone();
+                                        let val = fmt.to_ascii_lowercase();
+                                        let checked = f.format.as_deref() == Some(val.as_str());
+                                        menu = menu.item(
+                                            PopupMenuItem::new(fmt.clone())
+                                                .checked(checked)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |s, cx| {
+                                                        s.filter.format = Some(val.clone());
+                                                        s.selected.clear();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                }
+
+                                // 3. Download state (relevant subset per page)
+                                let states: &[State] = match current_page {
+                                    Page::Completed => &[],
+                                    Page::Queue => {
+                                        &[State::Queued, State::Paused, State::Interrupted]
+                                    }
+                                    Page::History => {
+                                        &[State::Completed, State::Failed, State::Cancelled]
+                                    }
+                                    _ => &[
+                                        State::Queued,
+                                        State::Downloading,
+                                        State::Processing,
+                                        State::Paused,
+                                        State::Completed,
+                                        State::Failed,
+                                        State::Cancelled,
+                                    ],
+                                };
+                                if !states.is_empty() {
+                                    menu = menu.label(i18n::t("filter-group-state"));
+                                    let w = w_base.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(i18n::t("filter-all-states"))
+                                            .checked(f.state.is_none())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.state = None;
+                                                    s.selected.clear();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                    for &st in states {
+                                        let w = w_base.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(state_label(st))
+                                                .checked(f.state == Some(st))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |s, cx| {
+                                                        s.filter.state = Some(st);
+                                                        s.selected.clear();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                }
+
+                                // 4. Source platform (dynamic)
+                                if platforms.len() > 1 || f.platform.is_some() {
+                                    menu = menu.label(i18n::t("filter-group-platform"));
+                                    let w = w_base.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(i18n::t("filter-all-platforms"))
+                                            .checked(f.platform.is_none())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.platform = None;
+                                                    s.selected.clear();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                    for plat in &platforms {
+                                        let w = w_base.clone();
+                                        let val = plat.clone();
+                                        let checked = f.platform.as_deref() == Some(val.as_str());
+                                        menu = menu.item(
+                                            PopupMenuItem::new(plat.clone())
+                                                .checked(checked)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |s, cx| {
+                                                        s.filter.platform = Some(val.clone());
+                                                        s.selected.clear();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                }
+
+                                // 5. Resolution (hidden on Audio page)
+                                if current_page != Page::Audio
+                                    && (resolutions.len() > 1 || f.resolution.is_some())
+                                {
+                                    menu = menu.label(i18n::t("filter-group-resolution"));
+                                    let w = w_base.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(i18n::t("filter-all-resolutions"))
+                                            .checked(f.resolution.is_none())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.resolution = None;
+                                                    s.selected.clear();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                    for &h in &resolutions {
+                                        let w = w_base.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(format!("{h}p"))
+                                                .checked(f.resolution == Some(h))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |s, cx| {
+                                                        s.filter.resolution = Some(h);
+                                                        s.selected.clear();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                }
+
+                                // 5b. History period filter (History page only)
+                                if current_page == Page::History {
+                                    menu = menu.label(i18n::t("filter-group-period"));
+                                    for (val, label) in [
+                                        (HistoryPeriod::All, i18n::t("history-period-all")),
+                                        (HistoryPeriod::Today, i18n::t("history-period-today")),
+                                        (
+                                            HistoryPeriod::Yesterday,
+                                            i18n::t("history-period-yesterday"),
+                                        ),
+                                        (HistoryPeriod::Last7Days, i18n::t("history-period-7d")),
+                                        (HistoryPeriod::Last30Days, i18n::t("history-period-30d")),
+                                        (HistoryPeriod::Earlier, i18n::t("history-period-earlier")),
+                                    ] {
+                                        let w = w_base.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(label)
+                                                .checked(f.period == val)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |s, cx| {
+                                                        s.filter.period = val;
+                                                        s.selected.clear();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                }
+
+                                // 6. Sort by & Direction
+                                menu = menu.label(i18n::t("filter-group-sort"));
+                                for (key, label) in [
+                                    (SortKey::Added, i18n::t("filter-sort-added")),
+                                    (SortKey::Name, i18n::t("filter-sort-name")),
+                                    (SortKey::Size, i18n::t("filter-sort-size")),
+                                    (SortKey::Duration, i18n::t("filter-sort-duration")),
+                                ] {
+                                    let w = w_base.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(label).checked(f.sort == key).on_click(
+                                            move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.sort = key;
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ),
+                                    );
+                                }
+                                menu = menu.separator();
+                                for (asc, label) in [
+                                    (true, i18n::t("filter-order-asc")),
+                                    (false, i18n::t("filter-order-desc")),
+                                ] {
+                                    let w = w_base.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(label)
+                                            .checked(f.ascending == asc)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.ascending = asc;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                }
+
+                                // 7. Reset filters
+                                if !f.is_default() {
+                                    let w = w_base.clone();
+                                    menu = menu.separator().item(
+                                        PopupMenuItem::new(i18n::t("filter-reset"))
+                                            .icon(icon("rotate-ccw").small())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.reset();
+                                                    s.selected.clear();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            })
+                            .on_open_change(move |open, _, cx| {
+                                let _ = weak_filter_open.update(cx, |s, cx| {
+                                    s.open_filter_menu = *open;
+                                    cx.notify();
+                                });
+                            }),
                     )
-                    .dropdown_menu_with_anchor(
-                        Anchor::TopRight,
-                        move |mut menu, _, _| {
-                            let filter_labels = [
-                                i18n::t("filter-all-media"),
-                                i18n::t("nav-video"),
-                                i18n::t("nav-audio"),
-                                i18n::t("filter-failed"),
-                            ];
-                            for (i, label) in filter_labels.into_iter().enumerate() {
-                                let weak = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(label).checked(i == selected).on_click(
-                                        move |_, _, cx| {
-                                            let _ = weak.update(cx, |s, cx| {
-                                                s.filter = i;
-                                                s.selected.clear();
-                                                cx.notify()
-                                            });
-                                        },
-                                    ),
-                                )
-                            }
-                            menu
-                        },
-                    ),
-                );
+                    .when(active_count > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(p.accent),
+                        )
+                    });
+                header = header.child(filter_btn);
+                if current_page == Page::History {
+                    let has_history = !page_jobs.is_empty();
+                    header = header.child(
+                        Button::new("clear-history")
+                            .ghost()
+                            .small()
+                            .disabled(!has_history)
+                            .icon(icon("eraser").small())
+                            .label(i18n::t("history-clear-button"))
+                            .on_click(cx.listener(|s, _, w, cx| s.clear_history_confirm(w, cx))),
+                    );
+                }
             }
         }
         let mut area = col().flex_1().overflow_hidden().child(header);
@@ -2199,25 +2466,67 @@ impl Screen {
                     .text_color(p.bad)
                     .child(div().flex_1().child(self.error.clone()))
                     .child(
-                        tool("error", "x", "Dismiss")
+                        tool("error", "x", i18n::t("tip-dismiss"))
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     ),
             )
         } else if let Some(notice) = &self.notice {
-            area = area.child(
-                row()
-                    .px_5()
-                    .pb_2()
-                    .gap_2()
-                    .text_color(p.dim)
-                    .child(icon("zap").xsmall().text_color(p.accent))
-                    .child(caption(notice.clone(), p).flex_1())
-                    .child(
-                        tool("dismiss-notice", "x", "Dismiss")
-                            .xsmall()
-                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    ),
-            )
+            let is_smart_notice =
+                self.inspect_mode == InspectMode::Smart || self.smart_url.is_some();
+            if is_smart_notice {
+                let smart_lbl = i18n::t("action-smart-download");
+                let light = p.bg.l > 0.5;
+                let reduce = self.prefs.reduce;
+                let title_el = if self.loading && !reduce {
+                    smart_gradient_label(&smart_lbl, light, 0.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .with_animation(
+                            "smart-notice-shimmer",
+                            Animation::new(Duration::from_millis(1600)).repeat(),
+                            move |_, delta| smart_gradient_label(&smart_lbl, light, delta),
+                        )
+                        .into_any_element()
+                } else {
+                    smart_gradient_label(&smart_lbl, light, 0.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .into_any_element()
+                };
+                area = area.child(
+                    row()
+                        .px_5()
+                        .pb_2()
+                        .gap_2()
+                        .child(smart_glow_zap(
+                            "notice-smart-zap",
+                            light,
+                            self.loading,
+                            reduce,
+                        ))
+                        .child(title_el)
+                        .child(caption("·", p))
+                        .child(caption(format!("{}…", i18n::t("status-extracting")), p).flex_1())
+                        .child(
+                            tool("dismiss-notice", "x", i18n::t("tip-dismiss"))
+                                .xsmall()
+                                .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                        ),
+                );
+            } else {
+                area = area.child(
+                    row()
+                        .px_5()
+                        .pb_2()
+                        .gap_2()
+                        .text_color(p.dim)
+                        .child(icon("zap").xsmall().text_color(p.accent))
+                        .child(caption(notice.clone(), p).flex_1())
+                        .child(
+                            tool("dismiss-notice", "x", i18n::t("tip-dismiss"))
+                                .xsmall()
+                                .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                        ),
+                );
+            }
         }
         if self.page == Page::Settings {
             return area.child(self.settings(p, cx));
@@ -2226,6 +2535,14 @@ impl Screen {
             return area.child(self.terminal_view(p, cx));
         }
         if self.page == Page::Downloads {
+            let detected_url_platform = detect_platform(&self.url.read(cx).value());
+            let url_leading_icon = match detected_url_platform {
+                Some(info) => Icon::default()
+                    .path(info.icon_path)
+                    .size(px(18.))
+                    .text_color(p.accent),
+                None => icon("link").size(px(16.)).text_color(p.dim),
+            };
             area = area.child(
                 row()
                     .id("url-bar")
@@ -2241,7 +2558,7 @@ impl Screen {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(p.line)
-                    .child(icon("link").small().text_color(p.dim))
+                    .child(url_leading_icon)
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.url)
@@ -2251,7 +2568,7 @@ impl Screen {
                         ),
                     )
                     .child(
-                        tool("paste", "clipboard-paste", "Paste URL")
+                        tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))
                             .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
                     )
                     .child(div().h(px(18.)).w(px(1.)).bg(p.line))
@@ -2259,13 +2576,13 @@ impl Screen {
                         self.loading,
                         |d| {
                             d.child(
-                                tool("stop", "x", "Cancel lookup")
+                                tool("stop", "x", i18n::t("tip-cancel-lookup"))
                                     .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                             )
                         },
                         |d| {
                             d.child(
-                                tool("go", "arrow-right", "Fetch metadata  Enter")
+                                tool("go", "arrow-right", i18n::t("tip-fetch-metadata"))
                                     .on_click(cx.listener(|s, _, w, cx| s.inspect(w, cx))),
                             )
                         },
@@ -2301,6 +2618,238 @@ impl Screen {
             self.status_dock_seq = self.status_dock_seq.wrapping_add(1);
             self.save(cx);
         }
+    }
+    fn metadata_overlay(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
+        let url = &self.inspect_url;
+        let domain = clipx_downloader::url_host(url)
+            .map(|h| h.trim_start_matches("www.").to_string())
+            .unwrap_or_default();
+        let platform_info = detect_platform(url);
+        let platform_name = match platform_info {
+            Some(info) => info.name.to_string(),
+            None if !domain.is_empty() => domain.split('.').next().unwrap_or(&domain).to_string(),
+            None => i18n::t("meta-media-fallback"),
+        };
+        let is_smart = self.inspect_mode == InspectMode::Smart;
+        let is_pl = is_playlist_url(url);
+        let light = p.bg.l > 0.5;
+        let reduce = self.prefs.reduce;
+        let current_stage = self.inspect_stage;
+
+        let mut stages: Vec<&'static str> = vec![
+            "meta-stage-platform",
+            "meta-stage-metadata",
+            "meta-stage-formats",
+        ];
+        if is_pl {
+            stages.push("meta-stage-playlist");
+        }
+        stages.push("meta-stage-prepare");
+
+        let progress_track = div()
+            .w_full()
+            .h(px(3.))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(p.line.opacity(0.6))
+            .child(if !reduce {
+                div()
+                    .h_full()
+                    .w(px(120.))
+                    .rounded_full()
+                    .bg(if is_smart {
+                        linear_gradient(
+                            90.0,
+                            linear_color_stop(smart_gradient_color(0.0, light), 0.0),
+                            linear_color_stop(smart_gradient_color(1.0, light), 1.0),
+                        )
+                    } else {
+                        p.accent.into()
+                    })
+                    .with_animation(
+                        "meta-indeterminate-bar",
+                        Animation::new(Duration::from_millis(1400)).repeat(),
+                        |el, t| el.ml(px(-120. + 480. * t)),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .h_full()
+                    .w_1_2()
+                    .rounded_full()
+                    .bg(p.accent)
+                    .into_any_element()
+            });
+
+        let card = col()
+            .w(px(380.))
+            .max_w(px(420.))
+            .p_5()
+            .gap_4()
+            .rounded(px(12.))
+            .bg(p.rail)
+            .border_1()
+            .border_color(p.line)
+            .shadow_lg()
+            // Header: independent title + close button
+            .child(
+                row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(i18n::t("meta-dialog-title")),
+                    )
+                    .child(
+                        tool("close-inspect", "x", i18n::t("action-close"))
+                            .xsmall()
+                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                    ),
+            )
+            // Platform row: unboxed logo to the left of platform name, domain below
+            .child(
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(if let Some(info) = platform_info {
+                                Icon::default()
+                                    .path(info.icon_path)
+                                    .size(px(20.))
+                                    .flex_shrink_0()
+                                    .text_color(if is_smart {
+                                        smart_gradient_color(0.5, light)
+                                    } else {
+                                        p.accent
+                                    })
+                                    .into_any_element()
+                            } else if is_smart {
+                                smart_glow_zap("overlay-smart-zap", light, true, reduce)
+                            } else {
+                                icon("link")
+                                    .size(px(18.))
+                                    .flex_shrink_0()
+                                    .text_color(p.accent)
+                                    .into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .truncate()
+                                    .child(platform_name),
+                            ),
+                    )
+                    .when(!domain.is_empty(), |d| {
+                        d.child(caption(domain, p).text_size(px(11.5)))
+                    }),
+            )
+            // Subtle horizontal divider (no outer container around stages)
+            .child(div().w_full().h(px(1.)).bg(p.line.opacity(0.65)))
+            // Stages list with dynamic icons
+            .child(
+                col()
+                    .gap(px(8.))
+                    .children(stages.into_iter().enumerate().map(|(ix, key)| {
+                        let done = ix < current_stage;
+                        let active = ix == current_stage;
+                        let stage_icon: AnyElement = if done {
+                            icon("check")
+                                .size(px(13.))
+                                .text_color(p.ok)
+                                .into_any_element()
+                        } else if active {
+                            let ic = icon("loader-circle").size(px(13.)).text_color(p.accent);
+                            if !reduce {
+                                ic.with_animation(
+                                    ("meta-stage-spin", ix),
+                                    Animation::new(Duration::from_millis(900)).repeat(),
+                                    |i, t| i.rotate(Radians(t * std::f32::consts::TAU)),
+                                )
+                                .into_any_element()
+                            } else {
+                                ic.into_any_element()
+                            }
+                        } else {
+                            icon("circle")
+                                .size(px(10.))
+                                .text_color(p.dim.opacity(0.45))
+                                .into_any_element()
+                        };
+                        row()
+                            .gap(px(10.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(14.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(stage_icon),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(if active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if done || active {
+                                        p.text
+                                    } else {
+                                        p.dim.opacity(0.7)
+                                    })
+                                    .child(i18n::t(key)),
+                            )
+                    })),
+            )
+            // Indeterminate progress bar
+            .child(progress_track)
+            // Cancel action with generous hitbox
+            .child(
+                row().justify_end().pt_1().child(
+                    Button::new("cancel-inspect")
+                        .outline()
+                        .min_w(px(96.))
+                        .h(px(32.))
+                        .label(i18n::t("action-cancel"))
+                        .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                ),
+            );
+
+        let card = if !reduce {
+            card.with_animation(
+                "meta-overlay-enter",
+                Animation::new(Duration::from_millis(160)).with_easing(gpui::ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(8. * (1.0 - t))),
+            )
+            .into_any_element()
+        } else {
+            card.into_any_element()
+        };
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(rgb(0x000000).opacity(if light { 0.25 } else { 0.45 }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(card)
+            .into_any_element()
     }
     fn status(&self, p: Palette, radii: Corners<Pixels>, cx: &Context<Self>) -> AnyElement {
         let status_label = if self.loading {
@@ -2384,18 +2933,30 @@ impl Screen {
         let sidebar_el = wrap_dock(
             0,
             self.prefs.status_bar.sidebar,
-            tool(
-                "sidebar",
-                "panel-left",
-                i18n::t("statusbar-toggle-sidebar-tooltip"),
-            )
-            .xsmall()
-            .on_click(cx.listener(|s, _, w, cx| s.toggle_sidebar(w, cx)))
-            .into_any_element(),
+            Button::new("sidebar")
+                .ghost()
+                .h(px(24.))
+                .min_w(px(28.))
+                .px(px(6.))
+                .icon(
+                    icon(if self.collapsed {
+                        "panel-left-open"
+                    } else {
+                        "panel-left-close"
+                    })
+                    .size(px(15.)),
+                )
+                .tooltip(i18n::t(if self.collapsed {
+                    "statusbar-expand-sidebar-tooltip"
+                } else {
+                    "statusbar-collapse-sidebar-tooltip"
+                }))
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_sidebar(w, cx)))
+                .into_any_element(),
         );
         let status_icon = if self.loading && !self.prefs.reduce {
             icon("loader-circle")
-                .small()
+                .size(px(15.))
                 .with_animation(
                     "metadata-spin",
                     Animation::new(Duration::from_millis(900)).repeat(),
@@ -2412,7 +2973,7 @@ impl Screen {
                 "Ready" => "circle-check",
                 _ => "circle-alert",
             })
-            .small()
+            .size(px(15.))
             .text_color(if status_label == "Error" {
                 p.bad
             } else {
@@ -2471,49 +3032,54 @@ impl Screen {
             2,
             self.prefs.status_bar.speed,
             row()
-                .gap(px(4.))
-                .child(icon("arrow-down").xsmall())
+                .h(px(24.))
+                .px(px(4.))
+                .gap(px(5.))
+                .items_center()
+                .child(icon("arrow-down").size(px(14.)))
                 .child(self.total.clone())
                 .into_any_element(),
         );
+        let alerts_open = self.open_alerts_menu;
+        let weak_alerts_open = cx.weak_entity();
         let alerts_el = wrap_dock(
             3,
             self.prefs.status_bar.alerts,
-            tool(
-                "alerts",
-                if alerts.is_empty() {
-                    "bell"
-                } else {
-                    "bell-dot"
-                },
-                i18n::t("statusbar-notifications-tooltip"),
-            )
-            .xsmall()
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                if alerts.is_empty() {
-                    return menu
-                        .item(PopupMenuItem::new(i18n::t("no-downloads-found")).disabled(true));
-                }
-                for a in &alerts {
-                    menu = menu.item(PopupMenuItem::new(a.clone()).disabled(true))
-                }
-                menu
-            })
-            .into_any_element(),
+            Button::new("alerts")
+                .ghost()
+                .h(px(24.))
+                .min_w(px(28.))
+                .px(px(6.))
+                .icon(
+                    icon(if alerts.is_empty() {
+                        "bell"
+                    } else {
+                        "bell-dot"
+                    })
+                    .size(px(15.)),
+                )
+                .when(!alerts_open, |b| {
+                    b.tooltip(i18n::t("statusbar-notifications-tooltip"))
+                })
+                .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                    if alerts.is_empty() {
+                        return menu.item(
+                            PopupMenuItem::new(i18n::t("no-downloads-found")).disabled(true),
+                        );
+                    }
+                    for a in &alerts {
+                        menu = menu.item(PopupMenuItem::new(a.clone()).disabled(true))
+                    }
+                    menu
+                })
+                .on_open_change(move |open, _, cx| {
+                    let _ = weak_alerts_open.update(cx, |s, cx| {
+                        s.open_alerts_menu = *open;
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
         );
-        let settings_el = wrap_dock(
-            4,
-            self.prefs.status_bar.settings,
-            tool(
-                "prefs",
-                "settings",
-                format!("{}  Ctrl+,", i18n::t("nav-settings")),
-            )
-            .xsmall()
-            .on_click(cx.listener(|s, _, w, cx| s.page(Page::Settings, w, cx)))
-            .into_any_element(),
-        );
-
         let layout = &self.prefs.status_bar;
         let mut left_items: Vec<AnyElement> = Vec::new();
         let mut right_items: Vec<AnyElement> = Vec::new();
@@ -2522,7 +3088,6 @@ impl Screen {
             (layout.show_status, layout.status, status_el),
             (layout.show_speed, layout.speed, speed_el),
             (layout.show_alerts, layout.alerts, alerts_el),
-            (layout.show_settings, layout.settings, settings_el),
         ] {
             if !visible {
                 continue;
@@ -2534,9 +3099,10 @@ impl Screen {
         }
 
         let bar = row()
-            .h(px(29.))
+            .h(px(30.))
             .px_2()
             .gap_2()
+            .items_center()
             .border_t_1()
             .border_color(p.line)
             .bg(p.rail)
@@ -2571,32 +3137,7 @@ impl Render for Screen {
         } else {
             gpui_component::window_corner_radii(w, cx)
         };
-        let presence = gpui_base::Presence::new("download-panel", self.media.is_some())
-            .transition(
-                gpui_base::Transition::new(Duration::from_millis(240)).ease(gpui::ease_in_out),
-            )
-            .sample(w, cx);
-        if !presence.should_render() {
-            self.exiting_media = None;
-        }
-        let panel = self
-            .media
-            .as_ref()
-            .or(self.exiting_media.as_ref())
-            .map(|m| {
-                div()
-                    .flex_shrink_0()
-                    .w(px(350. * presence.progress))
-                    .overflow_hidden()
-                    .relative()
-                    .child(self.panel(m, p, cx))
-                    .when(self.media.is_none(), |d| {
-                        d.child(div().absolute().size_full().block_mouse_except_scroll())
-                    })
-                    .into_any_element()
-            });
-        let small = self.collapsed
-            || w.viewport_size().width < px(if self.media.is_some() { 1000. } else { 820. });
+        let small = self.collapsed || w.viewport_size().width < px(820.);
         let editing = [
             &self.url,
             &self.name,
@@ -2712,16 +3253,37 @@ impl Render for Screen {
             .when(
                 !cfg!(target_os = "linux")
                     || matches!(w.window_decorations(), Decorations::Client { .. }),
-                |d| d.child(title(w, p, radii)),
+                |d| {
+                    let weak_hover = cx.weak_entity();
+                    let hovered = self.settings_hovered;
+                    let reduce = self.prefs.reduce;
+                    d.child(title_with_settings(
+                        w,
+                        p,
+                        radii,
+                        hovered,
+                        reduce,
+                        move |h, _, cx| {
+                            let _ = weak_hover.update(cx, |s, cx| {
+                                if s.settings_hovered != h {
+                                    s.settings_hovered = h;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                        |_, cx| settings_window::open_settings_window(cx),
+                    ))
+                },
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(rail)
                     .child(main)
-                    .children(panel),
+                    .when(self.loading, |d| d.child(self.metadata_overlay(p, cx))),
             )
             .child(self.status(p, radii, cx))
     }

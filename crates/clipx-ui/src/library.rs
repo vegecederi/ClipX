@@ -10,14 +10,15 @@ pub fn time(sec: u64) -> String {
 pub fn format_bytes(bytes: u64) -> String {
     i18n::fmt_bytes(bytes)
 }
-/// Formats a Unix timestamp (seconds) as a locale-aware date and time.
+/// Formats a UTC Unix timestamp (seconds) as a locale-aware date and time in the system's local timezone.
 pub fn format_timestamp(secs: i64) -> String {
-    let sod = secs.rem_euclid(86_400);
+    let local = clipx_platform::utc_to_local_secs(secs);
+    let sod = local.rem_euclid(86_400);
     let hour = sod / 3600;
     let min = (sod % 3600) / 60;
     format!(
         "{} {hour:02}:{min:02}",
-        i18n::fmt_date_unix(secs.max(0) as u64)
+        i18n::fmt_date_unix(local.max(0) as u64)
     )
 }
 pub fn metadata_summary(j: &Job, prefs: &MetadataPrefs) -> String {
@@ -101,6 +102,148 @@ pub fn metadata_summary(j: &Job, prefs: &MetadataPrefs) -> String {
     }
     parts.join(" · ")
 }
+struct CompletedMenuData {
+    id: i64,
+    is_playlist: bool,
+    enter_enabled: bool,
+    url: String,
+    title: String,
+    file_path: String,
+    folder: PathBuf,
+    handle: FocusHandle,
+    weak: WeakEntity<Screen>,
+    p: Palette,
+}
+
+fn populate_completed_menu(
+    menu: gpui_component::menu::PopupMenu,
+    data: &CompletedMenuData,
+) -> gpui_component::menu::PopupMenu {
+    let id = data.id;
+    let p = data.p;
+    let w_open = data.weak.clone();
+    let w_rename = data.weak.clone();
+    let w_props = data.weak.clone();
+    let w_term = data.weak.clone();
+    let w_again = data.weak.clone();
+    let w_remove = data.weak.clone();
+    let w_delete = data.weak.clone();
+    let u1 = data.url.clone();
+    let u2 = data.url.clone();
+    let u3 = data.url.clone();
+    let t1 = data.title.clone();
+    let fp = data.file_path.clone();
+    let fold = data.folder.clone();
+    let open_sc = if data.enter_enabled { "Enter" } else { "" };
+    let del_key = if data.is_playlist {
+        "ctx-delete-files"
+    } else {
+        "ctx-delete-file"
+    };
+    let mut m = menu.action_context(data.handle.clone()).min_w(px(230.));
+    if !data.is_playlist {
+        m = m.item(
+            PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-open-file"), open_sc, p))
+                .icon(icon("play").small())
+                .accessibility_label(i18n::t("ctx-open-file"))
+                .on_click(move |_, w, cx| {
+                    let _ = w_open.update(cx, |s, cx| s.open_completed_job(id, w, cx));
+                }),
+        );
+    }
+    m.item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-open-folder"), "", p))
+            .icon(icon("folder-open").small())
+            .accessibility_label(i18n::t("ctx-open-folder"))
+            .on_click(move |_, _, _| clipx_platform::open(fold.clone())),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-copy-url"), "Ctrl+C", p))
+            .icon(icon("copy").small())
+            .accessibility_label(i18n::t("ctx-copy-url"))
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-copy-title"), "", p))
+            .icon(icon("copy").small())
+            .accessibility_label(i18n::t("ctx-copy-title"))
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(t1.clone()))),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-copy-path"), "", p))
+            .icon(icon("copy").small())
+            .accessibility_label(i18n::t("ctx-copy-path"))
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(fp.clone()))),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-open-source"), "", p))
+            .icon(icon("external-link").small())
+            .accessibility_label(i18n::t("ctx-open-source"))
+            .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-rename"), "F2", p))
+            .icon(icon("pencil").small())
+            .accessibility_label(i18n::t("ctx-rename"))
+            .on_click(move |_, w, cx| {
+                let _ = w_rename.update(cx, |s, cx| {
+                    s.selected = HashSet::from([id]);
+                    s.edit(w, cx)
+                });
+            }),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-properties"), "Alt+Enter", p))
+            .icon(icon("info").small())
+            .accessibility_label(i18n::t("ctx-properties"))
+            .on_click(move |_, w, cx| {
+                let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
+            }),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-view-in-terminal"), "", p))
+            .icon(icon("terminal").small())
+            .accessibility_label(i18n::t("ctx-view-in-terminal"))
+            .on_click(move |_, w, cx| {
+                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+            }),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-download-again"), "", p))
+            .icon(icon("download").small())
+            .accessibility_label(i18n::t("ctx-download-again"))
+            .on_click(move |_, w, cx| {
+                let _ = w_again.update(cx, |s, cx| {
+                    s.page(Page::Downloads, w, cx);
+                    set(&s.url, u3.clone(), w, cx);
+                    s.inspect(w, cx);
+                });
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-remove-from-list"), "Del", p))
+            .icon(icon("trash").small())
+            .accessibility_label(i18n::t("ctx-remove-from-list"))
+            .on_click(move |_, w, cx| {
+                let _ = w_remove.update(cx, |s, cx| {
+                    s.selected = HashSet::from([id]);
+                    s.remove(w, cx)
+                });
+            }),
+    )
+    .item(
+        PopupMenuItem::new(i18n::t(del_key))
+            .danger()
+            .icon(icon("trash").small())
+            .on_click(move |_, w, cx| {
+                let _ = w_delete.update(cx, |s, cx| s.delete_file_confirm(id, w, cx));
+            }),
+    )
+}
+
 fn menu_row(
     label: impl Into<SharedString>,
     shortcut: &'static str,
@@ -192,40 +335,133 @@ pub fn thumbnail(path: &std::path::Path, width: f32, height: f32, p: Palette) ->
         )
 }
 impl Screen {
+    pub(crate) fn matches_page(&self, j: &Job, page: Page) -> bool {
+        match page {
+            Page::Downloads => true,
+            Page::Queue => {
+                matches!(j.state, State::Queued | State::Paused | State::Interrupted)
+            }
+            Page::Completed => j.state == State::Completed,
+            Page::History => {
+                !j.history_hidden
+                    && matches!(j.state, State::Completed | State::Failed | State::Cancelled)
+            }
+            Page::Video => j.media_kind() == MediaKind::Video,
+            Page::Audio => j.media_kind() == MediaKind::Audio,
+            Page::Playlists => j.playlist,
+            Page::Other => j.media_kind() == MediaKind::Other,
+            Page::Terminal | Page::Settings => false,
+        }
+    }
     pub fn visible(&self, cx: &App) -> Vec<usize> {
         let query = if self.searching {
             self.search.read(cx).value().to_lowercase()
         } else {
             String::new()
         };
-        self.jobs
+        let f = &self.filter;
+        let mut indices: Vec<usize> = self
+            .jobs
             .iter()
             .enumerate()
             .filter(|(_, j)| {
-                let page = match self.page {
-                    Page::Downloads => true,
-                    Page::Queue => {
-                        matches!(j.state, State::Queued | State::Paused | State::Interrupted)
+                if !self.matches_page(j, self.page) {
+                    return false;
+                }
+                if let Some(kind) = f.kind
+                    && j.media_kind() != kind
+                {
+                    return false;
+                }
+                if let Some(ref fmt) = f.format
+                    && j.effective_extension().as_deref() != Some(fmt.as_str())
+                {
+                    return false;
+                }
+                if let Some(st) = f.state
+                    && j.state != st
+                {
+                    return false;
+                }
+                if let Some(ref plat) = f.platform
+                    && j.platform_name().as_deref() != Some(plat.as_str())
+                {
+                    return false;
+                }
+                if let Some(res) = f.resolution {
+                    let h = j
+                        .meta
+                        .height
+                        .or_else(|| (j.format.height > 0).then_some(j.format.height));
+                    if h != Some(res) {
+                        return false;
                     }
-                    Page::Completed => j.state == State::Completed,
-                    Page::History => {
-                        matches!(j.state, State::Completed | State::Failed | State::Cancelled)
+                }
+                if self.page == Page::History && f.period != HistoryPeriod::All {
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let ts = j.meta.completed_at.or(j.meta.created_at).unwrap_or(0);
+                    let bucket = history_bucket(
+                        clipx_platform::utc_to_local_secs(ts),
+                        clipx_platform::utc_to_local_secs(now_secs),
+                    );
+                    let age = now_secs.saturating_sub(ts);
+                    let ok = match f.period {
+                        HistoryPeriod::All => true,
+                        HistoryPeriod::Today => bucket == HistoryBucket::Today,
+                        HistoryPeriod::Yesterday => bucket == HistoryBucket::Yesterday,
+                        HistoryPeriod::Last7Days => age <= 7 * 86_400,
+                        HistoryPeriod::Last30Days => age <= 30 * 86_400,
+                        HistoryPeriod::Earlier => bucket == HistoryBucket::Earlier,
+                    };
+                    if !ok {
+                        return false;
                     }
-                    Page::Video => j.media_kind() == MediaKind::Video,
-                    Page::Audio => j.media_kind() == MediaKind::Audio,
-                    Page::Playlists => j.playlist,
-                    Page::Other => j.media_kind() == MediaKind::Other,
-                    Page::Terminal | Page::Settings => false,
-                };
-                page && match self.filter {
-                    1 => j.media_kind() == MediaKind::Video,
-                    2 => j.media_kind() == MediaKind::Audio,
-                    3 => j.state == State::Failed,
-                    _ => true,
-                } && (query.is_empty() || j.name.to_lowercase().contains(&query))
+                }
+                query.is_empty() || j.name.to_lowercase().contains(&query)
             })
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        if !f.is_default() {
+            indices.sort_by(|&a, &b| {
+                let ja = &self.jobs[a];
+                let jb = &self.jobs[b];
+                let ord = match f.sort {
+                    SortKey::Added => ja
+                        .meta
+                        .created_at
+                        .unwrap_or(ja.id)
+                        .cmp(&jb.meta.created_at.unwrap_or(jb.id)),
+                    SortKey::Name => ja
+                        .name
+                        .to_ascii_lowercase()
+                        .cmp(&jb.name.to_ascii_lowercase()),
+                    SortKey::Size => {
+                        let sa = if ja.playlist && ja.playlist_bytes > 0 {
+                            ja.playlist_bytes
+                        } else {
+                            ja.meta.size_bytes.or(ja.format.bytes).unwrap_or(0)
+                        };
+                        let sb = if jb.playlist && jb.playlist_bytes > 0 {
+                            jb.playlist_bytes
+                        } else {
+                            jb.meta.size_bytes.or(jb.format.bytes).unwrap_or(0)
+                        };
+                        sa.cmp(&sb)
+                    }
+                    SortKey::Duration => ja
+                        .meta
+                        .duration
+                        .unwrap_or(0)
+                        .cmp(&jb.meta.duration.unwrap_or(0)),
+                };
+                if f.ascending { ord } else { ord.reverse() }
+            });
+        }
+        indices
     }
     pub fn navigate(&mut self, forward: bool, cx: &mut Context<Self>) {
         let indices = self.visible(cx);
@@ -260,6 +496,50 @@ impl Screen {
             cx.write_to_clipboard(ClipboardItem::new_string(urls))
         }
     }
+    pub fn clear_history_confirm(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let tx = self.tx.clone();
+        w.open_dialog(cx, move |dialog, _, _| {
+            let tx = tx.clone();
+            let confirm = move || {
+                let _ = tx.try_send(Request::ClearHistory);
+            };
+            let enter = confirm.clone();
+            dialog
+                .centered()
+                .w(px(430.))
+                .title(i18n::t("dialog-clear-history-title"))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(i18n::t("dialog-clear-history-desc")),
+                )
+                .on_ok(move |_, _, _| {
+                    enter();
+                    true
+                })
+                .footer(
+                    row()
+                        .justify_end()
+                        .child(
+                            Button::new("cancel-clear-history")
+                                .ghost()
+                                .label(i18n::t("action-cancel"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("confirm-clear-history")
+                                .danger()
+                                .label(i18n::t("dialog-clear-history-confirm"))
+                                .on_click(move |_, w, cx| {
+                                    confirm();
+                                    w.close_dialog(cx)
+                                }),
+                        ),
+                )
+        });
+    }
     pub fn remove(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_empty() {
             return;
@@ -283,7 +563,8 @@ impl Screen {
                     div()
                         .w_full()
                         .min_w_0()
-                        .child("Active downloads will stop. Files already on disk will be kept."),
+                        .whitespace_normal()
+                        .child(i18n::t("dialog-remove-desc")),
                 )
                 .on_ok(move |_, _, _| {
                     enter();
@@ -315,6 +596,12 @@ impl Screen {
             return;
         };
         let name = job.name.clone();
+        let is_playlist = job.playlist;
+        let pl_file_count = if !job.playlist_files.is_empty() {
+            job.playlist_files.len()
+        } else {
+            job.playlist_done
+        };
         let tx = self.tx.clone();
         w.open_dialog(cx, move |dialog, _, _| {
             let tx = tx.clone();
@@ -322,13 +609,36 @@ impl Screen {
                 let _ = tx.try_send(Request::DeleteFile(id));
             };
             let enter = confirm.clone();
+            let title = i18n::t(if is_playlist {
+                "dialog-delete-playlist-title"
+            } else {
+                "dialog-delete-title"
+            });
+            let body_text = if is_playlist {
+                i18n::t_args(
+                    "dialog-delete-playlist-desc",
+                    &[
+                        ("count", pl_file_count.into()),
+                        ("title", name.as_str().into()),
+                    ],
+                )
+            } else {
+                i18n::t_args(
+                    "dialog-delete-file-desc",
+                    &[("title", name.as_str().into())],
+                )
+            };
             dialog
                 .centered()
-                .w(px(410.))
-                .title(i18n::t("dialog-delete-title"))
-                .child(div().w_full().min_w_0().child(format!(
-                    "\"{name}\" will be moved to the system trash (or deleted) and removed from ClipX."
-                )))
+                .w(px(430.))
+                .title(title)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(body_text),
+                )
                 .on_ok(move |_, _, _| {
                     enter();
                     true
@@ -410,15 +720,19 @@ impl Screen {
             .filter(|&d| d > 0)
             .map(time)
             .unwrap_or_else(|| "—".into());
-        let size = j
-            .meta
-            .size_bytes
-            .or(j.format.bytes)
+        let body_is_playlist = j.playlist;
+        let folder_path = j.folder.display().to_string();
+        let size_bytes = if j.playlist && j.playlist_bytes > 0 {
+            Some(j.playlist_bytes)
+        } else {
+            j.meta.size_bytes.or(j.format.bytes)
+        };
+        let size = size_bytes
             .filter(|&s| s > 0)
             .map(format_bytes)
             .unwrap_or_else(|| "—".into());
         let file_path = if j.file.as_os_str().is_empty() {
-            j.folder.display().to_string()
+            folder_path.clone()
         } else {
             j.file.display().to_string()
         };
@@ -432,14 +746,19 @@ impl Screen {
             .completed_at
             .map(format_timestamp)
             .unwrap_or_else(|| "—".into());
+        let state_text = state_label(j.state);
+        let platform_text = j.platform_name().unwrap_or_else(|| "—".into());
 
         w.open_dialog(cx, move |dialog, _, _| {
-            let prop_row = |k: &'static str, v: String, copy_val: Option<String>| {
+            let prop_row = |id_suffix: &'static str,
+                            label_key: &'static str,
+                            v: String,
+                            copy_val: Option<String>| {
                 row()
                     .items_start()
                     .justify_between()
                     .gap_3()
-                    .child(caption(k, p).w(px(108.)).flex_shrink_0())
+                    .child(caption(i18n::t(label_key), p).w(px(140.)).flex_shrink_0())
                     .child(
                         div()
                             .flex_1()
@@ -452,9 +771,9 @@ impl Screen {
                     .when_some(copy_val, |d, val| {
                         d.child(
                             tool(
-                                SharedString::from(format!("copy-prop-{k}")),
+                                SharedString::from(format!("copy-prop-{id_suffix}")),
                                 "copy",
-                                "Copy value",
+                                i18n::t("tip-copy-value"),
                             )
                             .xsmall()
                             .on_click(move |_, _, cx| {
@@ -463,61 +782,187 @@ impl Screen {
                         )
                     })
             };
-            let body = col()
-                .gap(px(6.))
-                .child(
-                    row()
-                        .gap_3()
-                        .pb_2()
-                        .border_b_1()
-                        .border_color(p.line)
-                        .child(thumbnail(&j.thumbnail, 88., 50., p))
-                        .child(
-                            col()
-                                .flex_1()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(j.name.clone()),
-                                )
-                                .child(caption(format!("{:?}", j.state), p)),
-                        ),
-                )
-                .child(prop_row("URL", j.url.clone(), Some(j.url.clone())))
-                .child(prop_row("File", file_path.clone(), Some(file_path.clone())))
-                .child(prop_row(
-                    "Platform",
-                    if j.meta.platform.is_empty() {
-                        "—".into()
-                    } else {
-                        j.meta.platform.clone()
-                    },
-                    None,
-                ))
-                .child(prop_row(
-                    "Author",
-                    if j.meta.author.is_empty() {
-                        "—".into()
-                    } else {
-                        j.meta.author.clone()
-                    },
-                    None,
-                ))
-                .child(prop_row("Format", j.output.to_uppercase(), None))
-                .child(prop_row("Codecs", codecs.clone(), None))
-                .child(prop_row("Resolution", res.clone(), None))
-                .child(prop_row("FPS", fps.clone(), None))
-                .child(prop_row("Bitrate", bitrate.clone(), None))
-                .child(prop_row("Duration", duration.clone(), None))
-                .child(prop_row("Size", size.clone(), None))
-                .child(prop_row("Added", created.clone(), None))
-                .child(prop_row("Completed", completed.clone(), None));
+            let mut body = col().gap(px(6.)).child(
+                row()
+                    .gap_3()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(thumbnail(&j.thumbnail, 88., 50., p))
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(j.name.clone()),
+                            )
+                            .child(caption(state_text.clone(), p)),
+                    ),
+            );
+            body = body.child(prop_row(
+                "url",
+                "props-field-url",
+                j.url.clone(),
+                Some(j.url.clone()),
+            ));
+            if body_is_playlist {
+                let target = j.target_playlist_count();
+                let is_partial = j.playlist_selected_count > 0
+                    && j.playlist_total > 0
+                    && j.playlist_selected_count < j.playlist_total;
+                body = body
+                    .child(prop_row(
+                        "folder",
+                        "props-field-folder",
+                        folder_path.clone(),
+                        Some(folder_path.clone()),
+                    ))
+                    .child(prop_row(
+                        "platform",
+                        "props-field-platform",
+                        platform_text.clone(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "author",
+                        "props-field-author",
+                        if j.meta.author.is_empty() {
+                            "—".into()
+                        } else {
+                            j.meta.author.clone()
+                        },
+                        None,
+                    ))
+                    .child(prop_row(
+                        "format",
+                        "props-field-format",
+                        j.output.to_uppercase(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "total",
+                        "props-field-total-videos",
+                        if j.playlist_total > 0 {
+                            j.playlist_total.to_string()
+                        } else {
+                            "—".into()
+                        },
+                        None,
+                    ));
+                if is_partial {
+                    body = body.child(prop_row(
+                        "selected",
+                        "props-field-selected-videos",
+                        j.playlist_selected_count.to_string(),
+                        None,
+                    ));
+                }
+                body = body
+                    .child(prop_row(
+                        "done",
+                        "props-field-completed-videos",
+                        if target > 0 {
+                            format!("{}/{target}", j.playlist_done)
+                        } else {
+                            j.playlist_done.to_string()
+                        },
+                        None,
+                    ))
+                    .child(prop_row(
+                        "failed",
+                        "props-field-failed-videos",
+                        j.playlist_failed.to_string(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "size",
+                        "props-field-total-size",
+                        size.clone(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "added",
+                        "props-field-added",
+                        created.clone(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "completed",
+                        "props-field-completed",
+                        completed.clone(),
+                        None,
+                    ));
+            } else {
+                body = body
+                    .child(prop_row(
+                        "file",
+                        "props-field-path",
+                        file_path.clone(),
+                        Some(file_path.clone()),
+                    ))
+                    .child(prop_row(
+                        "platform",
+                        "props-field-platform",
+                        platform_text.clone(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "author",
+                        "props-field-author",
+                        if j.meta.author.is_empty() {
+                            "—".into()
+                        } else {
+                            j.meta.author.clone()
+                        },
+                        None,
+                    ))
+                    .child(prop_row(
+                        "format",
+                        "props-field-format",
+                        j.output.to_uppercase(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "codecs",
+                        "props-field-codecs",
+                        codecs.clone(),
+                        None,
+                    ))
+                    .child(prop_row("res", "props-field-resolution", res.clone(), None))
+                    .child(prop_row("fps", "props-field-fps", fps.clone(), None))
+                    .child(prop_row(
+                        "bitrate",
+                        "props-field-bitrate",
+                        bitrate.clone(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "duration",
+                        "props-field-duration",
+                        duration.clone(),
+                        None,
+                    ))
+                    .child(prop_row("size", "props-field-size", size.clone(), None))
+                    .child(prop_row(
+                        "added",
+                        "props-field-added",
+                        created.clone(),
+                        None,
+                    ))
+                    .child(prop_row(
+                        "completed",
+                        "props-field-completed",
+                        completed.clone(),
+                        None,
+                    ));
+            }
             dialog
                 .centered()
-                .w(px(500.))
+                .w(px(520.))
                 .title(i18n::t("props-title"))
                 .child(body)
                 .footer(
@@ -558,11 +1003,32 @@ impl Screen {
         if editing {
             info = info.child(Input::new(&self.rename).small())
         } else {
+            let (badge_icon, badge_tip) = j.media_badge();
             info = info.child(
-                div()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(j.name.clone()),
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id(("media-badge", id as usize))
+                            .flex_shrink_0()
+                            .text_color(if j.playlist { p.accent } else { p.dim })
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(badge_tip.clone())
+                                    .build(w, cx)
+                            })
+                            .child(icon(badge_icon).size(px(14.))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(j.name.clone()),
+                    ),
             )
         }
         let meta_line = metadata_summary(j, &self.prefs.metadata);
@@ -603,11 +1069,64 @@ impl Screen {
         } else {
             state_label(j.state)
         };
+        let playlist_counter = if j.playlist {
+            if done {
+                let actual_count = if !j.playlist_files.is_empty() {
+                    j.playlist_files.len()
+                } else {
+                    j.playlist_done
+                };
+                (actual_count > 0).then(|| {
+                    i18n::t_args("playlist-items-count", &[("count", actual_count.into())])
+                })
+            } else {
+                let target = j.target_playlist_count();
+                if target > 0 {
+                    if j.playlist_selected_count > 0
+                        && j.playlist_total > 0
+                        && j.playlist_selected_count < j.playlist_total
+                    {
+                        Some(i18n::t_args(
+                            "playlist-partial-count",
+                            &[
+                                ("done", j.playlist_done.into()),
+                                ("selected", j.playlist_selected_count.into()),
+                                ("total", j.playlist_total.into()),
+                            ],
+                        ))
+                    } else {
+                        Some(format!("{}/{target}", j.playlist_done))
+                    }
+                } else if j.playlist_done > 0 {
+                    Some(j.playlist_done.to_string())
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let has_meta = !meta_line.is_empty();
         info = info.child(
             row()
                 .min_w_0()
                 .gap(px(6.))
-                .when(!meta_line.is_empty(), |d| {
+                .when_some(playlist_counter, |d, count_str| {
+                    d.child(
+                        caption(count_str, p)
+                            .flex_shrink_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text),
+                    )
+                    .when(has_meta || show_completed_status, |d| {
+                        d.child(
+                            caption("·", p)
+                                .flex_shrink_0()
+                                .when(!has_meta, |s| s.opacity(completed_opacity)),
+                        )
+                    })
+                })
+                .when(has_meta, |d| {
                     let tip = full_meta_tooltip.clone();
                     d.child(
                         caption(meta_line, p)
@@ -624,21 +1143,101 @@ impl Screen {
                     })
                 })
                 .when(show_completed_status, |d| {
+                    let status_color = if done {
+                        p.ok
+                    } else if failed {
+                        p.bad
+                    } else if j.retry_in_secs.is_some()
+                        || matches!(j.state, State::Downloading | State::Processing)
+                    {
+                        p.accent
+                    } else {
+                        p.dim
+                    };
+                    let reduce = self.prefs.reduce;
+                    let status_icon: AnyElement = if j.retry_in_secs.is_some() {
+                        let ic = icon("rotate-cw").size(px(11.)).text_color(status_color);
+                        if !reduce {
+                            ic.with_animation(
+                                ("retry-spin", id as usize),
+                                Animation::new(Duration::from_millis(1200)).repeat(),
+                                |i, t| i.rotate(Radians(t * std::f32::consts::TAU)),
+                            )
+                            .into_any_element()
+                        } else {
+                            ic.into_any_element()
+                        }
+                    } else {
+                        match j.state {
+                            State::Queued => icon("clock")
+                                .size(px(11.))
+                                .text_color(status_color)
+                                .into_any_element(),
+                            State::Downloading => {
+                                let ic = icon("arrow-down").size(px(11.)).text_color(status_color);
+                                if !reduce {
+                                    ic.with_animation(
+                                        ("dl-pulse", id as usize),
+                                        Animation::new(Duration::from_millis(1100)).repeat(),
+                                        |i, t| {
+                                            let a = 0.55
+                                                + 0.45 * (t * std::f32::consts::TAU).sin().abs();
+                                            i.opacity(a)
+                                        },
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    ic.into_any_element()
+                                }
+                            }
+                            State::Processing => {
+                                let ic = icon("cog").size(px(11.)).text_color(status_color);
+                                if !reduce {
+                                    ic.with_animation(
+                                        ("proc-spin", id as usize),
+                                        Animation::new(Duration::from_millis(1800)).repeat(),
+                                        |i, t| i.rotate(Radians(t * std::f32::consts::TAU)),
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    ic.into_any_element()
+                                }
+                            }
+                            State::Paused => icon("pause")
+                                .size(px(11.))
+                                .text_color(status_color)
+                                .into_any_element(),
+                            State::Completed => icon("check")
+                                .size(px(11.))
+                                .text_color(status_color)
+                                .into_any_element(),
+                            State::Failed | State::Interrupted => icon("circle-alert")
+                                .size(px(11.))
+                                .text_color(status_color)
+                                .into_any_element(),
+                            State::Cancelled => icon("circle-x")
+                                .size(px(11.))
+                                .text_color(status_color)
+                                .into_any_element(),
+                        }
+                    };
                     d.child(
-                        caption(status_text, p)
+                        row()
                             .flex_shrink_0()
+                            .gap(px(4.))
                             .opacity(completed_opacity)
-                            .text_color(if done {
+                            .child(status_icon)
+                            .child(caption(status_text, p).text_color(if done {
                                 p.ok
                             } else if failed {
                                 p.bad
                             } else {
                                 p.dim
-                            }),
+                            })),
                     )
                 }),
         );
-        if j.state == State::Downloading {
+        if j.state == State::Downloading || (j.playlist && j.state == State::Processing) {
             info = info.child(self.meters[&id].clone())
         }
         if failed {
@@ -665,33 +1264,433 @@ impl Screen {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation());
+        let is_playlist = j.playlist;
         if done {
-            actions = actions
-                .child(
-                    tool("open", "play", "Open file")
+            let completed_menu_data = CompletedMenuData {
+                id,
+                is_playlist,
+                enter_enabled,
+                url: url.clone(),
+                title: title_str.clone(),
+                file_path: file_path_str.clone(),
+                folder: folder_for_menu.clone(),
+                handle: handle.clone(),
+                weak: weak.clone(),
+                p,
+            };
+            let playlist_files = j.playlist_files.clone();
+            if is_playlist {
+                let popover_open = self.open_playlist_popover == Some(id);
+                let w_pop_change = weak.clone();
+                let w_tracks = weak.clone();
+                let pop_search = self.playlist_popover_search.clone();
+                let pop_folder = folder.clone();
+                let job_thumb = j.thumbnail.clone();
+                let tracks_trigger = MenuTrigger::new(
+                    div()
+                        .id(("pl-tracks", id as usize))
+                        .size(px(30.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(if popover_open { p.text } else { p.dim })
+                        .bg(if popover_open {
+                            p.selected
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(|d| d.bg(p.hover).text_color(p.text))
+                        .active(|d| d.bg(p.selected).text_color(p.text))
+                        .when(!popover_open, |d| {
+                            d.tooltip(|w, cx| {
+                                gpui_component::tooltip::Tooltip::new(i18n::t(
+                                    "playlist-popover-title",
+                                ))
+                                .build(w, cx)
+                            })
+                        })
+                        .child(icon("list-video").size(px(16.))),
+                );
+                let tracks_popover =
+                    gpui_component::popover::Popover::new(("pl-popover", id as usize))
+                        .appearance(false)
+                        .anchor(Anchor::TopRight)
+                        .offset(px(6.))
+                        .overlay_closable(true)
+                        .open(popover_open)
+                        .on_open_change(move |open, w, cx| {
+                            let _ = w_pop_change.update(cx, |s, cx| {
+                                if *open {
+                                    if s.open_playlist_popover != Some(id) {
+                                        s.open_playlist_popover = Some(id);
+                                        s.playlist_popover_search.update(cx, |inp, cx| {
+                                            inp.set_value(String::new(), w, cx);
+                                        });
+                                    }
+                                } else if s.open_playlist_popover == Some(id) {
+                                    s.open_playlist_popover = None;
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .trigger(tracks_trigger)
+                        .content(move |_pop_state, _w, cx| {
+                            let pop_entity = cx.entity();
+                            let query = pop_search.read(cx).value().trim().to_lowercase();
+                            let available_count = playlist_files
+                                .iter()
+                                .filter(|item| {
+                                    !item.file.as_os_str().is_empty() && item.file.exists()
+                                })
+                                .count();
+                            let filtered: Vec<_> = playlist_files
+                                .iter()
+                                .filter(|item| {
+                                    query.is_empty() || item.title.to_lowercase().contains(&query)
+                                })
+                                .collect();
+                            let pop_for_folder = pop_entity.clone();
+                            let folder_btn = pop_folder.clone();
+                            let w_pop_close_folder = w_tracks.clone();
+                            // Single unified surface: no nested borders, no tinted header/footer
+                            div()
+                                .w(px(400.))
+                                .max_w(px(430.))
+                                .p_2()
+                                .gap_2()
+                                .flex()
+                                .flex_col()
+                                .rounded(px(10.))
+                                .bg(p.rail)
+                                .border_1()
+                                .border_color(p.line)
+                                .shadow_lg()
+                                // Header (same surface, no divider)
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .pt_1()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text)
+                                                .child(i18n::t("playlist-popover-title")),
+                                        )
+                                        .child(caption(
+                                            i18n::t_args(
+                                                "playlist-popover-available",
+                                                &[("count", available_count.into())],
+                                            ),
+                                            p,
+                                        )),
+                                )
+                                // Compact search input (same surface, subtle outline only on input)
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .gap(px(8.))
+                                        .px(px(10.))
+                                        .h(px(32.))
+                                        .rounded(px(7.))
+                                        .border_1()
+                                        .border_color(p.line)
+                                        .bg(p.bg)
+                                        .items_center()
+                                        .child(
+                                            icon("search")
+                                                .size(px(14.))
+                                                .flex_shrink_0()
+                                                .text_color(p.dim),
+                                        )
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&pop_search)
+                                                    .small()
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .focus_bordered(false),
+                                            ),
+                                        ),
+                                )
+                                // Scrollable tracks list with inset rounded hover pills
+                                .child(if filtered.is_empty() {
+                                    div()
+                                        .w_full()
+                                        .py_6()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(caption(
+                                            i18n::t(if playlist_files.is_empty() {
+                                                "playlist-no-playable-files"
+                                            } else {
+                                                "playlist-popover-empty-search"
+                                            }),
+                                            p,
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id(("pl-pop-list", id as usize))
+                                        .flex()
+                                        .flex_col()
+                                        .w_full()
+                                        .max_h(px(300.))
+                                        .gap(px(2.))
+                                        .overflow_y_scrollbar()
+                                        .children(filtered.into_iter().map(|item| {
+                                            let exists = !item.file.as_os_str().is_empty()
+                                                && item.file.exists();
+                                            let file_path = item.file.clone();
+                                            let item_idx = item.index;
+                                            let title_disp = item.title.clone();
+                                            let title_tip = item.title.clone();
+                                            let num_str = format!("{:02}", item.index);
+                                            let dur_str =
+                                                (item.duration > 0).then(|| time(item.duration));
+                                            let media_ic =
+                                                if item.audio { "music" } else { "video" };
+                                            let wt = w_tracks.clone();
+                                            let pop_dismiss = pop_entity.clone();
+                                            // 16:9 thumbnail with subtle rounded corners
+                                            let thumb_el = if !job_thumb.as_os_str().is_empty() {
+                                                div()
+                                                    .w(px(56.))
+                                                    .h(px(32.))
+                                                    .flex_shrink_0()
+                                                    .rounded(px(5.))
+                                                    .overflow_hidden()
+                                                    .bg(p.hover)
+                                                    .child(
+                                                        img(job_thumb.clone())
+                                                            .size_full()
+                                                            .rounded(px(5.))
+                                                            .object_fit(ObjectFit::Cover),
+                                                    )
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .w(px(56.))
+                                                    .h(px(32.))
+                                                    .flex_shrink_0()
+                                                    .rounded(px(5.))
+                                                    .bg(p.hover)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        icon(media_ic)
+                                                            .size(px(14.))
+                                                            .text_color(p.dim),
+                                                    )
+                                                    .into_any_element()
+                                            };
+                                            row()
+                                                .id(SharedString::from(format!(
+                                                    "pl-pop-track-{id}-{item_idx}"
+                                                )))
+                                                .w_full()
+                                                .flex_shrink_0()
+                                                .px_2()
+                                                .py(px(6.))
+                                                .gap(px(10.))
+                                                .rounded(px(6.))
+                                                .items_center()
+                                                .when(!exists, |d| d.opacity(0.45))
+                                                .when(exists, |d| {
+                                                    d.cursor_pointer()
+                                                        .hover(|d| d.bg(p.hover))
+                                                        .active(|d| d.bg(p.selected))
+                                                        .on_click(move |_, w, cx| {
+                                                            pop_dismiss.update(cx, |st, cx| {
+                                                                st.dismiss(w, cx);
+                                                            });
+                                                            let _ = wt.update(cx, |s, cx| {
+                                                                s.open_playlist_popover = None;
+                                                                s.open_media_path(
+                                                                    &file_path, w, cx,
+                                                                );
+                                                            });
+                                                        })
+                                                })
+                                                .tooltip(move |w, cx| {
+                                                    gpui_component::tooltip::Tooltip::new(
+                                                        title_tip.clone(),
+                                                    )
+                                                    .build(w, cx)
+                                                })
+                                                .child(
+                                                    caption(num_str, p)
+                                                        .w(px(20.))
+                                                        .flex_shrink_0()
+                                                        .text_color(p.dim),
+                                                )
+                                                .child(thumb_el)
+                                                // Title + duration stacked vertically for maximum title width
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(2.))
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_size(px(12.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(p.text)
+                                                                .child(title_disp),
+                                                        )
+                                                        .when_some(dur_str, |d, ds| {
+                                                            d.child(
+                                                                caption(ds, p)
+                                                                    .text_size(px(11.))
+                                                                    .text_color(p.dim),
+                                                            )
+                                                        }),
+                                                )
+                                        }))
+                                        .into_any_element()
+                                })
+                                // Single subtle separator before footer action
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .h(px(1.))
+                                        .bg(p.line.opacity(0.65)),
+                                )
+                                // Neutral Open playlist folder action (rounded hover pill)
+                                .child(
+                                    row()
+                                        .id(("pl-pop-folder", id as usize))
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py(px(7.))
+                                        .gap(px(8.))
+                                        .rounded(px(6.))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_color(p.dim)
+                                        .hover(|d| d.bg(p.hover).text_color(p.text))
+                                        .active(|d| d.bg(p.selected).text_color(p.text))
+                                        .on_click(move |_, w, cx| {
+                                            pop_for_folder.update(cx, |st, cx| {
+                                                st.dismiss(w, cx);
+                                            });
+                                            let _ = w_pop_close_folder.update(cx, |s, cx| {
+                                                s.open_playlist_popover = None;
+                                                cx.notify();
+                                            });
+                                            clipx_platform::open(folder_btn.clone());
+                                        })
+                                        .child(
+                                            icon("folder-open")
+                                                .size(px(14.))
+                                                .flex_shrink_0()
+                                                .text_color(p.dim),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text)
+                                                .child(i18n::t("playlist-popover-open-folder")),
+                                        ),
+                                )
+                        });
+                actions = actions.child(tracks_popover);
+            } else {
+                actions = actions.child(
+                    Button::new("open")
+                        .ghost()
+                        .size(px(32.))
+                        .rounded(px(7.))
+                        .icon(icon("play").size(px(16.)))
+                        .tooltip(i18n::t("tip-open-file"))
                         .on_click(cx.listener(move |s, _, w, cx| s.open_completed_job(id, w, cx))),
-                )
-                .child(
-                    tool("folder", "folder-open", "Open destination")
-                        .on_click(move |_, _, _| clipx_platform::open(folder.clone())),
-                )
+                );
+            }
+            let more_open = self.open_more_menu == Some(id);
+            let w_more_state = weak.clone();
+            let more_btn = MenuTrigger::new(
+                div()
+                    .id(("more-opts", id as usize))
+                    .size(px(30.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(if more_open { p.text } else { p.dim })
+                    .bg(if more_open {
+                        p.selected
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|d| d.bg(p.hover).text_color(p.text))
+                    .active(|d| d.bg(p.selected))
+                    .when(!more_open, |d| {
+                        d.tooltip(|w, cx| {
+                            gpui_component::tooltip::Tooltip::new(i18n::t("tip-more-options"))
+                                .build(w, cx)
+                        })
+                    })
+                    .child(icon("ellipsis").size(px(16.))),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                populate_completed_menu(menu, &completed_menu_data)
+            })
+            .on_open_change(move |open, _, cx| {
+                let _ = w_more_state.update(cx, |s, cx| {
+                    if *open {
+                        s.open_more_menu = Some(id);
+                    } else if s.open_more_menu == Some(id) {
+                        s.open_more_menu = None;
+                    }
+                    cx.notify();
+                });
+            });
+            actions = actions.child(more_btn);
         } else {
+            let act_btn = |btn_id: &'static str, glyph: &'static str, tip: String| {
+                Button::new(btn_id)
+                    .ghost()
+                    .size(px(30.))
+                    .rounded(px(7.))
+                    .icon(icon(glyph).size(px(16.)))
+                    .tooltip(tip)
+            };
             if failed {
-                actions = actions.child(tool("details", "info", "View error").on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        s.error = error.clone();
-                        cx.notify()
-                    }),
-                ))
+                actions = actions.child(
+                    act_btn("details", "info", i18n::t("tip-view-error")).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            s.error = error.clone();
+                            cx.notify()
+                        },
+                    )),
+                )
             }
             actions = actions.child(
-                tool(
+                act_btn(
                     "pause",
                     if stopped { "play" } else { "pause" },
                     if stopped {
-                        "Resume / retry"
+                        i18n::t("tip-resume-retry")
                     } else {
-                        "Pause download"
+                        i18n::t("tip-pause-download")
                     },
                 )
                 .on_click(cx.listener(move |s, _, _, _| {
@@ -701,20 +1700,22 @@ impl Screen {
                         Request::Pause(id)
                     })
                 })),
-            )
-        }
-        if j.state.running() || j.state == State::Queued {
+            );
+            if j.state.running() || j.state == State::Queued {
+                actions = actions.child(
+                    act_btn("cancel-job", "circle-stop", i18n::t("tip-cancel-download"))
+                        .on_click(cx.listener(move |s, _, _, _| s.send(Request::Cancel(id)))),
+                );
+            }
             actions = actions.child(
-                tool("cancel-job", "circle-stop", "Cancel download")
-                    .on_click(cx.listener(move |s, _, _, _| s.send(Request::Cancel(id)))),
+                act_btn("remove", "trash", i18n::t("tip-remove-library")).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        s.selected = HashSet::from([id]);
+                        s.remove(w, cx)
+                    },
+                )),
             );
         }
-        actions = actions.child(tool("remove", "trash", "Remove from library").on_click(
-            cx.listener(move |s, _, w, cx| {
-                s.selected = HashSet::from([id]);
-                s.remove(w, cx)
-            }),
-        ));
         let _ = file;
         let line = row()
             .id(("job", id as usize))
@@ -743,149 +1744,19 @@ impl Screen {
             let mut m = menu.action_context(handle.clone()).min_w(px(230.));
             match state {
                 State::Completed => {
-                    let w_open = weak.clone();
-                    let w_rename = weak.clone();
-                    let w_props = weak.clone();
-                    let w_term = weak.clone();
-                    let w_again = weak.clone();
-                    let w_remove = weak.clone();
-                    let w_delete = weak.clone();
-                    let u1 = url.clone();
-                    let u2 = url.clone();
-                    let u3 = url.clone();
-                    let t1 = title_str.clone();
-                    let fp = file_path_str.clone();
-                    let fold = folder_for_menu.clone();
-                    let open_sc = if enter_enabled { "Enter" } else { "" };
-                    m = m
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-open-file"), open_sc, p)
-                            })
-                            .icon(icon("play").small())
-                            .accessibility_label(i18n::t("ctx-open-file"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_open.update(cx, |s, cx| s.open_completed_job(id, w, cx));
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-open-folder"), "", p)
-                            })
-                            .icon(icon("folder-open").small())
-                            .accessibility_label(i18n::t("ctx-open-folder"))
-                            .on_click(move |_, _, _| clipx_platform::open(fold.clone())),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-copy-url"), "Ctrl+C", p)
-                            })
-                            .icon(icon("copy").small())
-                            .accessibility_label(i18n::t("ctx-copy-url"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-copy-title"), "", p)
-                            })
-                            .icon(icon("copy").small())
-                            .accessibility_label(i18n::t("ctx-copy-title"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(t1.clone()))
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-copy-path"), "", p)
-                            })
-                            .icon(icon("copy").small())
-                            .accessibility_label(i18n::t("ctx-copy-path"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(fp.clone()))
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-open-source"), "", p)
-                            })
-                            .icon(icon("external-link").small())
-                            .accessibility_label(i18n::t("ctx-open-source"))
-                            .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-rename"), "F2", p)
-                            })
-                            .icon(icon("pencil").small())
-                            .accessibility_label(i18n::t("ctx-rename"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_rename.update(cx, |s, cx| {
-                                    s.selected = HashSet::from([id]);
-                                    s.edit(w, cx)
-                                });
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-properties"), "Alt+Enter", p)
-                            })
-                            .icon(icon("info").small())
-                            .accessibility_label(i18n::t("ctx-properties"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-view-in-terminal"), "", p)
-                            })
-                            .icon(icon("terminal").small())
-                            .accessibility_label(i18n::t("ctx-view-in-terminal"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-download-again"), "", p)
-                            })
-                            .icon(icon("download").small())
-                            .accessibility_label(i18n::t("ctx-download-again"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_again.update(cx, |s, cx| {
-                                    s.page(Page::Downloads, w, cx);
-                                    set(&s.url, u3.clone(), w, cx);
-                                    s.inspect(w, cx);
-                                });
-                            }),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-remove-from-list"), "Del", p)
-                            })
-                            .icon(icon("trash").small())
-                            .accessibility_label(i18n::t("ctx-remove-from-list"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_remove.update(cx, |s, cx| {
-                                    s.selected = HashSet::from([id]);
-                                    s.remove(w, cx)
-                                });
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new(i18n::t("ctx-delete-file"))
-                                .danger()
-                                .icon(icon("trash").small())
-                                .on_click(move |_, w, cx| {
-                                    let _ = w_delete
-                                        .update(cx, |s, cx| s.delete_file_confirm(id, w, cx));
-                                }),
-                        );
+                    let data = CompletedMenuData {
+                        id,
+                        is_playlist,
+                        enter_enabled,
+                        url: url.clone(),
+                        title: title_str.clone(),
+                        file_path: file_path_str.clone(),
+                        folder: folder_for_menu.clone(),
+                        handle: handle.clone(),
+                        weak: weak.clone(),
+                        p,
+                    };
+                    m = populate_completed_menu(m, &data);
                 }
                 State::Downloading | State::Processing => {
                     let w_pause = weak.clone();
@@ -1155,7 +2026,7 @@ impl Screen {
                     i18n::t("empty-search-title"),
                     i18n::t("empty-search-desc"),
                 )
-            } else if self.filter != 0 {
+            } else if self.filter.active_count() > 0 {
                 (
                     "funnel-x",
                     i18n::t("empty-filter-title"),
@@ -1233,6 +2104,59 @@ impl Screen {
                 .wrap_downloads_bg_menu(empty_view.into_any_element(), p, cx)
                 .into_any_element();
         }
+        if self.page == Page::History {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let mut today: Vec<usize> = Vec::new();
+            let mut yesterday: Vec<usize> = Vec::new();
+            let mut earlier: Vec<usize> = Vec::new();
+            let now_local = clipx_platform::utc_to_local_secs(now_secs);
+            for &idx in &indices {
+                let j = &self.jobs[idx];
+                let ts = j.meta.completed_at.or(j.meta.created_at).unwrap_or(0);
+                match history_bucket(clipx_platform::utc_to_local_secs(ts), now_local) {
+                    HistoryBucket::Today => today.push(idx),
+                    HistoryBucket::Yesterday => yesterday.push(idx),
+                    HistoryBucket::Earlier => earlier.push(idx),
+                }
+            }
+            let mut body = col()
+                .id("history-groups-scroll")
+                .flex_1()
+                .size_full()
+                .overflow_y_scrollbar();
+            for (group_key, group_indices) in [
+                ("history-group-today", today),
+                ("history-group-yesterday", yesterday),
+                ("history-group-earlier", earlier),
+            ] {
+                if group_indices.is_empty() {
+                    continue;
+                }
+                body = body.child(
+                    row()
+                        .w_full()
+                        .px_4()
+                        .py(px(6.))
+                        .bg(p.rail)
+                        .border_b_1()
+                        .border_color(p.line)
+                        .child(
+                            caption(i18n::t(group_key), p)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(11.5))
+                                .text_color(p.dim),
+                        ),
+                );
+                for idx in group_indices {
+                    body = body.child(self.history_item(&self.jobs[idx], p, cx));
+                }
+            }
+            return body.into_any_element();
+        }
         let entity = cx.entity();
         let list_el = uniform_list("library", indices.len(), move |range, _, cx| {
             entity.update(cx, |s, cx| {
@@ -1245,6 +2169,135 @@ impl Screen {
         .flex_1()
         .size_full();
         self.wrap_downloads_bg_menu(list_el.into_any_element(), p, cx)
+            .into_any_element()
+    }
+
+    fn history_item(&self, j: &Job, p: Palette, cx: &Context<Self>) -> AnyElement {
+        let id = j.id;
+        let selected = self.selected.contains(&id);
+        let done = j.state == State::Completed;
+        let failed = j.state == State::Failed;
+        let (badge_icon, badge_tip) = j.media_badge();
+        let ts = j.meta.completed_at.or(j.meta.created_at).unwrap_or(0);
+        let local_ts = clipx_platform::utc_to_local_secs(ts);
+        let sod = local_ts.rem_euclid(86_400);
+        let clock_str = if ts > 0 {
+            format!("{:02}:{:02}", sod / 3600, (sod % 3600) / 60)
+        } else {
+            "—".into()
+        };
+        let mut details: Vec<String> = Vec::new();
+        if let Some(plat) = j.platform_name() {
+            details.push(plat);
+        }
+        if let Some(ext) = j.effective_extension() {
+            details.push(ext.to_uppercase());
+        }
+        let sz = if j.playlist && j.playlist_bytes > 0 {
+            Some(j.playlist_bytes)
+        } else {
+            j.meta.size_bytes.or(j.format.bytes)
+        };
+        if let Some(bytes) = sz.filter(|&b| b > 0) {
+            details.push(format_bytes(bytes));
+        }
+        let folder = j.folder.clone();
+        row()
+            .id(("history-item", id as usize))
+            .w_full()
+            .min_h(px(64.))
+            .px_4()
+            .py_2()
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(p.line)
+            .when(selected, |d| d.bg(p.selected))
+            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+            .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+                s.selected = HashSet::from([id]);
+                w.focus(&s.focus, cx);
+                if ev.click_count() == 2 && s.prefs.open_on_double_click {
+                    s.open_completed_job(id, w, cx);
+                }
+                cx.notify();
+            }))
+            .child(
+                caption(clock_str, p)
+                    .w(px(44.))
+                    .flex_shrink_0()
+                    .text_color(p.dim),
+            )
+            .child(thumbnail(&j.thumbnail, 64., 36., p))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        row()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(("hist-badge", id as usize))
+                                    .flex_shrink_0()
+                                    .text_color(if j.playlist { p.accent } else { p.dim })
+                                    .tooltip(move |w, cx| {
+                                        gpui_component::tooltip::Tooltip::new(badge_tip.clone())
+                                            .build(w, cx)
+                                    })
+                                    .child(icon(badge_icon).size(px(14.))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(j.name.clone()),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(caption(details.join(" · "), p))
+                            .when(!details.is_empty(), |d| d.child(caption("·", p)))
+                            .child(caption(state_label(j.state), p).text_color(if done {
+                                p.ok
+                            } else if failed {
+                                p.bad
+                            } else {
+                                p.dim
+                            })),
+                    ),
+            )
+            .child(
+                row()
+                    .id(("hist-actions", id as usize))
+                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .when(done && !j.playlist, |d| {
+                        d.child(
+                            tool("hist-open", "play", i18n::t("tip-open-file")).on_click(
+                                cx.listener(move |s, _, w, cx| s.open_completed_job(id, w, cx)),
+                            ),
+                        )
+                    })
+                    .child(
+                        tool(
+                            "hist-folder",
+                            "folder-open",
+                            i18n::t("tip-open-destination"),
+                        )
+                        .on_click(move |_, _, _| clipx_platform::open(folder.clone())),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1286,7 +2339,6 @@ impl Screen {
             .child(child)
             .context_menu(move |menu, _, _| {
                 let w1 = weak.clone();
-                let w2 = weak.clone();
                 let w3 = weak.clone();
                 let w4 = weak.clone();
                 let w5 = weak.clone();
@@ -1296,20 +2348,11 @@ impl Screen {
                 let folder = root_folder.clone();
                 menu.item(
                     PopupMenuItem::element(move |_, _| {
-                        menu_row(i18n::t("action-smart-download"), "", p)
+                        menu_row(i18n::t("action-new-download"), "", p)
                     })
-                    .icon(icon("zap").small())
+                    .icon(icon("plus").small())
                     .on_click(move |_, w, cx| {
-                        let _ = w1.update(cx, |s, cx| s.smart_download(w, cx));
-                    }),
-                )
-                .item(
-                    PopupMenuItem::element(move |_, _| {
-                        menu_row(i18n::t("action-custom-download"), "", p)
-                    })
-                    .icon(icon("sliders-horizontal").small())
-                    .on_click(move |_, w, cx| {
-                        let _ = w2.update(cx, |s, cx| s.custom_download(w, cx));
+                        let _ = w1.update(cx, |s, cx| s.unified_download(w, cx));
                     }),
                 )
                 .item(

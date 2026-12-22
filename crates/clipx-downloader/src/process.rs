@@ -11,8 +11,24 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+pub fn url_host(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let u = url::Url::parse(trimmed).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?;
+    if host.is_empty() || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(host.to_string())
+}
+
 pub fn valid(s: &str) -> bool {
-    url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+    url_host(s).is_some()
 }
 
 async fn tool_version(dir: &Path, override_path: &Path, bin: &str, flag: &str) -> String {
@@ -46,8 +62,13 @@ pub async fn tool_diagnostics(s: &Settings) -> ToolDiagnostics {
     let ytdlp_can_update = ytdlp_resolved
         .as_deref()
         .is_some_and(|p| !is_system_managed_binary(p));
+    let js_runtime = clipx_platform::detect_js_runtime(dir);
+    let js_summary = match &js_runtime {
+        Some((rt, _)) => rt.to_string(),
+        None => "Missing".into(),
+    };
     let summary = format!(
-        "yt-dlp  {ytdlp_version}   ·   ffmpeg  {ffmpeg_version}   ·   ffprobe  {ffprobe_version}"
+        "yt-dlp  {ytdlp_version}   ·   ffmpeg  {ffmpeg_version}   ·   ffprobe  {ffprobe_version}   ·   js  {js_summary}"
     );
     ToolDiagnostics {
         ytdlp_path: ytdlp_resolved
@@ -123,6 +144,14 @@ fn base(s: &Settings) -> tokio::process::Command {
         && !parent.as_os_str().is_empty()
     {
         cmd.arg("--ffmpeg-location").arg(parent);
+    }
+    if let Some((runtime, path)) = clipx_platform::detect_js_runtime(&s.binaries) {
+        cmd.args([
+            "--js-runtimes",
+            &format!("{runtime}:{}", path.display()),
+            "--remote-components",
+            "ejs:github",
+        ]);
     }
     cmd
 }
@@ -308,8 +337,21 @@ async fn supervise(
     ensure!(status.success(), "yt-dlp ({status}): {diagnostic}");
     Ok(())
 }
-pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) -> Result<Media> {
-    ensure!(valid(&url), "Enter an HTTP or HTTPS media URL");
+fn parse_playlist_item_line(line: &str) -> Option<(usize, usize)> {
+    let rest = line.trim().strip_prefix("[download] Downloading item ")?;
+    let (idx_str, total_str) = rest.split_once(" of ")?;
+    let idx = idx_str.trim().parse::<usize>().ok()?;
+    let total = total_str.split_whitespace().next()?.parse::<usize>().ok()?;
+    Some((idx, total))
+}
+
+async fn run_ytdlp_json(
+    s: &Settings,
+    args: &[&str],
+    url: &str,
+    events: Option<&Sender<Event>>,
+    label: &str,
+) -> Result<serde_json::Value> {
     let mut cmd = base(s);
     cmd.args([
         "--socket-timeout",
@@ -322,25 +364,21 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
     if !proxy.is_empty() && valid_proxy(proxy) {
         cmd.args(["--proxy", proxy]);
     }
-    let child = Process(
-        cmd.args(["-J", "--playlist-items", "1", "--skip-download", "--", &url])
-            .spawn()
-            .context("Cannot start yt-dlp")?,
-    );
+    let child = Process(cmd.args(args).spawn().context("Cannot start yt-dlp")?);
     let pid = child.0.id();
     let capture = s.terminal.enabled && events.is_some();
     if capture && let Some(tx) = events {
         let _ = tx.try_send(Event::Terminal(TerminalChunk {
             session_id: 0,
-            title: "Metadata lookup".into(),
+            title: label.into(),
             pid,
             stream: TerminalStream::App,
             level: TerminalLevel::Info,
             replace_last: false,
             line: format!(
-                "[ClipX] Metadata lookup started (PID {}) for {}",
+                "[ClipX] {label} started (PID {}) for {}",
                 pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
-                redact_sensitive(&url)
+                redact_sensitive(url)
             ),
         }));
     }
@@ -359,7 +397,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
                 let replace_last = last_replaceable_stream == Some(TerminalStream::Stderr);
                 let _ = tx.try_send(Event::Terminal(TerminalChunk {
                     session_id: 0,
-                    title: "Metadata lookup".into(),
+                    title: label.into(),
                     pid,
                     stream: TerminalStream::Stderr,
                     level: classify_terminal_level(TerminalStream::Stderr, &capped),
@@ -382,19 +420,19 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
         let (level, line) = match &res {
             Ok(()) => (
                 TerminalLevel::Info,
-                "[ClipX] Metadata lookup exited (code 0)".into(),
+                format!("[ClipX] {label} exited (code 0)"),
             ),
             Err(e) => (
                 TerminalLevel::Error,
                 format!(
-                    "[ClipX] Metadata lookup failed: {}",
+                    "[ClipX] {label} failed: {}",
                     cap_terminal_line(&e.to_string())
                 ),
             ),
         };
         let _ = tx.try_send(Event::Terminal(TerminalChunk {
             session_id: 0,
-            title: "Metadata lookup".into(),
+            title: label.into(),
             pid,
             stream: TerminalStream::App,
             level,
@@ -403,7 +441,128 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
         }));
     }
     res?;
-    let m = clipx_media::parse(&serde_json::from_str(&data)?, url);
+    Ok(serde_json::from_str(&data)?)
+}
+
+pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) -> Result<Media> {
+    ensure!(valid(&url), "Enter an HTTP or HTTPS media URL");
+    if is_playlist_url(&url) {
+        let flat = run_ytdlp_json(
+            s,
+            &[
+                "-J",
+                "--flat-playlist",
+                "--yes-playlist",
+                "--ignore-errors",
+                "--skip-download",
+                "--",
+                &url,
+            ],
+            &url,
+            events,
+            "Playlist lookup",
+        )
+        .await;
+        if let Ok(flat_json) = flat
+            && flat_json["entries"].is_array()
+        {
+            let probe_target = clipx_media::parse_playlist(&flat_json, None, url.clone())
+                .entries
+                .into_iter()
+                .find(|e| !e.unavailable)
+                .map(|e| (e.index, e.url));
+            let probe_json = match probe_target {
+                Some((idx, entry_url)) => {
+                    let idx_s = idx.to_string();
+                    let by_idx = run_ytdlp_json(
+                        s,
+                        &[
+                            "-J",
+                            "--yes-playlist",
+                            "--playlist-items",
+                            &idx_s,
+                            "--skip-download",
+                            "--",
+                            &url,
+                        ],
+                        &url,
+                        events,
+                        "Metadata lookup",
+                    )
+                    .await;
+                    if let Ok(json) = by_idx {
+                        Some(json)
+                    } else if valid(&entry_url) {
+                        run_ytdlp_json(
+                            s,
+                            &["-J", "--no-playlist", "--skip-download", "--", &entry_url],
+                            &entry_url,
+                            events,
+                            "Metadata lookup",
+                        )
+                        .await
+                        .ok()
+                    } else {
+                        None
+                    }
+                }
+                None => run_ytdlp_json(
+                    s,
+                    &[
+                        "-J",
+                        "--yes-playlist",
+                        "--playlist-items",
+                        "1",
+                        "--skip-download",
+                        "--",
+                        &url,
+                    ],
+                    &url,
+                    events,
+                    "Metadata lookup",
+                )
+                .await
+                .ok(),
+            };
+            let m = clipx_media::parse_playlist(&flat_json, probe_json.as_ref(), url);
+            ensure!(!m.formats.is_empty(), "No downloadable formats found");
+            return Ok(m);
+        }
+    }
+    let json = run_ytdlp_json(
+        s,
+        &["-J", "--playlist-items", "1", "--skip-download", "--", &url],
+        &url,
+        events,
+        "Metadata lookup",
+    )
+    .await?;
+    let m = if json["entries"].is_array() {
+        let flat = run_ytdlp_json(
+            s,
+            &[
+                "-J",
+                "--flat-playlist",
+                "--yes-playlist",
+                "--ignore-errors",
+                "--skip-download",
+                "--",
+                &url,
+            ],
+            &url,
+            events,
+            "Playlist lookup",
+        )
+        .await;
+        match flat {
+            Ok(flat_json) if flat_json["entries"].is_array() => {
+                clipx_media::parse_playlist(&flat_json, Some(&json), url)
+            }
+            _ => clipx_media::parse(&json, url),
+        }
+    } else {
+        clipx_media::parse(&json, url)
+    };
     ensure!(!m.formats.is_empty(), "No downloadable formats found");
     Ok(m)
 }
@@ -466,6 +625,13 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
     };
     let template = format!("{prefix}{}.%(ext)s", j.name.replace('%', "%%"));
     cmd.args(clipx_media::ytdlp_advanced_args(j, s));
+    if j.playlist {
+        cmd.args([
+            "--ignore-errors",
+            "--print",
+            "after_move:PLITEM:%(playlist_index)j\t%(title)j\t%(duration)j\t%(filepath)j",
+        ]);
+    }
     cmd.args([
         "--no-quiet",
         "--no-overwrites",
@@ -537,6 +703,7 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
         }));
     }
     let mut files = Vec::<PathBuf>::new();
+    let mut playlist_meta = std::collections::HashMap::<PathBuf, PlaylistDownloadedItem>::new();
     let mut last = None;
     let mut postprocess_notified = false;
     let mut last_replaceable_stream: Option<TerminalStream> = None;
@@ -547,6 +714,11 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
                     last_replaceable_stream = None;
                 }
                 return Ok(());
+            }
+            if j.playlist
+                && classify_terminal_level(TerminalStream::Stderr, line) == TerminalLevel::Error
+            {
+                emit(Event::PlaylistItemFailed(j.id));
             }
             if capture {
                 let capped = cap_terminal_line(line);
@@ -574,8 +746,65 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
             }
             return Ok(());
         }
-        if let Some(path) = line.strip_prefix("FILE:") {
-            files.push(serde_json::from_str(path).context("Invalid after_move path")?);
+        if let Some(rest) = line.strip_prefix("PLITEM:") {
+            if j.playlist {
+                let mut parts = rest.splitn(4, '\t');
+                if let (Some(idx_j), Some(title_j), Some(dur_j), Some(path_j)) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                    && let Ok(parsed_path) = serde_json::from_str::<PathBuf>(path_j)
+                {
+                    let index = serde_json::from_str::<usize>(idx_j)
+                        .ok()
+                        .unwrap_or(playlist_meta.len() + 1);
+                    let title = serde_json::from_str::<String>(title_j)
+                        .ok()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| format!("Item {index}"));
+                    let duration = serde_json::from_str::<f64>(dur_j)
+                        .ok()
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .map(|d| d as u64)
+                        .unwrap_or(0);
+                    playlist_meta.insert(
+                        parsed_path.clone(),
+                        PlaylistDownloadedItem {
+                            index,
+                            title,
+                            duration,
+                            file: parsed_path,
+                            audio: j.format.audio,
+                        },
+                    );
+                }
+            }
+        } else if let Some(path) = line.strip_prefix("FILE:") {
+            let parsed: PathBuf = serde_json::from_str(path).context("Invalid after_move path")?;
+            if j.playlist {
+                let bytes = std::fs::metadata(&parsed).map(|m| m.len()).unwrap_or(0);
+                emit(Event::PlaylistFileDone { id: j.id, bytes });
+            }
+            files.push(parsed);
+            postprocess_notified = false;
+        } else if let Some((idx, total)) = parse_playlist_item_line(line) {
+            if j.playlist {
+                emit(Event::PlaylistItem {
+                    id: j.id,
+                    index: idx,
+                    total,
+                });
+            }
+            if capture {
+                let capped = cap_terminal_line(line);
+                emit(Event::Terminal(TerminalChunk {
+                    session_id: j.id,
+                    title: job_title.clone(),
+                    pid,
+                    stream: TerminalStream::Stdout,
+                    level: TerminalLevel::Info,
+                    replace_last: false,
+                    line: capped,
+                }));
+            }
         } else if line.starts_with("CX_POST:") || line == "POST" {
             if last.is_some() && !postprocess_notified {
                 postprocess_notified = true;
@@ -654,7 +883,11 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
             line,
         }));
     }
-    run_res?;
+    if !j.playlist || files.is_empty() {
+        run_res?;
+    } else if let Err(e) = &run_res {
+        tracing::warn!(job_id = j.id, error = %e, "Playlist completed with some failed/unavailable items");
+    }
     let file = files.last().context("yt-dlp reported no final file")?;
     for path in &files {
         ensure!(
@@ -694,6 +927,29 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
             target.sync_all().await?;
         }
         tokio::fs::remove_file(&path).await?;
+        if j.playlist {
+            let mut item = playlist_meta.remove(&path).unwrap_or_else(|| {
+                let fname = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("Item");
+                let (idx, title) = fname
+                    .split_once(" - ")
+                    .and_then(|(n, rest)| {
+                        n.trim()
+                            .parse::<usize>()
+                            .ok()
+                            .map(|i| (i, rest.to_string()))
+                    })
+                    .unwrap_or((files.len(), fname.to_string()));
+                PlaylistDownloadedItem {
+                    index: idx,
+                    title,
+                    duration: 0,
+                    file: dest.clone(),
+                    audio: j.format.audio,
+                }
+            });
+            item.file = dest.clone();
+            emit(Event::PlaylistItemMoved { id: j.id, item });
+        }
         if &path == file {
             result = Some(dest)
         }
@@ -1056,5 +1312,37 @@ printf 'FILE:"%s"\n' "$out"
 
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn validates_http_and_https_urls_strictly() {
+        assert!(valid("https://example.com/watch?v=1"));
+        assert!(valid("  http://youtube.com/watch?v=abc  "));
+        assert!(valid("https://sub.domain.org:8443/path"));
+        assert!(!valid(""));
+        assert!(!valid("   "));
+        assert!(!valid("not a url"));
+        assert!(!valid("/home/user/video.mp4"));
+        assert!(!valid("C:\\Users\\user\\video.mp4"));
+        assert!(!valid("file:///etc/passwd"));
+        assert!(!valid("ftp://example.com/video.mp4"));
+        assert!(!valid("javascript:alert(1)"));
+        assert!(!valid("https://"));
+    }
+
+    #[test]
+    fn parses_ytdlp_playlist_item_progress_line() {
+        assert_eq!(
+            parse_playlist_item_line("[download] Downloading item 3 of 12"),
+            Some((3, 12))
+        );
+        assert_eq!(
+            parse_playlist_item_line("[download] Downloading item 1 of 7\r"),
+            Some((1, 7))
+        );
+        assert_eq!(
+            parse_playlist_item_line("[download] 45.2% of 10.00MiB"),
+            None
+        );
     }
 }

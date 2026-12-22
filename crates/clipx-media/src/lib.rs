@@ -13,9 +13,165 @@ fn codec_name(v: &Value, k: &str) -> String {
         raw.split('.').next().unwrap_or(&raw).to_ascii_lowercase()
     }
 }
+fn extract_thumb(v: &Value) -> String {
+    let direct = field(v, "thumbnail");
+    if !direct.is_empty() {
+        return direct;
+    }
+    if let Some(arr) = v["thumbnails"].as_array() {
+        // Prefer a compact-to-medium HTTP(S) thumbnail when available, otherwise last valid URL.
+        let mut best: Option<String> = None;
+        for item in arr {
+            let u = field(item, "url");
+            if u.starts_with("http://") || u.starts_with("https://") {
+                best = Some(u);
+                if let Some(w) = item["width"].as_u64()
+                    && (240..=480).contains(&w)
+                {
+                    return best.unwrap();
+                }
+            }
+        }
+        if let Some(u) = best {
+            return u;
+        }
+    }
+    String::new()
+}
+
+fn is_entry_unavailable(entry: &Value) -> bool {
+    if entry.is_null() {
+        return true;
+    }
+    let title = field(entry, "title").to_ascii_lowercase();
+    if matches!(
+        title.as_str(),
+        "[private video]" | "[deleted video]" | "[unavailable video]" | "[video unavailable]"
+    ) {
+        return true;
+    }
+    let avail = field(entry, "availability").to_ascii_lowercase();
+    matches!(
+        avail.as_str(),
+        "private" | "needs_auth" | "subscriber_only" | "premium_only"
+    )
+}
+
+fn parse_entries(root: &Value) -> Vec<PlaylistEntry> {
+    let Some(arr) = root["entries"].as_array() else {
+        return Vec::new();
+    };
+    let mut entries = Vec::with_capacity(arr.len());
+    for (i, entry) in arr.iter().enumerate() {
+        let index = entry["playlist_index"]
+            .as_u64()
+            .filter(|&n| n > 0)
+            .map(|n| n as usize)
+            .unwrap_or(i + 1);
+        let unavailable = is_entry_unavailable(entry);
+        let title = if entry.is_null() {
+            String::new()
+        } else {
+            field(entry, "title")
+        };
+        let id = if entry.is_null() {
+            String::new()
+        } else {
+            field(entry, "id")
+        };
+        let e_url = if entry.is_null() {
+            String::new()
+        } else {
+            let wu = field(entry, "webpage_url");
+            if wu.is_empty() {
+                field(entry, "url")
+            } else {
+                wu
+            }
+        };
+        let thumb = if entry.is_null() || unavailable {
+            String::new()
+        } else {
+            extract_thumb(entry)
+        };
+        let duration = if entry.is_null() {
+            0
+        } else {
+            entry["duration"].as_f64().unwrap_or_default() as u64
+        };
+        entries.push(PlaylistEntry {
+            index,
+            id,
+            title: if title.is_empty() {
+                if unavailable {
+                    "[Unavailable video]".into()
+                } else {
+                    format!("Item {index}")
+                }
+            } else {
+                title
+            },
+            url: e_url,
+            duration,
+            thumb,
+            unavailable,
+        });
+    }
+    entries
+}
+
+/// Merges a full `--flat-playlist` JSON response with an optional detailed single-item probe
+/// so the playlist selector shows every entry (order, duration, thumbnail, availability)
+/// while format/subtitle options come from the real probed video streams.
+pub fn parse_playlist(flat: &Value, probe: Option<&Value>, url: String) -> Media {
+    let entries = parse_entries(flat);
+    let mut media = match probe {
+        Some(p) => {
+            let mut m = parse(p, url.clone());
+            m.playlist = true;
+            m
+        }
+        None => parse(flat, url.clone()),
+    };
+    media.playlist = true;
+    media.url = url;
+    let flat_title = field(flat, "title");
+    if !flat_title.is_empty() {
+        media.title = flat_title;
+    }
+    let flat_uploader = field(flat, "uploader");
+    if media.author.is_empty() {
+        media.author = if flat_uploader.is_empty() {
+            field(flat, "channel")
+        } else {
+            flat_uploader
+        };
+    }
+    if media.site.is_empty() {
+        media.site = field(flat, "extractor");
+    }
+    if media.thumb.is_empty() {
+        let top = extract_thumb(flat);
+        if !top.is_empty() {
+            media.thumb = top;
+        } else if let Some(first) = entries.iter().find(|e| !e.thumb.is_empty()) {
+            media.thumb = first.thumb.clone();
+        }
+    }
+    media.entries = entries;
+    media
+}
+
 pub fn parse(root: &Value, url: String) -> Media {
     let playlist = root["entries"].is_array();
-    let m = if playlist { &root["entries"][0] } else { root };
+    let m = if playlist {
+        root["entries"]
+            .as_array()
+            .and_then(|a| a.iter().find(|e| !e.is_null()))
+            .unwrap_or(root)
+    } else {
+        root
+    };
     let mut media = Media {
         url,
         playlist,
@@ -23,34 +179,11 @@ pub fn parse(root: &Value, url: String) -> Media {
         site: field(root, "extractor"),
         author: field(m, "uploader"),
         duration: m["duration"].as_f64().unwrap_or_default() as u64,
-        thumb: field(m, "thumbnail"),
+        thumb: extract_thumb(m),
         ..Default::default()
     };
-    if playlist && let Some(arr) = root["entries"].as_array() {
-        for (i, entry) in arr.iter().enumerate() {
-            if entry.is_null() {
-                continue;
-            }
-            let title = field(entry, "title");
-            let id = field(entry, "id");
-            let e_url = field(entry, "webpage_url");
-            let e_url = if e_url.is_empty() {
-                field(entry, "url")
-            } else {
-                e_url
-            };
-            media.entries.push(PlaylistEntry {
-                index: i + 1,
-                id,
-                title: if title.is_empty() {
-                    format!("Item {}", i + 1)
-                } else {
-                    title
-                },
-                url: e_url,
-                duration: entry["duration"].as_f64().unwrap_or_default() as u64,
-            });
-        }
+    if playlist {
+        media.entries = parse_entries(root);
     }
     if media.author.is_empty() {
         media.author = field(m, "channel")
@@ -90,7 +223,14 @@ pub fn parse(root: &Value, url: String) -> Media {
         let video = f["vcodec"] != "none"
             && !["mp3", "m4a", "ogg", "wav", "flac", "opus", "aac"].contains(&ext.as_str());
         let sound = f["acodec"] != "none";
-        let height = f["height"].as_u64().unwrap_or_default() as u32;
+        let raw_h = f["height"].as_u64().unwrap_or_default() as u32;
+        let raw_w = f["width"].as_u64().unwrap_or_default() as u32;
+        // For vertical videos (e.g. 1080x1920 Shorts/Reels), nominal resolution is the short side.
+        let height = if raw_w > 0 && raw_h > 0 {
+            raw_w.min(raw_h)
+        } else {
+            raw_h
+        };
         for audio in [false, true] {
             if (audio && (!sound || (video && separate))) || (!audio && !video) {
                 continue;
@@ -484,6 +624,96 @@ mod playlist_tests {
         assert_eq!(item.title, "Series");
         assert!(item.formats[0].selector.contains("height<=720"));
         assert!(!item.formats.iter().any(|f| f.height == 1080));
+    }
+
+    #[test]
+    fn parse_playlist_preserves_all_entries_order_thumbs_and_unavailable() {
+        let flat = serde_json::json!({
+            "title": "Rust Course",
+            "extractor": "youtube:tab",
+            "uploader": "ClipX Channel",
+            "entries": [
+                {
+                    "id": "v1",
+                    "title": "[Private video]",
+                    "availability": "private",
+                    "url": "https://www.youtube.com/watch?v=v1"
+                },
+                {
+                    "id": "v2",
+                    "title": "Episode 2",
+                    "duration": 185.0,
+                    "url": "https://www.youtube.com/watch?v=v2",
+                    "thumbnails": [
+                        {"url": "https://i.ytimg.com/vi/v2/default.jpg", "width": 120},
+                        {"url": "https://i.ytimg.com/vi/v2/mqdefault.jpg", "width": 320}
+                    ]
+                },
+                null,
+                {
+                    "id": "v4",
+                    "title": "Episode 4",
+                    "duration": 420.0,
+                    "url": "https://www.youtube.com/watch?v=v4",
+                    "thumbnail": "https://i.ytimg.com/vi/v4/hqdefault.jpg"
+                }
+            ]
+        });
+        let probe = serde_json::json!({
+            "title": "Episode 2",
+            "extractor": "youtube",
+            "thumbnail": "https://i.ytimg.com/vi/v2/maxresdefault.jpg",
+            "entries": [{
+                "title": "Episode 2",
+                "duration": 185.0,
+                "formats": [
+                    {"format_id": "22", "ext": "mp4", "height": 720, "vcodec": "avc1", "acodec": "mp4a"}
+                ]
+            }]
+        });
+        let m = parse_playlist(
+            &flat,
+            Some(&probe),
+            "https://www.youtube.com/playlist?list=PL123".into(),
+        );
+        assert!(m.playlist);
+        assert_eq!(m.title, "Rust Course");
+        assert_eq!(m.entries.len(), 4);
+        assert_eq!(m.entries[0].index, 1);
+        assert!(m.entries[0].unavailable);
+        assert!(m.entries[0].thumb.is_empty());
+        assert_eq!(m.entries[1].index, 2);
+        assert!(!m.entries[1].unavailable);
+        assert_eq!(m.entries[1].duration, 185);
+        assert_eq!(
+            m.entries[1].thumb,
+            "https://i.ytimg.com/vi/v2/mqdefault.jpg"
+        );
+        assert_eq!(m.entries[2].index, 3);
+        assert!(m.entries[2].unavailable);
+        assert_eq!(m.entries[3].index, 4);
+        assert_eq!(
+            m.entries[3].thumb,
+            "https://i.ytimg.com/vi/v4/hqdefault.jpg"
+        );
+        assert!(!m.formats.is_empty());
+    }
+
+    #[test]
+    fn vertical_video_uses_nominal_short_side_resolution() {
+        let root = serde_json::json!({
+            "title": "Vertical Short",
+            "extractor": "youtube",
+            "formats": [
+                {"format_id": "v1", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "avc1", "acodec": "mp4a"},
+                {"format_id": "v2", "ext": "mp4", "width": 1920, "height": 1080, "vcodec": "avc1", "acodec": "mp4a"}
+            ]
+        });
+        let m = parse(&root, "https://youtube.com/shorts/abc".into());
+        let videos: Vec<_> = m.formats.iter().filter(|f| !f.audio).collect();
+        assert!(!videos.is_empty());
+        assert!(videos.iter().all(|f| f.height == 1080));
+        assert!(videos.iter().all(|f| f.quality == "1080p"));
     }
 
     #[test]

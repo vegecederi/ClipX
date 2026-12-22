@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Build ClipX-26.1-alpha-linux-x86_64.AppImage with bundled yt-dlp, ffmpeg, and ffprobe.
+# Build ClipX-26.2-alpha-linux-x86_64.AppImage with bundled yt-dlp, ffmpeg, ffprobe, and deno.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
-tools_dir="${1:?Supply directory containing standalone yt-dlp, ffmpeg, and ffprobe}"
+tools_dir="${1:?Supply directory containing standalone yt-dlp, ffmpeg, ffprobe, and deno}"
 out_name="${2:-ClipX-26.2-alpha-linux-x86_64.AppImage}"
 
 cd "$repo_root"
-for tool in yt-dlp ffmpeg ffprobe; do
+for tool in yt-dlp ffmpeg ffprobe deno; do
     test -x "$tools_dir/$tool" || { echo "Missing executable: $tools_dir/$tool" >&2; exit 1; }
 done
 
@@ -25,6 +25,7 @@ install -m755 "$repo_root/target/release/clipx-app" "$appdir/usr/bin/clipx-app"
 install -m755 "$tools_dir/yt-dlp" "$appdir/usr/bin/bin/yt-dlp"
 install -m755 "$tools_dir/ffmpeg" "$appdir/usr/bin/bin/ffmpeg"
 install -m755 "$tools_dir/ffprobe" "$appdir/usr/bin/bin/ffprobe"
+install -m755 "$tools_dir/deno" "$appdir/usr/bin/bin/deno"
 
 install -m644 "$repo_root/assets/clipx.desktop" "$appdir/usr/share/applications/clipx.desktop"
 install -m644 "$repo_root/assets/clipx.desktop" "$appdir/clipx.desktop"

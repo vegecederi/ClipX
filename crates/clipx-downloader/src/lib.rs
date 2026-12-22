@@ -4,7 +4,7 @@ use async_channel::{Receiver, Sender};
 use clipx_core::*;
 pub use clipx_media as media;
 use clipx_storage::Store;
-pub use process::valid;
+pub use process::{url_host, valid};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::{
     runtime::Runtime,
@@ -102,12 +102,18 @@ pub enum Request {
     ResumeAll,
     RetryFailed,
     ClearCompleted,
+    ClearHistory,
     Remove(i64),
     DeleteFile(i64),
     MoveQueue(i64, i32),
     StartNow(i64),
     Rename(i64, String),
     SetThumbnail(String, PathBuf),
+    FetchEntryThumb {
+        url: String,
+        index: usize,
+        thumb_url: String,
+    },
     CheckYtdlpUpdate,
     UpdateYtdlp,
     ClearThumbnailCache,
@@ -120,12 +126,34 @@ pub enum Event {
     Reordered(Vec<i64>),
     Progress(i64, Progress),
     Processing(i64),
+    PlaylistItem {
+        id: i64,
+        index: usize,
+        total: usize,
+    },
+    PlaylistFileDone {
+        id: i64,
+        bytes: u64,
+    },
+    PlaylistItemMoved {
+        id: i64,
+        item: PlaylistDownloadedItem,
+    },
+    PlaylistItemFailed(i64),
     Media(Box<Media>),
     Image(String, PathBuf),
+    EntryImage {
+        url: String,
+        index: usize,
+        path: PathBuf,
+    },
     Error(String),
     Versions(String),
     Tools(ToolDiagnostics),
-    Maintenance { ok: bool, message: String },
+    Maintenance {
+        ok: bool,
+        message: String,
+    },
     Terminal(TerminalChunk),
     Tray(clipx_platform::TrayEvent),
 }
@@ -186,6 +214,8 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
         retry_timers: HashMap::new(),
         retry_tx: tx.clone(),
         lookup: None,
+        thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+        pending_refresh: std::collections::HashSet::new(),
     };
     Ok(Some(Session {
         client: Client {
@@ -208,6 +238,8 @@ struct Worker {
     retry_timers: HashMap<i64, AbortHandle>,
     retry_tx: Sender<Request>,
     lookup: Option<JoinHandle<()>>,
+    thumb_sem: std::sync::Arc<tokio::sync::Semaphore>,
+    pending_refresh: std::collections::HashSet<i64>,
 }
 impl Worker {
     fn cancel_retry_timer(&mut self, id: i64) {
@@ -255,16 +287,57 @@ impl Worker {
         else {
             return;
         };
+        match &event {
+            Event::PlaylistItem {
+                id: ev_id, total, ..
+            } if *ev_id == id => {
+                if job.playlist_selected_count == 0 && *total > 0 {
+                    job.playlist_total = job.playlist_total.max(*total);
+                    self.publish(id);
+                }
+                return;
+            }
+            Event::PlaylistFileDone { id: ev_id, bytes } if *ev_id == id => {
+                job.playlist_done += 1;
+                job.playlist_bytes = job.playlist_bytes.saturating_add(*bytes);
+                job.meta.size_bytes = Some(job.playlist_bytes);
+                self.publish(id);
+                return;
+            }
+            Event::PlaylistItemMoved { id: ev_id, item } if *ev_id == id => {
+                job.playlist_files.push(item.clone());
+                job.playlist_files.sort_by_key(|x| x.index);
+                self.publish(id);
+                return;
+            }
+            Event::PlaylistItemFailed(ev_id) if *ev_id == id => {
+                job.playlist_failed += 1;
+                self.publish(id);
+                return;
+            }
+            _ => {}
+        }
         let phase = match &event {
             Event::Processing(i) if *i == id => State::Processing,
             Event::Progress(i, _) if *i == id => State::Downloading,
             _ => return,
         };
+        let is_playlist = job.playlist;
+        let done = job.playlist_done;
+        let target = job.target_playlist_count();
         if job.state.transition(phase) {
             self.publish(id)
         }
         if phase == State::Downloading {
-            let _ = self.events.try_send(event);
+            if is_playlist
+                && target > 0
+                && let Event::Progress(pid, mut prog) = event
+            {
+                prog.fraction = ((done as f32 + prog.fraction) / target as f32).clamp(0.0, 0.999);
+                let _ = self.events.try_send(Event::Progress(pid, prog));
+            } else {
+                let _ = self.events.try_send(event);
+            }
         }
     }
     fn complete(&mut self, task: Id, result: Result<PathBuf>) {
@@ -288,6 +361,13 @@ impl Worker {
                 job.file = path;
                 job.retry_in_secs = None;
                 job.retry_count = 0;
+                if job.playlist && job.playlist_bytes > 0 {
+                    job.meta.size_bytes = Some(job.playlist_bytes);
+                    let target = job.target_playlist_count();
+                    if target > 0 && job.playlist_done < target && job.playlist_failed == 0 {
+                        job.playlist_done = target;
+                    }
+                }
                 job.meta.completed_at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .ok()
@@ -296,16 +376,20 @@ impl Worker {
             Err(e) => {
                 let err_str = format!("{e:#}");
                 tracing::warn!(%id, %err_str, "Download failed");
-                job.error = err_str.clone();
+                job.error = friendly_download_error(&err_str);
                 if self.settings.auto_retry
                     && is_transient_error(&err_str)
                     && job.retry_count < self.settings.max_auto_retries
                 {
+                    if is_expired_media_url_error(&err_str) {
+                        self.pending_refresh.insert(id);
+                    }
                     job.retry_count += 1;
                     let delay = retry_backoff_secs(job.retry_count);
                     job.retry_in_secs = Some(delay);
                     schedule_retry = Some((id, delay));
                 } else {
+                    self.pending_refresh.remove(&id);
                     job.retry_in_secs = None;
                 }
             }
@@ -511,20 +595,32 @@ impl Worker {
                 if let Some(h) = self.running.get(&id) {
                     h.abort();
                 }
-                let file = self.jobs[index].file.clone();
-                if !file.as_os_str().is_empty() && file.exists() {
-                    let res =
-                        tokio::task::spawn_blocking(move || clipx_platform::move_to_trash(&file))
-                            .await;
-                    match res {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => {
-                            self.error(format!("Could not delete file: {e}"));
-                            return;
-                        }
-                        Err(e) => {
-                            self.error(format!("Could not delete file: {e}"));
-                            return;
+                let targets: Vec<PathBuf> =
+                    if self.jobs[index].playlist && !self.jobs[index].playlist_files.is_empty() {
+                        self.jobs[index]
+                            .playlist_files
+                            .iter()
+                            .map(|item| item.file.clone())
+                            .collect()
+                    } else {
+                        vec![self.jobs[index].file.clone()]
+                    };
+                for file in targets {
+                    if !file.as_os_str().is_empty() && file.exists() {
+                        let res = tokio::task::spawn_blocking(move || {
+                            clipx_platform::move_to_trash(&file)
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                self.error(format!("Could not delete file: {e}"));
+                                return;
+                            }
+                            Err(e) => {
+                                self.error(format!("Could not delete file: {e}"));
+                                return;
+                            }
                         }
                     }
                 }
@@ -534,6 +630,22 @@ impl Worker {
                 }
                 self.jobs.remove(index);
                 let _ = self.events.try_send(Event::Removed(id));
+            }
+            Request::FetchEntryThumb {
+                url,
+                index,
+                thumb_url,
+            } => {
+                let cache = self.cache.clone();
+                let tx = self.events.clone();
+                let sem = self.thumb_sem.clone();
+                tokio::spawn(async move {
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return;
+                    };
+                    let path = process::thumbnail(cache, thumb_url).await;
+                    let _ = tx.try_send(Event::EntryImage { url, index, path });
+                });
             }
             Request::SetThumbnail(url, path) => {
                 if path.as_os_str().is_empty() {
@@ -638,6 +750,23 @@ impl Worker {
                     }
                 }
             }
+            Request::ClearHistory => {
+                let ids: Vec<i64> = self
+                    .jobs
+                    .iter_mut()
+                    .filter(|j| {
+                        matches!(j.state, State::Completed | State::Failed | State::Cancelled)
+                            && !j.history_hidden
+                    })
+                    .map(|j| {
+                        j.history_hidden = true;
+                        j.id
+                    })
+                    .collect();
+                for id in ids {
+                    self.publish(id);
+                }
+            }
             Request::Pause(id)
             | Request::Cancel(id)
             | Request::Remove(id)
@@ -681,26 +810,77 @@ impl Worker {
                         }
                         job.error.clear()
                     }
-                    Request::Rename(_, name)
-                        if !job.state.running() && !filename(&name).is_empty() =>
-                    {
-                        let name = filename(&name);
-                        if job.state == State::Completed && !job.playlist {
-                            let new = job.file.with_file_name(format!(
-                                "{}.{}",
-                                name,
-                                job.file.extension().unwrap_or_default().to_string_lossy()
-                            ));
-                            if new != job.file {
-                                if new.exists() {
-                                    self.error("Filename already in use");
+                    Request::Rename(_, raw_name) => {
+                        if job.state.running() {
+                            self.error(clipx_core::i18n::t("err-rename-active"));
+                            return;
+                        }
+                        let trimmed = raw_name.trim();
+                        let name = filename(trimmed);
+                        if trimmed.is_empty()
+                            || name.is_empty()
+                            || trimmed.contains('/')
+                            || trimmed.contains('\\')
+                            || trimmed.contains('\0')
+                        {
+                            self.error(clipx_core::i18n::t("err-rename-invalid"));
+                            return;
+                        }
+                        if job.playlist {
+                            let is_root_dir = job.folder == self.settings.folder
+                                || job.folder == clipx_platform::directories().1
+                                || job.folder.file_name().is_some_and(|n| n == "Playlists");
+                            if !is_root_dir
+                                && !job.folder.as_os_str().is_empty()
+                                && job.folder.exists()
+                                && let Some(parent) = job.folder.parent()
+                            {
+                                let new_folder = parent.join(&name);
+                                if new_folder != job.folder {
+                                    if new_folder.exists() {
+                                        self.error(clipx_core::i18n::t("err-rename-exists"));
+                                        return;
+                                    }
+                                    if let Err(e) =
+                                        tokio::fs::rename(&job.folder, &new_folder).await
+                                    {
+                                        self.error(clipx_core::i18n::t_args(
+                                            "err-rename-failed",
+                                            &[("reason", e.to_string().into())],
+                                        ));
+                                        return;
+                                    }
+                                    let old_folder = job.folder.clone();
+                                    job.folder = new_folder.clone();
+                                    if let Ok(rel) = job.file.strip_prefix(&old_folder) {
+                                        job.file = new_folder.join(rel);
+                                    }
+                                    for item in &mut job.playlist_files {
+                                        if let Ok(rel) = item.file.strip_prefix(&old_folder) {
+                                            item.file = new_folder.join(rel);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !job.file.as_os_str().is_empty() && job.file.exists() {
+                            let new_name = match job.file.extension().and_then(|e| e.to_str()) {
+                                Some(ext) if !ext.is_empty() => format!("{name}.{ext}"),
+                                _ => name.clone(),
+                            };
+                            let new_file = job.file.with_file_name(new_name);
+                            if new_file != job.file {
+                                if new_file.exists() {
+                                    self.error(clipx_core::i18n::t("err-rename-exists"));
                                     return;
                                 }
-                                if let Err(e) = tokio::fs::rename(&job.file, &new).await {
-                                    self.error(e);
+                                if let Err(e) = tokio::fs::rename(&job.file, &new_file).await {
+                                    self.error(clipx_core::i18n::t_args(
+                                        "err-rename-failed",
+                                        &[("reason", e.to_string().into())],
+                                    ));
                                     return;
                                 }
-                                job.file = new;
+                                job.file = new_file;
                             }
                         }
                         job.name = name;
@@ -729,8 +909,9 @@ impl Worker {
                     break;
                 };
                 j.state.transition(State::Downloading);
-                let job = j.clone();
+                let mut job = j.clone();
                 let id = j.id;
+                let refresh_meta = self.pending_refresh.remove(&id);
                 self.publish(id);
                 let signals = signals.clone();
                 let settings = self.settings.clone();
@@ -738,6 +919,45 @@ impl Worker {
                     id,
                     tasks.spawn(async move {
                         let task = tokio::task::id();
+                        if refresh_meta {
+                            if settings.terminal.enabled {
+                                let _ = signals.try_send((
+                                    task,
+                                    Event::Terminal(TerminalChunk {
+                                        session_id: id,
+                                        title: job.name.clone(),
+                                        pid: None,
+                                        stream: TerminalStream::App,
+                                        level: TerminalLevel::Info,
+                                        replace_last: false,
+                                        line: "[ClipX] Refreshing media metadata after HTTP 403 before retrying...".into(),
+                                    }),
+                                ));
+                            }
+                            if let Ok(fresh) =
+                                process::inspect(&settings, job.url.clone(), None).await
+                            {
+                                // Preserve exact requested audio/video mode and height; never silently downgrade.
+                                let matched = fresh.formats.iter().find(|f| {
+                                    f.audio == job.format.audio
+                                        && f.height == job.format.height
+                                        && f.ext == job.format.ext
+                                }).or_else(|| {
+                                    fresh.formats.iter().find(|f| {
+                                        f.audio == job.format.audio
+                                            && f.height == job.format.height
+                                    })
+                                });
+                                if let Some(fmt) = matched {
+                                    job.format = fmt.clone();
+                                } else {
+                                    anyhow::bail!(
+                                        "Requested quality ({}) is no longer available after metadata refresh",
+                                        job.format.quality
+                                    );
+                                }
+                            }
+                        }
                         process::transfer(&settings, &job, |event| {
                             let _ = signals.try_send((task, event));
                         })
@@ -757,13 +977,15 @@ impl Worker {
                     self.complete(task,result);
                     if let Some(id)=id && let Some(j)=self.jobs.iter().find(|j|j.id==id)
                         && j.state==State::Completed {
-                        let settings = self.settings.clone();
-                        let path = j.file.clone();
-                        let existing_meta = j.meta.clone();
-                        let is_audio = j.media_kind() == MediaKind::Audio;
-                        probes.spawn(async move {
-                            (id, process::probe_file(&settings, &path, &existing_meta, is_audio).await)
-                        });
+                        if !j.playlist {
+                            let settings = self.settings.clone();
+                            let path = j.file.clone();
+                            let existing_meta = j.meta.clone();
+                            let is_audio = j.media_kind() == MediaKind::Audio;
+                            probes.spawn(async move {
+                                (id, process::probe_file(&settings, &path, &existing_meta, is_audio).await)
+                            });
+                        }
                         if !j.format.audio && j.thumbnail.as_os_str().is_empty() {
                             let settings = self.settings.clone();
                             let cache = self.cache.clone();
@@ -838,6 +1060,8 @@ mod tests {
             retry_timers: HashMap::new(),
             retry_tx,
             lookup: None,
+            thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            pending_refresh: std::collections::HashSet::new(),
         };
         let mut tasks = JoinSet::new();
         let old = tasks.spawn(async { std::future::pending::<Result<PathBuf>>().await });
@@ -879,6 +1103,107 @@ mod tests {
         assert_eq!(worker.jobs[1].state, State::Failed);
         assert!(worker.running.is_empty());
         tasks.shutdown().await;
+        drop(worker);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rename_updates_files_and_playlist_folders_safely() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("clipx-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let (store, settings, _) = Store::open(root.clone(), root.clone())?;
+        let single_file = root.join("old-video.mp4");
+        let existing_conflict = root.join("taken.mp4");
+        std::fs::write(&single_file, b"video")?;
+        std::fs::write(&existing_conflict, b"other")?;
+
+        let pl_dir = root.join("Old Playlist");
+        std::fs::create_dir_all(&pl_dir)?;
+        let track1 = pl_dir.join("001 - Track One.mp3");
+        std::fs::write(&track1, b"audio")?;
+
+        let (events, _rx) = async_channel::unbounded();
+        let (retry_tx, _retry_rx) = async_channel::unbounded();
+        let mut worker = Worker {
+            store,
+            settings,
+            cache: root.clone(),
+            jobs: vec![
+                Job {
+                    id: 1,
+                    name: "old-video".into(),
+                    folder: root.clone(),
+                    file: single_file.clone(),
+                    state: State::Completed,
+                    ..Default::default()
+                },
+                Job {
+                    id: 2,
+                    name: "Old Playlist".into(),
+                    folder: pl_dir.clone(),
+                    file: track1.clone(),
+                    playlist: true,
+                    state: State::Completed,
+                    playlist_files: vec![PlaylistDownloadedItem {
+                        index: 1,
+                        title: "Track One".into(),
+                        duration: 120,
+                        file: track1.clone(),
+                        audio: true,
+                    }],
+                    ..Default::default()
+                },
+            ],
+            events,
+            running: HashMap::new(),
+            retry_timers: HashMap::new(),
+            retry_tx,
+            lookup: None,
+            thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            pending_refresh: std::collections::HashSet::new(),
+        };
+        let mut next = 2;
+
+        // Conflict must NOT overwrite existing file or change job name.
+        worker
+            .handle(Request::Rename(1, "taken".into()), &mut next)
+            .await;
+        assert_eq!(worker.jobs[0].name, "old-video");
+        assert!(single_file.exists());
+        assert_eq!(std::fs::read(&existing_conflict)?, b"other");
+
+        // Invalid path separator must be rejected.
+        worker
+            .handle(Request::Rename(1, "bad/name".into()), &mut next)
+            .await;
+        assert_eq!(worker.jobs[0].name, "old-video");
+
+        // Valid single rename preserves extension.
+        worker
+            .handle(Request::Rename(1, "new-video".into()), &mut next)
+            .await;
+        assert_eq!(worker.jobs[0].name, "new-video");
+        assert_eq!(worker.jobs[0].file, root.join("new-video.mp4"));
+        assert!(root.join("new-video.mp4").exists());
+        assert!(!single_file.exists());
+
+        // Playlist rename moves folder and updates folder, file, and playlist_files paths.
+        worker
+            .handle(Request::Rename(2, "New Playlist".into()), &mut next)
+            .await;
+        let new_pl_dir = root.join("New Playlist");
+        assert_eq!(worker.jobs[1].name, "New Playlist");
+        assert_eq!(worker.jobs[1].folder, new_pl_dir);
+        assert_eq!(worker.jobs[1].file, new_pl_dir.join("001 - Track One.mp3"));
+        assert_eq!(
+            worker.jobs[1].playlist_files[0].file,
+            new_pl_dir.join("001 - Track One.mp3")
+        );
+        assert!(new_pl_dir.join("001 - Track One.mp3").exists());
+        assert!(!pl_dir.exists());
+
         drop(worker);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -944,6 +1269,8 @@ mod tests {
                 retry_timers: HashMap::new(),
                 retry_tx: tx.clone(),
                 lookup: None,
+                thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+                pending_refresh: std::collections::HashSet::new(),
             }
             .run(requests),
         );

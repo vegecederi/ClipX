@@ -161,7 +161,8 @@ notif-clipboard-body = Click New download to start downloading from clipboard.
 statusbar-dock-left = Dock Left
 statusbar-dock-right = Dock Right
 statusbar-hide = Hide
-statusbar-toggle-sidebar-tooltip = Toggle sidebar (Ctrl+B)
+statusbar-collapse-sidebar-tooltip = Collapse sidebar (Ctrl+B)
+statusbar-expand-sidebar-tooltip = Expand sidebar (Ctrl+B)
 statusbar-settings-tooltip = Open Settings
 statusbar-notifications-tooltip = Notifications
 statusbar-speed-tooltip = Current download speed
@@ -321,9 +322,11 @@ dialog-enable-terminal-confirm = Enable Terminal
 
 dialog-delete-title = Delete file from disk?
 dialog-delete-desc = Are you sure you want to delete "{ $title }" from disk?
+dialog-delete-file-desc = "{ $title }" will be moved to the system trash (or permanently deleted) and removed from ClipX.
 dialog-delete-confirm = Delete file
 
 dialog-remove-title = Remove from library?
+dialog-remove-desc = Active downloads will stop. Files already saved on disk will be kept.
 dialog-remove-confirm = Remove
 
 notice-already-active = Already downloading or queued
@@ -367,7 +370,14 @@ props-field-bitrate = Bitrate
 props-field-duration = Duration
 props-field-size = File size
 props-field-status = Status
-props-field-completed = Completed at
+props-field-added = Added
+props-field-completed = Completed
+props-field-folder = Destination folder
+props-field-total-videos = Total videos
+props-field-selected-videos = Selected videos
+props-field-completed-videos = Completed
+props-field-failed-videos = Failed
+props-field-total-size = Accumulated size
 
 ## About section
 about-description = ClipX is a modern, lightweight media download manager powered by Rust, GPUI and yt-dlp.
@@ -444,3 +454,149 @@ panel-subtitles = Subtitles
 panel-off = Off
 panel-filename = File name
 panel-playlist-hint = Entire playlist · quality based on first item
+
+## Metadata extraction overlay dialog
+meta-dialog-title = Analyzing media
+meta-stage-platform = Identifying platform
+meta-stage-metadata = Fetching metadata
+meta-stage-formats = Checking available formats
+meta-stage-playlist = Analyzing playlist
+meta-stage-prepare = Preparing download
+notice-clipboard-empty = Clipboard is empty — paste a media URL
+notice-clipboard-invalid = Clipboard does not contain a valid URL
+
+## Tooltips
+tip-paste-url = Paste URL
+tip-dismiss = Dismiss
+tip-close-search = Close search
+tip-search = Search  Ctrl+F
+tip-cancel-lookup = Cancel lookup
+tip-fetch-metadata = Fetch metadata  Enter
+tip-download-options = Download options
+tip-open-file = Open file
+tip-open-destination = Open destination
+tip-view-error = View error
+tip-resume-retry = Resume / retry
+tip-pause-download = Pause download
+tip-cancel-download = Cancel download
+tip-remove-library = Remove from library
+tip-copy-value = Copy value
+tip-minimize = Minimize
+tip-maximize = Maximize
+tip-restore = Restore
+tip-close = Close
+tip-choose-folder = Choose folder
+tip-choose-executable = Choose executable
+meta-media-fallback = Media
+
+## Media identification badges
+media-badge-audio = { $format } Audio
+media-badge-audio-generic = Audio
+media-badge-video = { $format } Video
+media-badge-video-generic = Video
+media-badge-playlist = Playlist
+media-badge-other = { $format } File
+media-badge-other-generic = File
+
+## Playlist collection & selector
+playlist-selected-count = { $selected } of { $total } selected
+playlist-unavailable = Unavailable
+playlist-partial-count = { $done }/{ $selected } ({ $total } total)
+
+## Contextual filters and sorting
+filter-group-type = Media type
+filter-group-format = File format
+filter-group-state = State
+filter-group-platform = Platform
+filter-group-resolution = Resolution
+filter-group-sort = Sort by
+filter-all-types = All types
+filter-all-formats = All formats
+filter-all-states = All states
+filter-all-platforms = All platforms
+filter-all-resolutions = All resolutions
+filter-sort-added = Date added
+filter-sort-name = Name
+filter-sort-size = Size
+filter-sort-duration = Duration
+filter-order-asc = Ascending
+filter-order-desc = Descending
+filter-reset = Reset filters
+filter-group-period = Period
+history-period-all = All dates
+history-period-today = Today
+history-period-yesterday = Yesterday
+history-period-7d = Last 7 days
+history-period-30d = Last 30 days
+history-period-earlier = Earlier
+
+## History view
+history-group-today = Today
+history-group-yesterday = Yesterday
+history-group-earlier = Earlier
+history-clear-button = Clear history
+dialog-clear-history-title = Clear download history?
+dialog-clear-history-desc = This clears the chronological log shown in the History tab only. No files on disk will be deleted, no items will be removed from your library, and active downloads will not be affected.
+dialog-clear-history-confirm = Clear history
+tip-clear-search = Clear search
+
+## Friendly download errors
+err-js-runtime-missing = YouTube requires a JavaScript runtime (Deno or Node.js) to decrypt stream URLs. Install Deno or check Tools in Settings.
+err-http-403-expired = Server refused the media URL (HTTP 403). ClipX will refresh metadata and retry when Auto-Retry is enabled. See Terminal for details.
+
+## Unified download flow & completed actions
+pref-new-download-behavior = New download behavior
+pref-new-download-behavior-desc = Choose what happens after fetching media metadata
+behavior-ask = Always ask
+behavior-smart = Smart download automatically
+behavior-custom = Always customize
+tip-more-options = More options
+tip-play-first = Play first available item
+tip-playlist-tracks = Playlist tracks
+ctx-delete-files = Delete files
+dialog-delete-playlist-title = Delete playlist files from disk?
+dialog-delete-playlist-desc = Only the { $count } downloaded file(s) associated with "{ $title }" will be moved to the system trash (or deleted) and removed from ClipX.
+playlist-no-playable-files = No downloaded files available for playback
+playlist-file-missing = File no longer exists on disk
+panel-choose-mode = Choose how to download
+
+## New download wizard window
+wizard-step-method = Method
+wizard-step-configure = Configure
+wizard-step-review = Review
+wizard-continue = Continue
+wizard-back = Back
+wizard-section-playlist = Playlist content
+wizard-section-format = Format and quality
+wizard-section-file = File and destination
+wizard-review-type = Media type
+wizard-review-output = Output format
+wizard-review-quality = Quality
+wizard-review-items = Selected items
+wizard-review-folder = Destination folder
+wizard-review-size = Estimated size
+wizard-media-type-video = Video
+wizard-media-type-audio = Audio
+wizard-media-type-playlist = Playlist
+wizard-playlist-total-items = { $count } items in playlist
+smart-playlist-disabled-desc = Playlists require custom configuration.
+playlist-popover-title = Playlist media
+playlist-items-count =
+    { $count ->
+        [one] { $count } item
+       *[other] { $count } items
+    }
+playlist-popover-available =
+    { $count ->
+        [one] { $count } available file
+       *[other] { $count } available files
+    }
+playlist-popover-search = Search playlist media...
+playlist-popover-open-folder = Open playlist folder
+playlist-popover-empty-search = No matching files found
+
+## Rename validation and errors
+err-rename-active = Cannot rename while download or post-processing is active.
+err-rename-invalid = Invalid name. Enter a valid file or folder name.
+err-rename-exists = A file or folder with this name already exists.
+err-rename-failed = Could not rename on disk: { $reason }

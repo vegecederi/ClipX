@@ -409,11 +409,6 @@ impl Screen {
                             "sb-alerts",
                             i18n::t("pref-sb-alerts")
                         ))
-                        .child(status_vis_toggle!(
-                            show_settings,
-                            "sb-settings",
-                            i18n::t("pref-sb-settings")
-                        ))
                         .child(
                             row().pt_3().child(
                                 Button::new("reset-statusbar")
@@ -431,9 +426,42 @@ impl Screen {
             }
 
             SettingsPage::Downloads => {
+                let behavior_labels = vec![
+                    i18n::t("behavior-ask"),
+                    i18n::t("behavior-smart"),
+                    i18n::t("behavior-custom"),
+                ];
+                let current_behavior = match prefs.new_download_behavior {
+                    NewDownloadBehavior::Ask => i18n::t("behavior-ask"),
+                    NewDownloadBehavior::Smart => i18n::t("behavior-smart"),
+                    NewDownloadBehavior::Custom => i18n::t("behavior-custom"),
+                };
+                let behavior_row = Self::preference(
+                    "new-download-behavior",
+                    i18n::t("pref-new-download-behavior"),
+                    Some(i18n::t("pref-new-download-behavior-desc")),
+                    prefs.new_download_behavior != defaults.new_download_behavior,
+                    choices(
+                        "new-download-behavior",
+                        current_behavior,
+                        behavior_labels,
+                        cx,
+                        |s, i, _, _| {
+                            s.prefs.new_download_behavior = match i {
+                                1 => NewDownloadBehavior::Smart,
+                                2 => NewDownloadBehavior::Custom,
+                                _ => NewDownloadBehavior::Ask,
+                            };
+                        },
+                    ),
+                    p,
+                    cx,
+                    |s, _, _| s.prefs.new_download_behavior = NewDownloadBehavior::Ask,
+                );
                 vec![flat_group!(
                     i18n::t("settings-section-downloads"),
                     |d: Div| d
+                        .child(behavior_row)
                         .child(preference!(
                             folder,
                             "folder",

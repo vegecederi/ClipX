@@ -70,6 +70,45 @@ impl AssetSource for Assets {
                 "../../../assets/full.svg"
             ))));
         }
+        let embedded: Option<&'static [u8]> = match path {
+            "icons/platforms/youtube.svg" => Some(include_bytes!(
+                "../../../assets/icons/platforms/youtube.svg"
+            )),
+            "icons/platforms/youtube-music.svg" => Some(include_bytes!(
+                "../../../assets/icons/platforms/youtube-music.svg"
+            )),
+            "icons/platforms/instagram.svg" => Some(include_bytes!(
+                "../../../assets/icons/platforms/instagram.svg"
+            )),
+            "icons/platforms/x.svg" => {
+                Some(include_bytes!("../../../assets/icons/platforms/x.svg"))
+            }
+            "icons/platforms/tiktok.svg" => {
+                Some(include_bytes!("../../../assets/icons/platforms/tiktok.svg"))
+            }
+            "icons/platforms/facebook.svg" => Some(include_bytes!(
+                "../../../assets/icons/platforms/facebook.svg"
+            )),
+            "icons/platforms/twitch.svg" => {
+                Some(include_bytes!("../../../assets/icons/platforms/twitch.svg"))
+            }
+            "icons/platforms/reddit.svg" => {
+                Some(include_bytes!("../../../assets/icons/platforms/reddit.svg"))
+            }
+            "icons/platforms/vimeo.svg" => {
+                Some(include_bytes!("../../../assets/icons/platforms/vimeo.svg"))
+            }
+            "icons/platforms/soundcloud.svg" => Some(include_bytes!(
+                "../../../assets/icons/platforms/soundcloud.svg"
+            )),
+            "icons/platforms/dailymotion.svg" => Some(include_bytes!(
+                "../../../assets/icons/platforms/dailymotion.svg"
+            )),
+            _ => None,
+        };
+        if let Some(bytes) = embedded {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         gpui_kit_assets::AllAssets.load(path)
     }
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
@@ -437,7 +476,7 @@ pub fn primary(
 fn win_btn(
     id: &'static str,
     glyph: &str,
-    tip: &'static str,
+    tip: SharedString,
     danger: bool,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
@@ -460,7 +499,7 @@ fn win_btn(
         .hover(move |d| d.bg(hover_bg).text_color(hover_fg))
         .active(move |d| d.bg(active_bg).text_color(hover_fg))
         .focus(|d| d.border_1().border_color(p.accent))
-        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, w, cx| {
             cx.stop_propagation();
@@ -469,8 +508,159 @@ fn win_btn(
         .child(icon(glyph).size(px(14.)))
 }
 
+#[allow(dead_code)]
 pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement {
     title_with_close(w, p, radii, close)
+}
+
+/// Main window titlebar with the expanding Settings pill placed immediately
+/// before the window controls. Expands to the left on hover while keeping the
+/// gear icon pinned on the right so window controls never shift.
+#[allow(clippy::too_many_arguments)]
+pub fn title_with_settings(
+    w: &Window,
+    p: Palette,
+    radii: Corners<Pixels>,
+    settings_hovered: bool,
+    reduce: bool,
+    on_settings_hover: impl Fn(bool, &mut Window, &mut App) + 'static,
+    on_settings_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let max = w.is_maximized();
+    let settings_label = clipx_core::i18n::t("nav-settings");
+    let target_w = if settings_hovered { 112. } else { 0. };
+    let label_el = div()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_end()
+        .whitespace_nowrap()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text)
+        .with_spring(
+            "tb-settings-expand",
+            section_spring(target_w, reduce),
+            |d, w| {
+                let frac = (w / 112.).clamp(0., 1.);
+                d.max_w(px(w.max(0.)))
+                    .pl(px(if w > 8. { 8. * frac } else { 0. }))
+                    .opacity(frac)
+            },
+        )
+        .child(settings_label);
+    let settings_btn = row()
+        .id("tb-settings-btn")
+        .h(px(28.))
+        .min_w(px(28.))
+        .px(px(2.))
+        .gap(px(0.))
+        .rounded_full()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .bg(if settings_hovered {
+            p.hover
+        } else {
+            gpui::transparent_black()
+        })
+        .hover(|d| d.bg(p.hover))
+        .active(|d| d.bg(p.selected))
+        .focus(|d| d.border_1().border_color(p.accent))
+        .on_hover(move |hovered, w, cx| on_settings_hover(*hovered, w, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            on_settings_click(w, cx);
+        })
+        .child(label_el)
+        .child(
+            div()
+                .size(px(24.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(if settings_hovered { p.text } else { p.dim })
+                .child(icon("settings").size(px(14.))),
+        );
+
+    let bar =
+        TitleBar::new()
+            .bg(p.rail)
+            .border_color(p.line)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .pl(px(7.))
+            .window_controls(!cfg!(target_os = "linux"))
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
+                    .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .child(
+                                caption(app_version_short(), p)
+                                    .text_size(px(11.))
+                                    .border_1()
+                                    .border_color(p.line)
+                                    .rounded(px(4.))
+                                    .px(px(5.))
+                                    .bg(p.rail),
+                            )
+                            .child(
+                                caption(APP_CHANNEL, p)
+                                    .text_size(px(11.))
+                                    .border_1()
+                                    .border_color(p.line)
+                                    .rounded(px(4.))
+                                    .px(px(5.))
+                                    .bg(p.rail),
+                            ),
+                    ),
+            )
+            .child(row().gap(px(6.)).pr_2().child(settings_btn).when(
+                cfg!(target_os = "linux"),
+                |r| {
+                    r.child(win_btn(
+                        "min",
+                        "minus",
+                        clipx_core::i18n::t("tip-minimize").into(),
+                        false,
+                        p,
+                        |w, _| w.minimize_window(),
+                    ))
+                    .child(win_btn(
+                        "max",
+                        if max { "copy" } else { "square" },
+                        clipx_core::i18n::t(if max { "tip-restore" } else { "tip-maximize" })
+                            .into(),
+                        false,
+                        p,
+                        |w, _| w.zoom_window(),
+                    ))
+                    .child(win_btn(
+                        "close",
+                        "x",
+                        clipx_core::i18n::t("tip-close").into(),
+                        true,
+                        p,
+                        close,
+                    ))
+                },
+            ));
+    div()
+        .w_full()
+        .when(cfg!(target_os = "windows"), |d| {
+            d.on_mouse_up(MouseButton::Right, |_, _, _| {
+                clipx_platform::show_native_window_menu_at_cursor();
+            })
+        })
+        .child(bar)
 }
 
 /// Minimal titlebar for secondary windows (Settings): keeps only the window
@@ -495,18 +685,31 @@ pub fn minimal_title_with_close(
                 row()
                     .gap(px(6.))
                     .pr_2()
-                    .child(win_btn("min", "minus", "Minimize", false, p, |w, _| {
-                        w.minimize_window()
-                    }))
+                    .child(win_btn(
+                        "min",
+                        "minus",
+                        clipx_core::i18n::t("tip-minimize").into(),
+                        false,
+                        p,
+                        |w, _| w.minimize_window(),
+                    ))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        if max { "Restore" } else { "Maximize" },
+                        clipx_core::i18n::t(if max { "tip-restore" } else { "tip-maximize" })
+                            .into(),
                         false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn("close", "x", "Close", true, p, on_close)),
+                    .child(win_btn(
+                        "close",
+                        "x",
+                        clipx_core::i18n::t("tip-close").into(),
+                        true,
+                        p,
+                        on_close,
+                    )),
             )
         });
     div()
@@ -566,18 +769,31 @@ pub fn title_with_close(
                 row()
                     .gap(px(6.))
                     .pr_2()
-                    .child(win_btn("min", "minus", "Minimize", false, p, |w, _| {
-                        w.minimize_window()
-                    }))
+                    .child(win_btn(
+                        "min",
+                        "minus",
+                        clipx_core::i18n::t("tip-minimize").into(),
+                        false,
+                        p,
+                        |w, _| w.minimize_window(),
+                    ))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        if max { "Restore" } else { "Maximize" },
+                        clipx_core::i18n::t(if max { "tip-restore" } else { "tip-maximize" })
+                            .into(),
                         false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn("close", "x", "Close", true, p, on_close)),
+                    .child(win_btn(
+                        "close",
+                        "x",
+                        clipx_core::i18n::t("tip-close").into(),
+                        true,
+                        p,
+                        on_close,
+                    )),
             )
         });
     div()

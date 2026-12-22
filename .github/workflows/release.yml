@@ -26,10 +26,10 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libssl-dev libvulkan-dev libasound2-dev libdbus-1-dev \
-            curl xz-utils
+            curl xz-utils unzip
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Download standalone yt-dlp, FFmpeg, and FFprobe
+      - name: Download standalone yt-dlp, FFmpeg, FFprobe, and Deno
         run: |
           mkdir -p target/tools
           curl -fsSL -o target/tools/yt-dlp \
@@ -42,8 +42,15 @@ jobs:
           cp target/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg target/tools/ffmpeg
           cp target/ffmpeg-master-latest-linux64-gpl/bin/ffprobe target/tools/ffprobe
           chmod +x target/tools/ffmpeg target/tools/ffprobe
+
+          curl -fsSL -o target/deno.zip \
+            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+          unzip -o target/deno.zip -d target/tools/
+          chmod +x target/tools/deno
+
           target/tools/yt-dlp --version
           target/tools/ffmpeg -version | head -n 1
+          target/tools/deno --version | head -n 1
       - name: Build AppImage
         run: |
           chmod +x packaging/linux/build-appimage.sh
@@ -62,7 +69,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release --locked
-      - name: Download standalone yt-dlp, FFmpeg, and FFprobe
+      - name: Download standalone yt-dlp, FFmpeg, FFprobe, and Deno
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/win-stage/bin | Out-Null
@@ -77,6 +84,10 @@ jobs:
           $ffbin = Get-ChildItem -Path "target/ffmpeg-win64" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
           Copy-Item "$ffbin/ffmpeg.exe" "dist/win-stage/bin/ffmpeg.exe"
           Copy-Item "$ffbin/ffprobe.exe" "dist/win-stage/bin/ffprobe.exe"
+
+          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" `
+            -OutFile "target/deno-win64.zip"
+          Expand-Archive -Path "target/deno-win64.zip" -DestinationPath "dist/win-stage/bin" -Force
       - name: Build Inno Setup installer
         shell: pwsh
         run: |

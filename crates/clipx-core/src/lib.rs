@@ -223,11 +223,21 @@ impl Default for MetadataPrefs {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NewDownloadBehavior {
+    #[default]
+    Ask,
+    Smart,
+    Custom,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default)]
+    pub new_download_behavior: NewDownloadBehavior,
     pub folder: PathBuf,
     pub limit: usize,
     pub video: String,
@@ -308,6 +318,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: default_language(),
+            new_download_behavior: NewDownloadBehavior::Ask,
             folder: PathBuf::new(),
             limit: 2,
             video: "mp4".into(),
@@ -599,8 +610,150 @@ pub fn is_playlist_url(url: &str) -> bool {
     lower.contains("list=") || lower.contains("/playlist")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformInfo {
+    pub name: &'static str,
+    pub icon_path: &'static str,
+}
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+/// Identifies a known media platform from an HTTP/HTTPS URL using proper host matching
+/// (no naive substring checks). Returns `None` for unrecognized or invalid URLs.
+pub fn detect_platform(raw_url: &str) -> Option<PlatformInfo> {
+    let trimmed = raw_url.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority
+        .rsplit('@')
+        .next()?
+        .split(':')
+        .next()?
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if host == "music.youtube.com" {
+        return Some(PlatformInfo {
+            name: "YouTube Music",
+            icon_path: "icons/platforms/youtube-music.svg",
+        });
+    }
+    if host_matches(&host, "youtube.com") || host_matches(&host, "youtu.be") {
+        return Some(PlatformInfo {
+            name: "YouTube",
+            icon_path: "icons/platforms/youtube.svg",
+        });
+    }
+    if host_matches(&host, "instagram.com") || host_matches(&host, "instagr.am") {
+        return Some(PlatformInfo {
+            name: "Instagram",
+            icon_path: "icons/platforms/instagram.svg",
+        });
+    }
+    if host_matches(&host, "x.com") || host_matches(&host, "twitter.com") {
+        return Some(PlatformInfo {
+            name: "X",
+            icon_path: "icons/platforms/x.svg",
+        });
+    }
+    if host_matches(&host, "tiktok.com") {
+        return Some(PlatformInfo {
+            name: "TikTok",
+            icon_path: "icons/platforms/tiktok.svg",
+        });
+    }
+    if host_matches(&host, "facebook.com") || host_matches(&host, "fb.watch") {
+        return Some(PlatformInfo {
+            name: "Facebook",
+            icon_path: "icons/platforms/facebook.svg",
+        });
+    }
+    if host_matches(&host, "twitch.tv") {
+        return Some(PlatformInfo {
+            name: "Twitch",
+            icon_path: "icons/platforms/twitch.svg",
+        });
+    }
+    if host_matches(&host, "reddit.com") || host_matches(&host, "redd.it") {
+        return Some(PlatformInfo {
+            name: "Reddit",
+            icon_path: "icons/platforms/reddit.svg",
+        });
+    }
+    if host_matches(&host, "vimeo.com") {
+        return Some(PlatformInfo {
+            name: "Vimeo",
+            icon_path: "icons/platforms/vimeo.svg",
+        });
+    }
+    if host_matches(&host, "soundcloud.com") || host_matches(&host, "snd.sc") {
+        return Some(PlatformInfo {
+            name: "SoundCloud",
+            icon_path: "icons/platforms/soundcloud.svg",
+        });
+    }
+    if host_matches(&host, "dailymotion.com") || host_matches(&host, "dai.ly") {
+        return Some(PlatformInfo {
+            name: "Dailymotion",
+            icon_path: "icons/platforms/dailymotion.svg",
+        });
+    }
+    None
+}
+
+/// Returns true when yt-dlp reported a missing JavaScript runtime required for EJS.
+pub fn is_missing_js_runtime_error(msg: &str) -> bool {
+    msg.to_ascii_lowercase()
+        .contains("no supported javascript runtime")
+}
+
+/// Returns true when a failure likely reflects an expired/rejected signed media URL
+/// (e.g. YouTube HTTP 403 Forbidden) that may succeed after re-fetching fresh metadata.
+pub fn is_expired_media_url_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    for hard_block in [
+        "private video",
+        "video unavailable",
+        "has been removed",
+        "copyright",
+        "drm",
+        "sign in to confirm",
+        "members-only",
+        "age-restricted",
+    ] {
+        if lower.contains(hard_block) {
+            return false;
+        }
+    }
+    lower.contains("http error 403")
+        || lower.contains("403 forbidden")
+        || lower.contains("url expired")
+}
+
+/// Converts well-known technical yt-dlp failures into concise localized messages
+/// while preserving raw output in the integrated Terminal.
+pub fn friendly_download_error(raw: &str) -> String {
+    if is_missing_js_runtime_error(raw) {
+        return i18n::t("err-js-runtime-missing");
+    }
+    if is_expired_media_url_error(raw) {
+        return i18n::t("err-http-403-expired");
+    }
+    raw.to_string()
+}
+
 /// Distinguishes transient network/server errors (eligible for Auto-Retry) from
 /// permanent errors (404, private video, unsupported URL, DRM, copyright, etc.).
+/// HTTP 403 without hard access restrictions is eligible for metadata refresh + bounded retry.
 pub fn is_transient_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     for permanent in [
@@ -612,7 +765,6 @@ pub fn is_transient_error(msg: &str) -> bool {
         "unsupported url",
         "http error 400",
         "http error 401",
-        "http error 403",
         "http error 404",
         "http error 410",
         "sign in to confirm",
@@ -625,6 +777,9 @@ pub fn is_transient_error(msg: &str) -> bool {
         if lower.contains(permanent) {
             return false;
         }
+    }
+    if is_expired_media_url_error(msg) {
+        return true;
     }
     for transient in [
         "timed out",
@@ -677,6 +832,10 @@ pub struct PlaylistEntry {
     pub title: String,
     pub url: String,
     pub duration: u64,
+    #[serde(default)]
+    pub thumb: String,
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -744,6 +903,34 @@ const VIDEO_EXTS: &[&str] = &[
     "mp4", "mkv", "mov", "avi", "flv", "wmv", "m4v", "ts", "mpg", "mpeg", "3gp", "ogv",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryBucket {
+    Today,
+    Yesterday,
+    Earlier,
+}
+
+/// Groups a Unix timestamp (seconds) into Today, Yesterday, or Earlier relative to `now_secs`.
+pub fn history_bucket(ts_secs: i64, now_secs: i64) -> HistoryBucket {
+    let day = ts_secs.max(0).div_euclid(86_400);
+    let today = now_secs.max(0).div_euclid(86_400);
+    match today - day {
+        d if d <= 0 => HistoryBucket::Today,
+        1 => HistoryBucket::Yesterday,
+        _ => HistoryBucket::Earlier,
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistDownloadedItem {
+    pub index: usize,
+    pub title: String,
+    pub duration: u64,
+    pub file: PathBuf,
+    pub audio: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
@@ -759,6 +946,20 @@ pub struct Job {
     #[serde(default)]
     pub playlist_items: String,
     #[serde(default)]
+    pub playlist_total: usize,
+    #[serde(default)]
+    pub playlist_selected_count: usize,
+    #[serde(default)]
+    pub playlist_done: usize,
+    #[serde(default)]
+    pub playlist_failed: usize,
+    #[serde(default)]
+    pub playlist_bytes: u64,
+    #[serde(default)]
+    pub playlist_files: Vec<PlaylistDownloadedItem>,
+    #[serde(default)]
+    pub history_hidden: bool,
+    #[serde(default)]
     pub retry_count: u32,
     #[serde(default)]
     pub retry_in_secs: Option<u32>,
@@ -768,14 +969,10 @@ pub struct Job {
     pub meta: JobMeta,
 }
 impl Job {
-    /// Classifies the job using final produced file, chosen output format, and stream metadata
-    /// rather than relying solely on yt-dlp's original source extension.
-    pub fn media_kind(&self) -> MediaKind {
-        if self.format.audio {
-            return MediaKind::Audio;
-        }
-        let effective_ext = self
-            .file
+    /// Returns the actual lowercase file extension when available, falling back
+    /// to the chosen output format (excluding `"best"`) and then the source extension.
+    pub fn effective_extension(&self) -> Option<String> {
+        self.file
             .extension()
             .and_then(|e| e.to_str())
             .filter(|e| !e.is_empty())
@@ -787,9 +984,80 @@ impl Job {
                 let ext = self.format.ext.trim();
                 (!ext.is_empty()).then_some(ext)
             })
-            .map(|e| e.to_ascii_lowercase());
+            .map(|e| e.to_ascii_lowercase())
+    }
 
-        match effective_ext.as_deref() {
+    /// Returns the target item count for a playlist job (selected subset when partial,
+    /// otherwise the full playlist total).
+    pub fn target_playlist_count(&self) -> usize {
+        if self.playlist_selected_count > 0 {
+            self.playlist_selected_count
+        } else {
+            self.playlist_total
+        }
+    }
+
+    /// Resolves a human-friendly source platform name from stored metadata or the URL.
+    pub fn platform_name(&self) -> Option<String> {
+        if let Some(info) = detect_platform(&self.url) {
+            return Some(info.name.to_string());
+        }
+        let raw = self.meta.platform.trim();
+        (!raw.is_empty()).then(|| raw.to_string())
+    }
+
+    /// Returns the icon asset name and localized tooltip describing the real media format.
+    pub fn media_badge(&self) -> (&'static str, String) {
+        if self.playlist {
+            return ("list-video", i18n::t("media-badge-playlist"));
+        }
+        let ext = self.effective_extension().map(|e| e.to_uppercase());
+        match self.media_kind() {
+            MediaKind::Audio => {
+                let tip = match ext {
+                    Some(fmt) => i18n::t_args("media-badge-audio", &[("format", fmt.into())]),
+                    None => i18n::t("media-badge-audio-generic"),
+                };
+                ("music", tip)
+            }
+            MediaKind::Video => {
+                let tip = match ext {
+                    Some(fmt) => i18n::t_args("media-badge-video", &[("format", fmt.into())]),
+                    None => i18n::t("media-badge-video-generic"),
+                };
+                ("video", tip)
+            }
+            MediaKind::Other => {
+                let tip = match ext {
+                    Some(fmt) => i18n::t_args("media-badge-other", &[("format", fmt.into())]),
+                    None => i18n::t("media-badge-other-generic"),
+                };
+                ("file", tip)
+            }
+        }
+    }
+
+    /// Classifies the job using final produced file, chosen output format, and stream metadata
+    /// rather than relying solely on yt-dlp's original source extension.
+    pub fn media_kind(&self) -> MediaKind {
+        if let Some(file_ext) = self
+            .file
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_ascii_lowercase())
+        {
+            if AUDIO_EXTS.contains(&file_ext.as_str()) {
+                return MediaKind::Audio;
+            }
+            if VIDEO_EXTS.contains(&file_ext.as_str()) {
+                return MediaKind::Video;
+            }
+        }
+        if self.format.audio {
+            return MediaKind::Audio;
+        }
+        match self.effective_extension().as_deref() {
             Some(ext) if AUDIO_EXTS.contains(&ext) => MediaKind::Audio,
             Some(ext) if VIDEO_EXTS.contains(&ext) => MediaKind::Video,
             Some("webm") => MediaKind::Video,
@@ -1036,6 +1304,154 @@ mod tests {
             "https://youtube.com/watch?v=abc&list=PL12345"
         ));
         assert!(!is_playlist_url("https://youtube.com/watch?v=abc"));
+    }
+
+    #[test]
+    fn detects_supported_platforms_without_substring_spoofing() {
+        assert_eq!(
+            detect_platform("https://music.youtube.com/watch?v=abc").map(|p| p.name),
+            Some("YouTube Music")
+        );
+        assert_eq!(
+            detect_platform("https://www.youtube.com/watch?v=abc").map(|p| p.name),
+            Some("YouTube")
+        );
+        assert_eq!(
+            detect_platform("https://youtu.be/abc").map(|p| p.name),
+            Some("YouTube")
+        );
+        assert_eq!(
+            detect_platform("  HTTPS://x.com/user/status/1  ").map(|p| p.name),
+            Some("X")
+        );
+        assert_eq!(
+            detect_platform("https://twitter.com/user/status/1").map(|p| p.name),
+            Some("X")
+        );
+        assert_eq!(
+            detect_platform("https://www.instagram.com/reel/xyz/").map(|p| p.name),
+            Some("Instagram")
+        );
+        assert_eq!(
+            detect_platform("https://vm.tiktok.com/ZM123/").map(|p| p.name),
+            Some("TikTok")
+        );
+        assert_eq!(
+            detect_platform("https://fb.watch/abc/").map(|p| p.name),
+            Some("Facebook")
+        );
+        assert_eq!(
+            detect_platform("https://clips.twitch.tv/Abc").map(|p| p.name),
+            Some("Twitch")
+        );
+        assert_eq!(
+            detect_platform("https://old.reddit.com/r/rust").map(|p| p.name),
+            Some("Reddit")
+        );
+        assert_eq!(
+            detect_platform("https://vimeo.com/12345").map(|p| p.name),
+            Some("Vimeo")
+        );
+        assert_eq!(
+            detect_platform("https://soundcloud.com/artist/track").map(|p| p.name),
+            Some("SoundCloud")
+        );
+        assert_eq!(
+            detect_platform("https://www.dailymotion.com/video/x123").map(|p| p.name),
+            Some("Dailymotion")
+        );
+        // Must NOT match spoofed domains or paths
+        assert_eq!(detect_platform("https://evil.com/youtube.com/watch"), None);
+        assert_eq!(detect_platform("https://notyoutube.com/watch?v=1"), None);
+        assert_eq!(detect_platform("https://example.org/video.mp4"), None);
+        assert_eq!(detect_platform(""), None);
+        assert_eq!(detect_platform("ftp://youtube.com/watch"), None);
+    }
+
+    #[test]
+    fn media_badge_uses_real_file_extension_and_playlist_collection() {
+        let _guard = i18n::TEST_LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        i18n::set_locale(i18n::Locale::EnUs);
+        let audio = Job {
+            file: PathBuf::from("/tmp/song.mp3"),
+            output: "best".into(),
+            ..Default::default()
+        };
+        assert_eq!(audio.media_kind(), MediaKind::Audio);
+        assert_eq!(audio.media_badge(), ("music", "MP3 Audio".into()));
+
+        let video = Job {
+            file: PathBuf::from("/tmp/clip.mkv"),
+            output: "mp4".into(),
+            ..Default::default()
+        };
+        assert_eq!(video.media_kind(), MediaKind::Video);
+        assert_eq!(video.media_badge(), ("video", "MKV Video".into()));
+
+        let pl = Job {
+            playlist: true,
+            playlist_total: 7,
+            playlist_selected_count: 3,
+            output: "mp4".into(),
+            ..Default::default()
+        };
+        assert_eq!(pl.target_playlist_count(), 3);
+        assert_eq!(pl.media_badge(), ("list-video", "Playlist".into()));
+
+        let other = Job {
+            file: PathBuf::from("/tmp/archive.zip"),
+            output: "zip".into(),
+            ..Default::default()
+        };
+        assert_eq!(other.media_kind(), MediaKind::Other);
+        assert_eq!(other.media_badge(), ("file", "ZIP File".into()));
+
+        i18n::set_locale(i18n::Locale::PtBr);
+        assert_eq!(audio.media_badge(), ("music", "Áudio MP3".into()));
+        assert_eq!(video.media_badge(), ("video", "Vídeo MKV".into()));
+        i18n::set_locale(i18n::Locale::EnUs);
+    }
+
+    #[test]
+    fn http_403_and_js_runtime_errors_and_history_buckets() {
+        assert!(is_expired_media_url_error("HTTP Error 403: Forbidden"));
+        assert!(is_transient_error("HTTP Error 403: Forbidden"));
+        assert!(!is_expired_media_url_error("HTTP Error 403: Private video"));
+        assert!(!is_transient_error("HTTP Error 403: Private video"));
+        assert!(!is_transient_error("HTTP Error 404: Not Found"));
+        assert!(is_missing_js_runtime_error(
+            "WARNING: [youtube] No supported JavaScript runtime could be found"
+        ));
+        assert!(friendly_download_error("HTTP Error 403: Forbidden").contains("403"));
+        let now = 1_766_400_000i64; // exact day boundary + some hours
+        assert_eq!(history_bucket(now - 60, now), HistoryBucket::Today);
+        assert_eq!(history_bucket(now - 86_400, now), HistoryBucket::Yesterday);
+        assert_eq!(
+            history_bucket(now - 3 * 86_400, now),
+            HistoryBucket::Earlier
+        );
+    }
+
+    #[test]
+    fn new_download_behavior_defaults_to_ask_and_playlist_files_store_items() {
+        let s = Settings::default();
+        assert_eq!(s.new_download_behavior, NewDownloadBehavior::Ask);
+        let j = Job {
+            playlist: true,
+            playlist_files: vec![PlaylistDownloadedItem {
+                index: 2,
+                title: "Track Two".into(),
+                duration: 215,
+                file: PathBuf::from("/tmp/002 - Track Two.mp3"),
+                audio: true,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(j.playlist_files.len(), 1);
+        assert_eq!(j.playlist_files[0].index, 2);
+        assert!(j.playlist_files[0].audio);
     }
 }
 
