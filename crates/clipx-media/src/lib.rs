@@ -1,4 +1,6 @@
-use clipx_core::{Format, Job, JobMeta, Media, Progress, Settings, filename, valid_proxy};
+use clipx_core::{
+    Format, Job, JobMeta, Media, PlaylistEntry, Progress, Settings, filename, valid_proxy,
+};
 use serde_json::Value;
 fn field(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or_default().into()
@@ -24,6 +26,32 @@ pub fn parse(root: &Value, url: String) -> Media {
         thumb: field(m, "thumbnail"),
         ..Default::default()
     };
+    if playlist && let Some(arr) = root["entries"].as_array() {
+        for (i, entry) in arr.iter().enumerate() {
+            if entry.is_null() {
+                continue;
+            }
+            let title = field(entry, "title");
+            let id = field(entry, "id");
+            let e_url = field(entry, "webpage_url");
+            let e_url = if e_url.is_empty() {
+                field(entry, "url")
+            } else {
+                e_url
+            };
+            media.entries.push(PlaylistEntry {
+                index: i + 1,
+                id,
+                title: if title.is_empty() {
+                    format!("Item {}", i + 1)
+                } else {
+                    title
+                },
+                url: e_url,
+                duration: entry["duration"].as_f64().unwrap_or_default() as u64,
+            });
+        }
+    }
     if media.author.is_empty() {
         media.author = field(m, "channel")
     }
@@ -250,6 +278,16 @@ pub fn ytdlp_advanced_args(job: &Job, settings: &Settings) -> Vec<String> {
         args.push(proxy.to_string());
     }
 
+    if job.playlist {
+        args.push("--yes-playlist".into());
+        let items = job.playlist_items.trim();
+        if !items.is_empty() {
+            args.push("--playlist-items".into());
+            args.push(items.to_string());
+        }
+    } else {
+        args.push("--no-playlist".into());
+    }
     if settings.resume_incomplete {
         args.push("--continue".into());
     } else {

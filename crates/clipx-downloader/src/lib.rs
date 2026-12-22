@@ -96,7 +96,12 @@ pub enum Request {
     Add(Box<Job>),
     Pause(i64),
     Cancel(i64),
+    CancelRetry(i64),
     Resume(i64),
+    PauseAll,
+    ResumeAll,
+    RetryFailed,
+    ClearCompleted,
     Remove(i64),
     DeleteFile(i64),
     MoveQueue(i64, i32),
@@ -178,6 +183,8 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
         jobs: jobs.clone(),
         events,
         running: HashMap::new(),
+        retry_timers: HashMap::new(),
+        retry_tx: tx.clone(),
         lookup: None,
     };
     Ok(Some(Session {
@@ -198,9 +205,16 @@ struct Worker {
     jobs: Vec<Job>,
     events: Sender<Event>,
     running: HashMap<i64, AbortHandle>,
+    retry_timers: HashMap<i64, AbortHandle>,
+    retry_tx: Sender<Request>,
     lookup: Option<JoinHandle<()>>,
 }
 impl Worker {
+    fn cancel_retry_timer(&mut self, id: i64) {
+        if let Some(h) = self.retry_timers.remove(&id) {
+            h.abort();
+        }
+    }
     fn error(&self, e: impl ToString) {
         let _ = self.events.try_send(Event::Error(e.to_string()));
     }
@@ -268,23 +282,46 @@ impl Worker {
         }) {
             return;
         }
+        let mut schedule_retry: Option<(i64, u32)> = None;
         match result {
             Ok(path) => {
                 job.file = path;
+                job.retry_in_secs = None;
+                job.retry_count = 0;
                 job.meta.completed_at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .ok()
                     .map(|d| d.as_secs() as i64);
             }
             Err(e) => {
-                tracing::warn!(%id,%e,"Download failed");
-                job.error = format!("{e:#}");
+                let err_str = format!("{e:#}");
+                tracing::warn!(%id, %err_str, "Download failed");
+                job.error = err_str.clone();
+                if self.settings.auto_retry
+                    && is_transient_error(&err_str)
+                    && job.retry_count < self.settings.max_auto_retries
+                {
+                    job.retry_count += 1;
+                    let delay = retry_backoff_secs(job.retry_count);
+                    job.retry_in_secs = Some(delay);
+                    schedule_retry = Some((id, delay));
+                } else {
+                    job.retry_in_secs = None;
+                }
             }
         }
         let state = job.state;
         let name = job.name.clone();
         self.publish(id);
-        if self.settings.notifications {
+        if let Some((retry_id, delay)) = schedule_retry {
+            self.cancel_retry_timer(retry_id);
+            let tx = self.retry_tx.clone();
+            let handle = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(delay as u64)).await;
+                let _ = tx.send(Request::Resume(retry_id)).await;
+            });
+            self.retry_timers.insert(retry_id, handle.abort_handle());
+        } else if self.settings.notifications {
             let summary = match state {
                 State::Completed => {
                     format!("ClipX · {}", clipx_core::i18n::t("notif-completed-title"))
@@ -518,11 +555,95 @@ impl Worker {
                     self.publish(id);
                 }
             }
+            Request::CancelRetry(id) => {
+                self.cancel_retry_timer(id);
+                if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
+                    job.retry_in_secs = None;
+                    self.publish(id);
+                }
+            }
+            Request::PauseAll => {
+                let ids: Vec<i64> = self
+                    .jobs
+                    .iter()
+                    .filter(|j| {
+                        matches!(
+                            j.state,
+                            State::Queued | State::Downloading | State::Processing
+                        )
+                    })
+                    .map(|j| j.id)
+                    .collect();
+                for id in ids {
+                    self.cancel_retry_timer(id);
+                    if let Some(h) = self.running.get(&id) {
+                        h.abort();
+                    }
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id)
+                        && j.state.transition(State::Paused)
+                    {
+                        j.retry_in_secs = None;
+                        self.publish(id);
+                    }
+                }
+            }
+            Request::ResumeAll => {
+                let ids: Vec<i64> = self
+                    .jobs
+                    .iter()
+                    .filter(|j| matches!(j.state, State::Paused | State::Interrupted))
+                    .map(|j| j.id)
+                    .collect();
+                for id in ids {
+                    self.cancel_retry_timer(id);
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id)
+                        && j.state.transition(State::Queued)
+                    {
+                        j.error.clear();
+                        j.retry_in_secs = None;
+                        self.publish(id);
+                    }
+                }
+            }
+            Request::RetryFailed => {
+                let ids: Vec<i64> = self
+                    .jobs
+                    .iter()
+                    .filter(|j| matches!(j.state, State::Failed | State::Cancelled))
+                    .map(|j| j.id)
+                    .collect();
+                for id in ids {
+                    self.cancel_retry_timer(id);
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id)
+                        && j.state.transition(State::Queued)
+                    {
+                        j.error.clear();
+                        j.retry_count = 0;
+                        j.retry_in_secs = None;
+                        self.publish(id);
+                    }
+                }
+            }
+            Request::ClearCompleted => {
+                let ids: Vec<i64> = self
+                    .jobs
+                    .iter()
+                    .filter(|j| j.state == State::Completed)
+                    .map(|j| j.id)
+                    .collect();
+                for id in ids {
+                    if self.store.remove(id).is_ok() {
+                        self.jobs.retain(|j| j.id != id);
+                        let _ = self.events.try_send(Event::Removed(id));
+                    }
+                }
+            }
             Request::Pause(id)
             | Request::Cancel(id)
             | Request::Remove(id)
             | Request::Resume(id)
             | Request::Rename(id, _) => {
+                self.cancel_retry_timer(id);
                 let Some(index) = self.jobs.iter().position(|j| j.id == id) else {
                     return;
                 };
@@ -702,6 +823,7 @@ mod tests {
         let (store, mut settings, _) = Store::open(root.clone(), root.clone())?;
         settings.notifications = false;
         let (events, rx) = async_channel::unbounded();
+        let (retry_tx, _retry_rx) = async_channel::unbounded();
         let mut worker = Worker {
             store,
             settings,
@@ -713,6 +835,8 @@ mod tests {
             }],
             events,
             running: HashMap::new(),
+            retry_timers: HashMap::new(),
+            retry_tx,
             lookup: None,
         };
         let mut tasks = JoinSet::new();
@@ -817,6 +941,8 @@ mod tests {
                 jobs: vec![],
                 events,
                 running: HashMap::new(),
+                retry_timers: HashMap::new(),
+                retry_tx: tx.clone(),
                 lookup: None,
             }
             .run(requests),

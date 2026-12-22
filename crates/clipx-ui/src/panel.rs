@@ -33,7 +33,7 @@ pub(crate) fn choices(
         })
         .into_any_element()
 }
-fn line(label: &'static str, control: impl IntoElement, p: Palette) -> Div {
+fn line(label: impl Into<SharedString>, control: impl IntoElement, p: Palette) -> Div {
     row()
         .min_h(px(35.))
         .justify_between()
@@ -173,18 +173,56 @@ impl Screen {
             return;
         }
         let Some(m) = self.media.take() else { return };
+        let is_playlist_req = m.playlist || is_playlist_url(&m.url);
+        let (playlist, playlist_items) = if is_playlist_req {
+            match self.playlist_mode {
+                PlaylistMode::Single => (false, String::new()),
+                PlaylistMode::All => (true, String::new()),
+                PlaylistMode::Selected => {
+                    let mut items: Vec<usize> = self.playlist_selected.iter().copied().collect();
+                    items.sort_unstable();
+                    if items.is_empty() {
+                        self.media = Some(m);
+                        self.error = i18n::t("empty-playlists-title");
+                        cx.notify();
+                        return;
+                    }
+                    let joined = items
+                        .into_iter()
+                        .map(|i| i.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    (true, joined)
+                }
+            }
+        } else {
+            (false, String::new())
+        };
         self.exiting_media = Some(m.clone());
         let format = m.formats[self.format].clone();
         let meta = job_meta_from_media(&m, &format);
+        let temp_job = Job {
+            format: format.clone(),
+            output: self.output.clone(),
+            playlist,
+            ..Default::default()
+        };
+        let folder = self.prefs.destination_for(
+            &self.folder,
+            temp_job.media_kind(),
+            playlist.then_some(name.as_str()),
+        );
+        let _ = std::fs::create_dir_all(&folder);
         self.send(Request::Add(Box::new(Job {
             url: m.url,
             name,
-            folder: self.folder.clone(),
+            folder,
             thumbnail: self.thumb.clone(),
             format,
             output: self.output.clone(),
             sub: self.sub.clone(),
-            playlist: m.playlist,
+            playlist,
+            playlist_items,
             meta,
             ..Default::default()
         })));
@@ -217,15 +255,179 @@ impl Screen {
                 ),
                 p,
             ));
-        if m.playlist {
-            content = content.child(caption("Entire playlist · quality based on first item", p))
+        if m.playlist || is_playlist_url(&m.url) {
+            let pure_playlist = m.url.to_ascii_lowercase().contains("/playlist");
+            let mut mode_opts: Vec<(PlaylistMode, &'static str)> = Vec::new();
+            if !pure_playlist {
+                mode_opts.push((PlaylistMode::Single, "playlist-mode-single"));
+            }
+            mode_opts.push((PlaylistMode::All, "playlist-mode-all"));
+            if !m.entries.is_empty() {
+                mode_opts.push((PlaylistMode::Selected, "playlist-mode-select"));
+            }
+            let mut selector =
+                col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .gap_1()
+                            .children(mode_opts.into_iter().map(|(mode, key)| {
+                                let active = self.playlist_mode == mode;
+                                row()
+                                    .id(SharedString::from(format!("pl-mode-{mode:?}")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(28.))
+                                    .px(px(6.))
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(if active { p.accent } else { p.line })
+                                    .bg(if active { p.selected } else { p.bg })
+                                    .text_size(px(11.5))
+                                    .text_color(if active { p.text } else { p.dim })
+                                    .hover(|d| d.text_color(p.text))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.playlist_mode = mode;
+                                        cx.notify();
+                                    }))
+                                    .child(div().truncate().child(i18n::t(key)))
+                            })),
+                    );
+            if self.playlist_mode == PlaylistMode::Selected && !m.entries.is_empty() {
+                let all_indices: Vec<usize> = m.entries.iter().map(|e| e.index).collect();
+                let count_text = i18n::t_args(
+                    "playlist-count",
+                    &[("count", self.playlist_selected.len().into())],
+                );
+                selector = selector
+                    .child(
+                        row()
+                            .justify_between()
+                            .pt_1()
+                            .child(caption(count_text, p).text_size(px(11.)))
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("pl-select-all")
+                                            .cursor_pointer()
+                                            .text_size(px(11.))
+                                            .text_color(p.accent)
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.playlist_selected =
+                                                    all_indices.iter().copied().collect();
+                                                cx.notify();
+                                            }))
+                                            .child(i18n::t("playlist-select-all")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("pl-deselect-all")
+                                            .cursor_pointer()
+                                            .text_size(px(11.))
+                                            .text_color(p.dim)
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.playlist_selected.clear();
+                                                cx.notify();
+                                            }))
+                                            .child(i18n::t("playlist-deselect-all")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .max_h(px(180.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.line)
+                            .bg(p.bg)
+                            .overflow_y_scrollbar()
+                            .id("pl-entries-scroll")
+                            .children(m.entries.iter().map(|entry| {
+                                let idx = entry.index;
+                                let checked = self.playlist_selected.contains(&idx);
+                                row()
+                                    .id(SharedString::from(format!("pl-item-{idx}")))
+                                    .w_full()
+                                    .px_2()
+                                    .py(px(6.))
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .border_b_1()
+                                    .border_color(p.line.opacity(0.4))
+                                    .hover(|d| d.bg(p.hover))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if !s.playlist_selected.remove(&idx) {
+                                            s.playlist_selected.insert(idx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(15.))
+                                            .flex_shrink_0()
+                                            .rounded(px(3.))
+                                            .border_1()
+                                            .border_color(if checked { p.accent } else { p.dim })
+                                            .bg(if checked {
+                                                p.accent
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(checked, |d| {
+                                                d.child(
+                                                    icon("check").size(px(11.)).text_color(p.ink),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(36.))
+                                            .h(px(22.))
+                                            .flex_shrink_0()
+                                            .rounded(px(3.))
+                                            .bg(p.hover)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon("film").xsmall().text_color(p.dim)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(p.text)
+                                            .child(entry.title.clone()),
+                                    )
+                                    .when(entry.duration > 0, |d| {
+                                        d.child(
+                                            caption(library::time(entry.duration), p)
+                                                .flex_shrink_0()
+                                                .text_size(px(10.5)),
+                                        )
+                                    })
+                            })),
+                    );
+            } else {
+                selector = selector.child(caption(i18n::t("panel-playlist-hint"), p));
+            }
+            content = content.child(selector);
         }
         let mut kinds = row().gap_1();
-        for (audio, label) in [(false, "Video"), (true, "Audio")] {
+        for (audio, label_key) in [(false, "nav-video"), (true, "nav-audio")] {
             if m.formats.iter().any(|a| a.audio == audio) {
+                let lbl = i18n::t(label_key);
                 kinds = kinds.child(
                     row()
-                        .id(label)
+                        .id(SharedString::from(format!("kind-{audio}")))
                         .h(px(30.))
                         .flex_1()
                         .justify_center()
@@ -233,7 +435,7 @@ impl Screen {
                         .bg(if f.audio == audio { p.selected } else { p.bg })
                         .cursor_pointer()
                         .hover(|d| d.text_color(p.accent))
-                        .child(label)
+                        .child(lbl)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.choose_default(audio);
                             cx.notify()
@@ -259,7 +461,7 @@ impl Screen {
         content = content
             .child(kinds)
             .child(line(
-                "Source",
+                i18n::t("panel-source"),
                 choices("source", source, labels, cx, move |s, i, _, _| {
                     s.format = ids[i];
                     s.default_output()
@@ -267,7 +469,7 @@ impl Screen {
                 p,
             ))
             .child(line(
-                "Output",
+                i18n::t("panel-output"),
                 choices(
                     "output",
                     self.output.clone(),
@@ -278,20 +480,18 @@ impl Screen {
                 p,
             ));
         if let Some(size) = f.bytes {
-            content = content.child(caption(
-                format!("Source size ≈ {:.1} MiB", size as f64 / 1048576.),
-                p,
-            ))
+            content = content.child(caption(format!("≈ {}", i18n::fmt_bytes(size)), p))
         }
         if !m.subs.is_empty() {
-            let mut subs = vec!["Off".into()];
+            let off_lbl = i18n::t("panel-off");
+            let mut subs = vec![off_lbl.clone()];
             subs.extend(m.subs.clone());
             content = content.child(line(
-                "Subtitles",
+                i18n::t("panel-subtitles"),
                 choices(
                     "subs",
                     if self.sub.is_empty() {
-                        "Off".into()
+                        off_lbl
                     } else {
                         self.sub.clone()
                     },
@@ -309,7 +509,7 @@ impl Screen {
             ))
         }
         content = content
-            .child(caption("File name", p))
+            .child(caption(i18n::t("panel-filename"), p))
             .child(Input::new(&self.name).small())
             .child(self.path(0, p, cx));
         let panel = col()
@@ -324,7 +524,7 @@ impl Screen {
                     .px_4()
                     .h(px(46.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("New download"),
+                    .child(i18n::t("action-custom-download")),
             )
             .child(content.overflow_y_scrollbar().id("options"))
             .child(
@@ -359,47 +559,79 @@ impl Screen {
     ) -> Div {
         let label: SharedString = label.into();
         let reset_tip = i18n::t("action-reset-default");
+        let desc_text = info.clone();
         row()
-            .min_h(px(38.))
+            .w_full()
+            .min_w_0()
+            .min_h(px(46.))
+            .py(px(8.))
+            .flex_wrap()
+            .gap_x(px(16.))
+            .gap_y(px(8.))
+            .border_b_1()
+            .border_color(p.line.opacity(0.45))
             .justify_between()
+            .items_center()
             .child(
-                row()
-                    .min_w_0()
-                    .gap(px(5.))
-                    .child(div().text_size(px(BODY)).text_color(p.text).child(label))
-                    .when_some(info, |d, tip| {
-                        d.child(info_tip(SharedString::from(format!("info-{id}")), tip, p))
-                    })
-                    .child(div().w(px(26.)).flex_shrink_0().when(changed, |d| {
+                col()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .gap(px(2.))
+                    .child(
+                        row()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(BODY))
+                                    .text_color(p.text)
+                                    .whitespace_normal()
+                                    .child(label),
+                            )
+                            .child(div().w(px(26.)).flex_shrink_0().when(changed, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("reset-{id}")))
+                                        .size(px(24.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .focusable()
+                                        .tab_stop(true)
+                                        .text_color(p.muted_icon)
+                                        .hover(|d| d.bg(p.hover).text_color(p.text))
+                                        .active(|d| d.bg(p.selected).text_color(p.text))
+                                        .focus(|d| d.border_1().border_color(p.accent))
+                                        .tooltip(move |w, cx| {
+                                            gpui_component::tooltip::Tooltip::new(reset_tip.clone())
+                                                .build(w, cx)
+                                        })
+                                        .child(icon("undo-2").xsmall())
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            reset(s, w, cx);
+                                            theme(&s.prefs, w, cx);
+                                            s.save(cx)
+                                        })),
+                                )
+                            })),
+                    )
+                    .when_some(desc_text, |d, desc| {
                         d.child(
                             div()
-                                .id(SharedString::from(format!("reset-{id}")))
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .focusable()
-                                .tab_stop(true)
-                                .text_color(p.muted_icon)
-                                .hover(|d| d.bg(p.hover).text_color(p.text))
-                                .active(|d| d.bg(p.selected).text_color(p.text))
-                                .focus(|d| d.border_1().border_color(p.accent))
-                                .tooltip(move |w, cx| {
-                                    gpui_component::tooltip::Tooltip::new(reset_tip.clone())
-                                        .build(w, cx)
-                                })
-                                .child(icon("undo-2").xsmall())
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    reset(s, w, cx);
-                                    theme(&s.prefs, w, cx);
-                                    s.save(cx)
-                                })),
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .text_color(p.dim)
+                                .whitespace_normal()
+                                .child(desc),
                         )
-                    })),
+                    }),
             )
-            .child(control)
+            .child(div().flex_shrink_0().max_w_full().child(control))
     }
     pub(crate) fn accent_control(&self, p: Palette, cx: &Context<Self>) -> Div {
         let raw = self.accent_input.read(cx).value().to_string();

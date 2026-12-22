@@ -175,6 +175,7 @@ settings-section-advanced = Avançado
 settings-section-about = Sobre
 
 ## Configurações — Subseções
+settings-sub-theme = Tema
 settings-sub-metadata = Metadados dos downloads
 settings-sub-statusbar = Barra de status
 settings-sub-network = Rede
@@ -396,3 +397,49 @@ about-tech-ytdlp = Motor de extração e download de mídia
 about-tech-ffmpeg = Muxing, conversão e inspeção de mídia
 about-tech-tokio = Runtime assíncrono para E/S de processos
 about-tech-sqlite = Persistência local para configurações e histórico
+
+## v26.2 — Janela de Configurações, Auto-Retry, Organização, Menu Geral e Playlists
+settings-search-placeholder = Pesquisar configurações...
+settings-no-results = Nenhuma configuração corresponde à pesquisa.
+settings-cat-general = Geral
+settings-cat-appearance = Aparência
+settings-cat-downloads = Downloads
+settings-cat-network = Rede
+settings-cat-advanced = Avançado
+settings-cat-terminal = Terminal
+settings-cat-about = Sobre
+
+pref-auto-retry = Tentar novamente automaticamente
+pref-auto-retry-info = Tenta baixar novamente falhas temporárias de rede com intervalo progressivo (erros permanentes não são repetidos).
+pref-max-auto-retries = Máximo de tentativas automáticas
+pref-max-auto-retries-info = Quantidade máxima de novas tentativas automáticas para cada download que falhar.
+pref-organize-by-type = Organizar downloads por tipo
+pref-organize-by-type-info = Salva arquivos automaticamente nas subpastas Videos, Audio, Playlists e Other dentro da pasta raiz de downloads.
+retry-attempt-status = Tentativa { $attempt }/{ $max } · em { $secs }s
+ctx-cancel-retry = Cancelar tentativa
+
+ctx-paste-url = Colar link
+ctx-select-all = Selecionar todos
+ctx-pause-all = Pausar todos
+ctx-resume-all = Retomar todos
+ctx-retry-failed = Tentar novamente os com falha
+ctx-clear-completed = Limpar concluídos
+ctx-open-downloads-folder = Abrir pasta de downloads
+
+playlist-mode-single = Apenas o vídeo atual
+playlist-mode-all = Playlist inteira
+playlist-mode-select = Selecionar vídeos
+playlist-select-all = Selecionar todos
+playlist-deselect-all = Desmarcar todos
+playlist-count =
+    { $count ->
+        [one] { $count } vídeo
+       *[other] { $count } vídeos
+    }
+settings-open-file = Editar em settings.toml
+panel-source = Fonte
+panel-output = Formato de saída
+panel-subtitles = Legendas
+panel-off = Desativadas
+panel-filename = Nome do arquivo
+panel-playlist-hint = Playlist inteira · qualidade baseada no primeiro item

@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-app"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "clipx-core",
  "clipx-downloader",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-core"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "fluent-bundle",
  "serde",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-downloader"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-media"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "clipx-core",
  "serde_json",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-platform"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "async-channel",
  "clipx-core",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-storage"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "anyhow",
  "clipx-core",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "clipx-ui"
-version = "26.1.0"
+version = "26.2.0"
 dependencies = [
  "anyhow",
  "async-channel",

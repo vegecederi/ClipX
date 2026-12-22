@@ -54,6 +54,9 @@ fn default_socket_timeout() -> u32 {
 fn default_retries() -> u32 {
     10
 }
+fn default_max_auto_retries() -> u32 {
+    3
+}
 fn default_audio_quality() -> String {
     "0".into()
 }
@@ -287,6 +290,14 @@ pub struct Settings {
     pub audio_codec: String,
     pub ffmpeg_threads: u32,
 
+    // Downloads · Organization & Auto-Retry
+    #[serde(default = "default_true")]
+    pub organize_by_type: bool,
+    #[serde(default = "default_true")]
+    pub auto_retry: bool,
+    #[serde(default = "default_max_auto_retries")]
+    pub max_auto_retries: u32,
+
     // Advanced · Tools & diagnostics
     pub ytdlp_path: PathBuf,
     pub ffmpeg_path: PathBuf,
@@ -339,6 +350,9 @@ impl Default for Settings {
             audio_quality: default_audio_quality(),
             audio_codec: default_audio_codec(),
             ffmpeg_threads: 0,
+            organize_by_type: true,
+            auto_retry: true,
+            max_auto_retries: default_max_auto_retries(),
             ytdlp_path: PathBuf::new(),
             ffmpeg_path: PathBuf::new(),
             ffprobe_path: PathBuf::new(),
@@ -549,6 +563,122 @@ pub struct JobMeta {
     pub created_at: Option<i64>,
     pub completed_at: Option<i64>,
 }
+impl Settings {
+    /// Resolves the target download directory under `root`, creating type-based
+    /// subfolders (`Videos`, `Audio`, `Playlists`, `Other`) when `organize_by_type` is enabled.
+    pub fn destination_for(
+        &self,
+        root: &std::path::Path,
+        kind: MediaKind,
+        playlist_name: Option<&str>,
+    ) -> PathBuf {
+        if !self.organize_by_type {
+            return root.to_path_buf();
+        }
+        if let Some(name) = playlist_name {
+            let safe = filename(name);
+            let sub = root.join("Playlists");
+            return if safe.is_empty() || safe == "download" {
+                sub
+            } else {
+                sub.join(safe)
+            };
+        }
+        let sub = match kind {
+            MediaKind::Video => "Videos",
+            MediaKind::Audio => "Audio",
+            MediaKind::Other => "Other",
+        };
+        root.join(sub)
+    }
+}
+
+/// Returns true when a URL appears to reference a playlist or a video inside one.
+pub fn is_playlist_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.contains("list=") || lower.contains("/playlist")
+}
+
+/// Distinguishes transient network/server errors (eligible for Auto-Retry) from
+/// permanent errors (404, private video, unsupported URL, DRM, copyright, etc.).
+pub fn is_transient_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    for permanent in [
+        "private video",
+        "video unavailable",
+        "has been removed",
+        "copyright",
+        "drm",
+        "unsupported url",
+        "http error 400",
+        "http error 401",
+        "http error 403",
+        "http error 404",
+        "http error 410",
+        "sign in to confirm",
+        "members-only",
+        "age-restricted",
+        "not a valid url",
+        "cancelled",
+        "canceled",
+    ] {
+        if lower.contains(permanent) {
+            return false;
+        }
+    }
+    for transient in [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "temporary failure",
+        "network is unreachable",
+        "unable to download webpage",
+        "unable to download video data",
+        "http error 429",
+        "http error 500",
+        "http error 502",
+        "http error 503",
+        "http error 504",
+        "ssl:",
+        "eof occurred",
+        "incomplete read",
+        "broken pipe",
+        "try again",
+        "rate limit",
+        "too many requests",
+        "name resolution",
+        "dns",
+        "socket",
+    ] {
+        if lower.contains(transient) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Progressive retry delay in seconds for the given 1-based retry attempt.
+pub fn retry_backoff_secs(attempt: u32) -> u32 {
+    match attempt {
+        0 | 1 => 5,
+        2 => 15,
+        3 => 30,
+        _ => 60,
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistEntry {
+    pub index: usize,
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub duration: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Media {
     pub url: String,
@@ -558,6 +688,7 @@ pub struct Media {
     pub duration: u64,
     pub thumb: String,
     pub playlist: bool,
+    pub entries: Vec<PlaylistEntry>,
     pub formats: Vec<Format>,
     pub subs: Vec<String>,
 }
@@ -625,6 +756,12 @@ pub struct Job {
     pub output: String,
     pub sub: String,
     pub playlist: bool,
+    #[serde(default)]
+    pub playlist_items: String,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default)]
+    pub retry_in_secs: Option<u32>,
     pub state: State,
     pub error: String,
     pub file: PathBuf,
@@ -838,15 +975,67 @@ mod tests {
     }
 
     #[test]
-    fn centralized_version_helpers_match_v26_1_alpha() {
+    fn centralized_version_helpers_match_v26_2_alpha() {
         assert_eq!(APP_NAME, "ClipX");
-        assert_eq!(APP_VERSION_SEMVER, "26.1.0");
+        assert_eq!(APP_VERSION_SEMVER, "26.2.0");
         assert_eq!(APP_CHANNEL, "Alpha");
-        assert_eq!(app_version_short(), "v26.1");
-        assert_eq!(app_version_display(), "v26.1 Alpha");
-        assert_eq!(app_version_cli(), "ClipX v26.1 Alpha (26.1.0)");
-        assert_eq!(format_short_version("26.1.0"), "v26.1");
+        assert_eq!(app_version_short(), "v26.2");
+        assert_eq!(app_version_display(), "v26.2 Alpha");
+        assert_eq!(app_version_cli(), "ClipX v26.2 Alpha (26.2.0)");
+        assert_eq!(format_short_version("26.2.0"), "v26.2");
         assert_eq!(format_short_version("27.0.3"), "v27.0");
+    }
+
+    #[test]
+    fn auto_retry_classifies_transient_vs_permanent_errors() {
+        assert!(is_transient_error("HTTP Error 429: Too Many Requests"));
+        assert!(is_transient_error("ERROR: connection reset by peer"));
+        assert!(is_transient_error("HTTP Error 503: Service Unavailable"));
+        assert!(is_transient_error("Read timed out"));
+        assert!(!is_transient_error("ERROR: Video unavailable"));
+        assert!(!is_transient_error("ERROR: Private video"));
+        assert!(!is_transient_error("HTTP Error 404: Not Found"));
+        assert!(!is_transient_error("Unsupported URL: https://example.com"));
+        assert_eq!(retry_backoff_secs(1), 5);
+        assert_eq!(retry_backoff_secs(2), 15);
+        assert_eq!(retry_backoff_secs(3), 30);
+        assert_eq!(retry_backoff_secs(4), 60);
+    }
+
+    #[test]
+    fn organization_routes_media_types_and_playlists() {
+        let s = Settings::default();
+        let root = std::path::Path::new("/home/user/Documents/ClipX");
+        assert_eq!(
+            s.destination_for(root, MediaKind::Video, None),
+            root.join("Videos")
+        );
+        assert_eq!(
+            s.destination_for(root, MediaKind::Audio, None),
+            root.join("Audio")
+        );
+        assert_eq!(
+            s.destination_for(root, MediaKind::Other, None),
+            root.join("Other")
+        );
+        assert_eq!(
+            s.destination_for(root, MediaKind::Video, Some("My Playlist")),
+            root.join("Playlists").join("My Playlist")
+        );
+        let flat = Settings {
+            organize_by_type: false,
+            ..Default::default()
+        };
+        assert_eq!(flat.destination_for(root, MediaKind::Video, None), root);
+    }
+
+    #[test]
+    fn detects_playlist_urls() {
+        assert!(is_playlist_url("https://youtube.com/playlist?list=PL12345"));
+        assert!(is_playlist_url(
+            "https://youtube.com/watch?v=abc&list=PL12345"
+        ));
+        assert!(!is_playlist_url("https://youtube.com/watch?v=abc"));
     }
 }
 

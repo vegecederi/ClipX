@@ -176,6 +176,7 @@ settings-section-advanced = Advanced
 settings-section-about = About
 
 ## Settings — Subsections
+settings-sub-theme = Theme
 settings-sub-metadata = Download metadata
 settings-sub-statusbar = Status bar
 settings-sub-network = Network
@@ -397,3 +398,49 @@ about-tech-ytdlp = Media extraction and download engine
 about-tech-ffmpeg = Media muxing, conversion and probing
 about-tech-tokio = Asynchronous runtime for process I/O
 about-tech-sqlite = Local persistence for settings and history
+
+## v26.2 — Settings window, Auto-Retry, Organization, Context Menu & Playlists
+settings-search-placeholder = Search settings...
+settings-no-results = No settings match your search.
+settings-cat-general = General
+settings-cat-appearance = Appearance
+settings-cat-downloads = Downloads
+settings-cat-network = Network
+settings-cat-advanced = Advanced
+settings-cat-terminal = Terminal
+settings-cat-about = About
+
+pref-auto-retry = Auto-Retry failed downloads
+pref-auto-retry-info = Automatically retries temporary network failures with progressive backoff (permanent errors are not retried).
+pref-max-auto-retries = Maximum auto-retries
+pref-max-auto-retries-info = Maximum number of automatic retry attempts per failed download.
+pref-organize-by-type = Organize downloads by type
+pref-organize-by-type-info = Automatically saves files in Videos, Audio, Playlists and Other subfolders under your downloads root.
+retry-attempt-status = Retry { $attempt }/{ $max } · in { $secs }s
+ctx-cancel-retry = Cancel retry
+
+ctx-paste-url = Paste URL
+ctx-select-all = Select all
+ctx-pause-all = Pause all
+ctx-resume-all = Resume all
+ctx-retry-failed = Retry failed downloads
+ctx-clear-completed = Clear completed
+ctx-open-downloads-folder = Open downloads folder
+
+playlist-mode-single = Single video only
+playlist-mode-all = Entire playlist
+playlist-mode-select = Select videos
+playlist-select-all = Select all
+playlist-deselect-all = Deselect all
+playlist-count =
+    { $count ->
+        [one] { $count } video
+       *[other] { $count } videos
+    }
+settings-open-file = Edit in settings.toml
+panel-source = Source
+panel-output = Output
+panel-subtitles = Subtitles
+panel-off = Off
+panel-filename = File name
+panel-playlist-hint = Entire playlist · quality based on first item

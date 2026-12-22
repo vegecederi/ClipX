@@ -111,13 +111,27 @@ pub fn show_native_window_menu_at_cursor() -> bool {
         false
     }
 }
-pub fn directories() -> (PathBuf, PathBuf) {
+/// Resolves the default downloads root (`Documents/ClipX`) without performing filesystem I/O.
+pub fn default_downloads_dir() -> PathBuf {
     let home = dirs::home_dir().unwrap_or_default();
+    dirs::document_dir()
+        .or_else(dirs::download_dir)
+        .unwrap_or_else(|| home.join("Documents"))
+        .join("ClipX")
+}
+
+pub fn directories() -> (PathBuf, PathBuf) {
+    static INIT_DOCS: std::sync::Once = std::sync::Once::new();
+    let home = dirs::home_dir().unwrap_or_default();
+    let docs_root = default_downloads_dir();
+    INIT_DOCS.call_once(|| {
+        let _ = std::fs::create_dir_all(&docs_root);
+    });
     (
         dirs::data_local_dir()
             .unwrap_or_else(|| home.clone())
             .join("clipx"),
-        dirs::download_dir().unwrap_or_else(|| home.join("Downloads")),
+        docs_root,
     )
 }
 pub fn logs_dir() -> PathBuf {

@@ -4,7 +4,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 tools_dir="${1:?Supply directory containing standalone yt-dlp, ffmpeg, and ffprobe}"
-out_name="${2:-ClipX-26.1-alpha-linux-x86_64.AppImage}"
+out_name="${2:-ClipX-26.2-alpha-linux-x86_64.AppImage}"
 
 cd "$repo_root"
 for tool in yt-dlp ffmpeg ffprobe; do

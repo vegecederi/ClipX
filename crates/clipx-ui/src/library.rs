@@ -106,14 +106,24 @@ fn menu_row(
     shortcut: &'static str,
     p: Palette,
 ) -> impl IntoElement {
+    menu_row_enabled(label, shortcut, true, p)
+}
+fn menu_row_enabled(
+    label: impl Into<SharedString>,
+    shortcut: &'static str,
+    enabled: bool,
+    p: Palette,
+) -> impl IntoElement {
     let label: SharedString = label.into();
+    let fg = if enabled { p.text } else { p.dim.opacity(0.45) };
+    let sc_fg = if enabled { p.dim } else { p.dim.opacity(0.35) };
     row()
         .w_full()
         .justify_between()
         .gap_4()
-        .child(div().text_size(px(13.)).text_color(p.text).child(label))
+        .child(div().text_size(px(13.)).text_color(fg).child(label))
         .when(!shortcut.is_empty(), |d| {
-            d.child(caption(shortcut, p).text_size(px(11.)))
+            d.child(caption(shortcut, p).text_size(px(11.)).text_color(sc_fg))
         })
 }
 fn speed(v: f64) -> String {
@@ -557,6 +567,42 @@ impl Screen {
         }
         let meta_line = metadata_summary(j, &self.prefs.metadata);
         let full_meta_tooltip = metadata_summary(j, &MetadataPrefs::default());
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let show_completed_status = if done {
+            j.meta
+                .completed_at
+                .map(|ts| now_secs.saturating_sub(ts) < 6)
+                .unwrap_or(false)
+        } else {
+            true
+        };
+        let completed_opacity = if done {
+            j.meta
+                .completed_at
+                .map(|ts| {
+                    let age = now_secs.saturating_sub(ts);
+                    if age < 5 { 1.0 } else { 0.0 }
+                })
+                .unwrap_or(0.0)
+        } else {
+            1.0
+        };
+        let status_text = if let Some(secs) = j.retry_in_secs {
+            i18n::t_args(
+                "retry-attempt-status",
+                &[
+                    ("attempt", j.retry_count.into()),
+                    ("max", self.prefs.max_auto_retries.into()),
+                    ("secs", secs.into()),
+                ],
+            )
+        } else {
+            state_label(j.state)
+        };
         info = info.child(
             row()
                 .min_w_0()
@@ -573,19 +619,24 @@ impl Screen {
                                 })
                             }),
                     )
-                    .child(caption("·", p).flex_shrink_0())
+                    .when(show_completed_status, |d| {
+                        d.child(caption("·", p).flex_shrink_0().opacity(completed_opacity))
+                    })
                 })
-                .child(
-                    caption(state_label(j.state), p)
-                        .flex_shrink_0()
-                        .text_color(if done {
-                            p.ok
-                        } else if failed {
-                            p.bad
-                        } else {
-                            p.dim
-                        }),
-                ),
+                .when(show_completed_status, |d| {
+                    d.child(
+                        caption(status_text, p)
+                            .flex_shrink_0()
+                            .opacity(completed_opacity)
+                            .text_color(if done {
+                                p.ok
+                            } else if failed {
+                                p.bad
+                            } else {
+                                p.dim
+                            }),
+                    )
+                }),
         );
         if j.state == State::Downloading {
             info = info.child(self.meters[&id].clone())
@@ -606,6 +657,7 @@ impl Screen {
         let handle = self.focus.clone();
         let error = j.error.clone();
         let error_for_menu = j.error.clone();
+        let has_retry_timer = j.retry_in_secs.is_some();
         let enter_enabled = self.prefs.open_on_enter;
         let mut actions = row()
             .id(("job-actions", id as usize))
@@ -1002,6 +1054,7 @@ impl Screen {
                     } else {
                         "ctx-retry"
                     };
+                    let w_cancel_retry = weak.clone();
                     m = m
                         .item(
                             PopupMenuItem::element(move |_, _| {
@@ -1013,6 +1066,19 @@ impl Screen {
                                 let _ = w_retry.update(cx, |s, _| s.send(Request::Resume(id)));
                             }),
                         )
+                        .when(has_retry_timer, |menu| {
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    menu_row(i18n::t("ctx-cancel-retry"), "", p)
+                                })
+                                .icon(icon("circle-stop").small())
+                                .accessibility_label(i18n::t("ctx-cancel-retry"))
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_cancel_retry
+                                        .update(cx, |s, _| s.send(Request::CancelRetry(id)));
+                                }),
+                            )
+                        })
                         .separator()
                         .item(
                             PopupMenuItem::element(move |_, _| {
@@ -1140,7 +1206,7 @@ impl Screen {
                     Page::Terminal | Page::Settings => ("settings", String::new(), String::new()),
                 }
             };
-            return col()
+            let empty_view = col()
                 .flex_1()
                 .justify_center()
                 .items_center()
@@ -1162,11 +1228,13 @@ impl Screen {
                         .text_size(px(15.))
                         .child(title),
                 )
-                .child(caption(hint, p))
+                .child(caption(hint, p));
+            return self
+                .wrap_downloads_bg_menu(empty_view.into_any_element(), p, cx)
                 .into_any_element();
         }
         let entity = cx.entity();
-        uniform_list("library", indices.len(), move |range, _, cx| {
+        let list_el = uniform_list("library", indices.len(), move |range, _, cx| {
             entity.update(cx, |s, cx| {
                 range
                     .map(|i| s.item(&s.jobs[indices[i]], p, cx))
@@ -1175,7 +1243,192 @@ impl Screen {
         })
         .track_scroll(&self.scroll)
         .flex_1()
-        .size_full()
-        .into_any_element()
+        .size_full();
+        self.wrap_downloads_bg_menu(list_el.into_any_element(), p, cx)
+            .into_any_element()
+    }
+
+    fn wrap_downloads_bg_menu(
+        &self,
+        child: AnyElement,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if self.page != Page::Downloads {
+            return col().flex_1().size_full().child(child).into_any_element();
+        }
+        let weak = cx.weak_entity();
+        let has_any = !self.jobs.is_empty();
+        let has_active = self.jobs.iter().any(|j| {
+            matches!(
+                j.state,
+                State::Queued | State::Downloading | State::Processing
+            )
+        });
+        let has_paused = self
+            .jobs
+            .iter()
+            .any(|j| matches!(j.state, State::Paused | State::Interrupted));
+        let has_failed = self
+            .jobs
+            .iter()
+            .any(|j| matches!(j.state, State::Failed | State::Cancelled));
+        let has_completed = self.jobs.iter().any(|j| j.state == State::Completed);
+        let root_folder = if self.prefs.folder.as_os_str().is_empty() {
+            clipx_platform::directories().1
+        } else {
+            self.prefs.folder.clone()
+        };
+        col()
+            .id("downloads-bg-area")
+            .flex_1()
+            .size_full()
+            .child(child)
+            .context_menu(move |menu, _, _| {
+                let w1 = weak.clone();
+                let w2 = weak.clone();
+                let w3 = weak.clone();
+                let w4 = weak.clone();
+                let w5 = weak.clone();
+                let w6 = weak.clone();
+                let w7 = weak.clone();
+                let w8 = weak.clone();
+                let folder = root_folder.clone();
+                menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row(i18n::t("action-smart-download"), "", p)
+                    })
+                    .icon(icon("zap").small())
+                    .on_click(move |_, w, cx| {
+                        let _ = w1.update(cx, |s, cx| s.smart_download(w, cx));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row(i18n::t("action-custom-download"), "", p)
+                    })
+                    .icon(icon("sliders-horizontal").small())
+                    .on_click(move |_, w, cx| {
+                        let _ = w2.update(cx, |s, cx| s.custom_download(w, cx));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row(i18n::t("ctx-paste-url"), "Ctrl+N", p)
+                    })
+                    .icon(icon("clipboard").small())
+                    .on_click(move |_, w, cx| {
+                        if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            let _ = w3.update(cx, |s, cx| {
+                                set(&s.url, clip.trim().to_string(), w, cx);
+                                focus(&s.url, w, cx);
+                            });
+                        } else {
+                            let _ = w3.update(cx, |s, cx| focus(&s.url, w, cx));
+                        }
+                    }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row_enabled(i18n::t("ctx-select-all"), "Ctrl+A", has_any, p)
+                    })
+                    .icon(icon("check-check").small().text_color(if has_any {
+                        p.dim
+                    } else {
+                        p.dim.opacity(0.4)
+                    }))
+                    .disabled(!has_any)
+                    .on_click(move |_, _, cx| {
+                        if !has_any {
+                            return;
+                        }
+                        let _ = w4.update(cx, |s, cx| {
+                            s.selected = s.jobs.iter().map(|j| j.id).collect();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row_enabled(i18n::t("ctx-pause-all"), "", has_active, p)
+                    })
+                    .icon(icon("pause").small().text_color(if has_active {
+                        p.dim
+                    } else {
+                        p.dim.opacity(0.4)
+                    }))
+                    .disabled(!has_active)
+                    .on_click(move |_, _, cx| {
+                        if !has_active {
+                            return;
+                        }
+                        let _ = w5.update(cx, |s, _| s.send(Request::PauseAll));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row_enabled(i18n::t("ctx-resume-all"), "", has_paused, p)
+                    })
+                    .icon(icon("play").small().text_color(if has_paused {
+                        p.dim
+                    } else {
+                        p.dim.opacity(0.4)
+                    }))
+                    .disabled(!has_paused)
+                    .on_click(move |_, _, cx| {
+                        if !has_paused {
+                            return;
+                        }
+                        let _ = w6.update(cx, |s, _| s.send(Request::ResumeAll));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row_enabled(i18n::t("ctx-retry-failed"), "", has_failed, p)
+                    })
+                    .icon(icon("rotate-cw").small().text_color(if has_failed {
+                        p.dim
+                    } else {
+                        p.dim.opacity(0.4)
+                    }))
+                    .disabled(!has_failed)
+                    .on_click(move |_, _, cx| {
+                        if !has_failed {
+                            return;
+                        }
+                        let _ = w7.update(cx, |s, _| s.send(Request::RetryFailed));
+                    }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row_enabled(i18n::t("ctx-clear-completed"), "", has_completed, p)
+                    })
+                    .icon(icon("eraser").small().text_color(if has_completed {
+                        p.dim
+                    } else {
+                        p.dim.opacity(0.4)
+                    }))
+                    .disabled(!has_completed)
+                    .on_click(move |_, _, cx| {
+                        if !has_completed {
+                            return;
+                        }
+                        let _ = w8.update(cx, |s, _| s.send(Request::ClearCompleted));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        menu_row(i18n::t("ctx-open-downloads-folder"), "", p)
+                    })
+                    .icon(icon("folder-open").small())
+                    .on_click(move |_, _, _| {
+                        let _ = std::fs::create_dir_all(&folder);
+                        clipx_platform::open(folder.clone());
+                    }),
+                )
+            })
+            .into_any_element()
     }
 }

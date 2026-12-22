@@ -222,6 +222,7 @@ impl Palette {
     }
 }
 
+#[allow(dead_code)]
 pub fn info_tip(
     id: impl Into<ElementId>,
     tip: impl Into<SharedString>,
@@ -302,6 +303,95 @@ pub fn col() -> Div {
 pub fn icon(name: &str) -> Icon {
     Icon::default().path(format!("icons/{name}.svg"))
 }
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// Interpolates a purple -> indigo -> sky-blue gradient color for `t` in `[0.0, 1.0]`.
+pub fn smart_gradient_color(t: f32, light: bool) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let (r0, g0, b0, r1, g1, b1) = if light {
+        // Deeper purple -> vibrant royal blue for strong legibility on light backgrounds
+        (0x6D, 0x28, 0xD9, 0x02, 0x84, 0xC7)
+    } else {
+        // Luminous violet -> bright sky blue for crisp legibility on dark backgrounds
+        (0xA7, 0x8B, 0xFA, 0x38, 0xBD, 0xF8)
+    };
+    let r = lerp_u8(r0, r1, t);
+    let g = lerp_u8(g0, g1, t);
+    let b = lerp_u8(b0, b1, t);
+    rgb(((r as u32) << 16) | ((g as u32) << 8) | (b as u32)).into()
+}
+
+/// Renders a true per-character purple-to-blue gradient label with an optional
+/// animated shimmer phase (active only when `active && !reduce`).
+pub fn smart_gradient_label(label: &str, light: bool, phase: f32) -> Div {
+    let chars: Vec<char> = label.chars().collect();
+    let denom = chars.len().saturating_sub(1).max(1) as f32;
+    let mut d = div().flex().items_center().whitespace_nowrap();
+    for (i, ch) in chars.into_iter().enumerate() {
+        let base_t = i as f32 / denom;
+        let t = ((base_t + phase) % 1.0).abs();
+        let t = if t > 0.5 {
+            1.0 - (t - 0.5) * 2.0
+        } else {
+            t * 2.0
+        };
+        let color = smart_gradient_color(if phase == 0.0 { base_t } else { t }, light);
+        d = d.child(div().text_color(color).child(ch.to_string()));
+    }
+    d
+}
+
+/// Renders the Smart Download zap icon inside a subtle purple-to-blue gradient
+/// glow container. Uses GPUI `linear_gradient` + `BoxShadow` and animates smoothly
+/// only when `active && !reduce`.
+pub fn smart_glow_zap(
+    id: impl Into<ElementId>,
+    light: bool,
+    active: bool,
+    reduce: bool,
+) -> AnyElement {
+    let c_purple = smart_gradient_color(0.0, light);
+    let c_blue = smart_gradient_color(1.0, light);
+    let badge = div()
+        .size(px(18.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .bg(linear_gradient(
+            135.0,
+            linear_color_stop(c_purple.opacity(0.22), 0.0),
+            linear_color_stop(c_blue.opacity(0.22), 1.0),
+        ))
+        .shadow(vec![BoxShadow {
+            color: c_purple.opacity(if active { 0.55 } else { 0.30 }),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(if active { 7. } else { 4. }),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(icon("zap").xsmall().text_color(c_blue));
+    if active && !reduce {
+        badge
+            .with_animation(
+                id.into(),
+                Animation::new(Duration::from_millis(1800)).repeat(),
+                |el, delta| {
+                    let pulse = 0.72 + 0.28 * (delta * std::f32::consts::TAU).sin().abs();
+                    el.opacity(pulse)
+                },
+            )
+            .into_any_element()
+    } else {
+        badge.into_any_element()
+    }
+}
 pub fn tool(id: impl Into<ElementId>, name: &str, tip: impl Into<SharedString>) -> Button {
     Button::new(id)
         .ghost()
@@ -380,6 +470,61 @@ fn win_btn(
 }
 
 pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement {
+    title_with_close(w, p, radii, close)
+}
+
+/// Minimal titlebar for secondary windows (Settings): keeps only the window
+/// controls on the right, preserving drag, double-click maximize, and the
+/// native system menu without logo, title, or version badges.
+pub fn minimal_title_with_close(
+    w: &Window,
+    p: Palette,
+    radii: Corners<Pixels>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let max = w.is_maximized();
+    let bar = TitleBar::new()
+        .bg(p.rail)
+        .border_color(p.line)
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+        .window_controls(!cfg!(target_os = "linux"))
+        .child(div().flex_1())
+        .when(cfg!(target_os = "linux"), |bar| {
+            bar.child(
+                row()
+                    .gap(px(6.))
+                    .pr_2()
+                    .child(win_btn("min", "minus", "Minimize", false, p, |w, _| {
+                        w.minimize_window()
+                    }))
+                    .child(win_btn(
+                        "max",
+                        if max { "copy" } else { "square" },
+                        if max { "Restore" } else { "Maximize" },
+                        false,
+                        p,
+                        |w, _| w.zoom_window(),
+                    ))
+                    .child(win_btn("close", "x", "Close", true, p, on_close)),
+            )
+        });
+    div()
+        .w_full()
+        .when(cfg!(target_os = "windows"), |d| {
+            d.on_mouse_up(MouseButton::Right, |_, _, _| {
+                clipx_platform::show_native_window_menu_at_cursor();
+            })
+        })
+        .child(bar)
+}
+
+pub fn title_with_close(
+    w: &Window,
+    p: Palette,
+    radii: Corners<Pixels>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let max = w.is_maximized();
     let bar = TitleBar::new()
         .bg(p.rail)
@@ -432,9 +577,7 @@ pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn("close", "x", "Close", true, p, |w, cx| {
-                        close(w, cx)
-                    })),
+                    .child(win_btn("close", "x", "Close", true, p, on_close)),
             )
         });
     div()

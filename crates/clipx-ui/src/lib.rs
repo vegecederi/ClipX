@@ -2,6 +2,7 @@ mod design;
 mod library;
 mod panel;
 mod settings;
+mod settings_window;
 mod terminal;
 use clipx_core::*;
 use clipx_downloader::{Client, Event, Request, ToolDiagnostics, media::SmartPlan};
@@ -52,6 +53,8 @@ struct AppController {
     alerts: Vec<String>,
     seen_history: HashSet<i64>,
     window: Option<WindowHandle<Root>>,
+    settings_window: Option<WindowHandle<Root>>,
+    settings_ui: settings_window::SettingsUiState,
     screen: Option<WeakEntity<Screen>>,
     opening: bool,
     pending_quit_confirm: bool,
@@ -164,8 +167,9 @@ pub(crate) fn request_quit(cx: &mut App) {
     }
     if let Some(handle) = cx.global::<AppController>().window
         && handle
-            .update(cx, |_, w, cx| {
-                cx.activate(true);
+            .update(cx, |_, w, _cx| {
+                #[cfg(not(target_os = "linux"))]
+                _cx.activate(true);
                 w.activate_window();
             })
             .is_ok()
@@ -180,8 +184,9 @@ pub(crate) fn request_quit(cx: &mut App) {
 fn show_or_open_window(cx: &mut App) {
     if let Some(handle) = cx.global::<AppController>().window {
         if handle
-            .update(cx, |_, w, cx| {
-                cx.activate(true);
+            .update(cx, |_, w, _cx| {
+                #[cfg(not(target_os = "linux"))]
+                _cx.activate(true);
                 w.activate_window();
             })
             .is_ok()
@@ -227,6 +232,7 @@ fn show_or_open_window(cx: &mut App) {
                 Ok(handle) => {
                     controller.window = Some(handle);
                     let confirm_quit = std::mem::take(&mut controller.pending_quit_confirm);
+                    #[cfg(not(target_os = "linux"))]
                     cx.activate(true);
                     if confirm_quit {
                         open_quit_dialog(handle, cx);
@@ -270,7 +276,8 @@ fn apply_accent_to_theme(light: bool, custom_rgb: Option<u32>, active: bool, cx:
 }
 
 fn theme(s: &Settings, w: &mut Window, cx: &mut App) {
-    i18n::set_language_pref(&s.language);
+    let locale = i18n::set_language_pref(&s.language);
+    gpui_component::set_locale(locale.code());
     let mode = match s.theme.as_str() {
         "Light" => ThemeMode::Light,
         "Automatic" => w.appearance().into(),
@@ -386,7 +393,8 @@ pub fn run(client: Client) {
                 .filter(|j| matches!(j.state, State::Completed | State::Failed | State::Cancelled))
                 .map(|j| j.id)
                 .collect();
-            i18n::set_language_pref(&client.settings.language);
+            let locale = i18n::set_language_pref(&client.settings.language);
+            gpui_component::set_locale(locale.code());
             let rx = client.rx;
             cx.set_global(AccentOverride(parse_hex_color(&client.settings.accent)));
             cx.set_global(AppController {
@@ -398,6 +406,8 @@ pub fn run(client: Client) {
                 alerts: vec![],
                 seen_history,
                 window: None,
+                settings_window: None,
+                settings_ui: settings_window::SettingsUiState::default(),
                 screen: None,
                 opening: false,
                 pending_quit_confirm: false,
@@ -510,6 +520,14 @@ enum InspectMode {
     Smart,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum PlaylistMode {
+    Single,
+    #[default]
+    All,
+    Selected,
+}
+
 fn format_badge(count: usize) -> Option<String> {
     match count {
         0 => None,
@@ -598,6 +616,8 @@ struct Screen {
     filter: usize,
     loading: bool,
     inspect_mode: InspectMode,
+    playlist_mode: PlaylistMode,
+    playlist_selected: HashSet<usize>,
     smart_url: Option<String>,
     notice: Option<String>,
     notice_seq: u64,
@@ -824,6 +844,8 @@ impl Screen {
             filter: 0,
             loading: false,
             inspect_mode: InspectMode::Manual,
+            playlist_mode: PlaylistMode::All,
+            playlist_selected: HashSet::new(),
             smart_url: None,
             notice: None,
             notice_seq: 0,
@@ -945,6 +967,12 @@ impl Screen {
         };
         self.thumb = PathBuf::new();
         self.sub.clear();
+        self.playlist_mode = if m.playlist {
+            PlaylistMode::All
+        } else {
+            PlaylistMode::Single
+        };
+        self.playlist_selected = m.entries.iter().map(|e| e.index).collect();
         set(&self.name, filename(&m.title), w, cx);
         self.exiting_media = None;
         self.media = Some(m);
@@ -1044,7 +1072,7 @@ impl Screen {
                 self.loading = false;
                 let mode = std::mem::replace(&mut self.inspect_mode, InspectMode::Manual);
                 self.smart_url = None;
-                if mode == InspectMode::Smart {
+                if mode == InspectMode::Smart && !m.playlist {
                     if is_duplicate_active(&self.jobs, &m.url) {
                         self.show_notice(i18n::t("notice-already-active"), w, cx);
                         cx.notify();
@@ -1056,13 +1084,25 @@ impl Screen {
                             output,
                             name,
                         } => {
-                            let folder = if self.prefs.folder.as_os_str().is_empty() {
+                            let root = if self.prefs.folder.as_os_str().is_empty() {
                                 clipx_platform::directories().1
                             } else {
                                 self.prefs.folder.clone()
                             };
                             let format = m.formats[format_index].clone();
                             let meta = job_meta_from_media(&m, &format);
+                            let temp_job = Job {
+                                format: format.clone(),
+                                output: output.clone(),
+                                playlist: m.playlist,
+                                ..Default::default()
+                            };
+                            let folder = self.prefs.destination_for(
+                                &root,
+                                temp_job.media_kind(),
+                                m.playlist.then_some(name.as_str()),
+                            );
+                            let _ = std::fs::create_dir_all(&folder);
                             self.send(Request::Add(Box::new(Job {
                                 url: m.url,
                                 name: name.clone(),
@@ -1125,6 +1165,7 @@ impl Screen {
                 }
             }
             Event::Tray(TrayEvent::Show) => {
+                #[cfg(not(target_os = "linux"))]
                 cx.activate(true);
                 w.activate_window()
             }
@@ -1299,6 +1340,10 @@ impl Screen {
         });
     }
     fn page(&mut self, p: Page, w: &mut Window, cx: &mut Context<Self>) {
+        if p == Page::Settings {
+            settings_window::open_settings_window(cx);
+            return;
+        }
         self.page = p;
         self.selected.clear();
         self.searching = false;
@@ -1345,10 +1390,13 @@ fn build_download_menu(weak: WeakEntity<Screen>, menu: PopupMenu, p: Palette) ->
                                     .font_family(UI_FONT)
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .child(i18n::t("action-smart-download")),
+                                    .child(smart_gradient_label(
+                                        &i18n::t("action-smart-download"),
+                                        p.bg.l > 0.5,
+                                        0.0,
+                                    )),
                             )
-                            .child(icon("zap").small().flex_shrink_0().text_color(p.dim)),
+                            .child(smart_glow_zap("menu-smart-zap", p.bg.l > 0.5, false, false)),
                     )
                     .child(caption(i18n::t("action-smart-download-desc"), p).text_size(px(11.)))
             })
@@ -2382,14 +2430,42 @@ impl Screen {
             "Ready" => i18n::t("status-ready"),
             other => other.to_string(),
         };
+        let is_smart_active = status_label == "Smart download · Fetching metadata";
         let status_el = wrap_dock(
             1,
             self.prefs.status_bar.status,
-            row()
-                .gap(px(6.))
-                .child(status_icon)
-                .child(status_text)
-                .into_any_element(),
+            if is_smart_active {
+                let smart_lbl = i18n::t("action-smart-download");
+                let light = p.bg.l > 0.5;
+                let reduce = self.prefs.reduce;
+                let title_el = if !reduce {
+                    smart_gradient_label(&smart_lbl, light, 0.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .with_animation(
+                            "smart-sb-shimmer",
+                            Animation::new(Duration::from_millis(1600)).repeat(),
+                            move |_, delta| smart_gradient_label(&smart_lbl, light, delta),
+                        )
+                        .into_any_element()
+                } else {
+                    smart_gradient_label(&smart_lbl, light, 0.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .into_any_element()
+                };
+                row()
+                    .gap(px(6.))
+                    .child(smart_glow_zap("sb-smart-zap", light, true, reduce))
+                    .child(title_el)
+                    .child(caption("·", p))
+                    .child(caption(format!("{}…", i18n::t("status-extracting")), p))
+                    .into_any_element()
+            } else {
+                row()
+                    .gap(px(6.))
+                    .child(status_icon)
+                    .child(status_text)
+                    .into_any_element()
+            },
         );
         let speed_el = wrap_dock(
             2,
@@ -2579,7 +2655,9 @@ impl Render for Screen {
             .on_action(cx.listener(|s, _: &NewDownload, w, cx| s.new_download(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleSidebar, w, cx| s.toggle_sidebar(w, cx)))
             .on_action(cx.listener(|s, _: &Find, w, cx| s.search(w, cx)))
-            .on_action(cx.listener(|s, _: &Preferences, w, cx| s.page(Page::Settings, w, cx)))
+            .on_action(
+                cx.listener(|_, _: &Preferences, _, cx| settings_window::open_settings_window(cx)),
+            )
             .on_action(cx.listener(|s, _: &Dismiss, w, cx| s.dismiss(w, cx)))
             .on_action(cx.listener(|s, _: &NextPage, w, cx| {
                 let next = s.page.next_visible(s.prefs.terminal.enabled);
