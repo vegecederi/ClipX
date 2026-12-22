@@ -1,0 +1,15 @@
+ClipX Third-Party Software & Asset Notices
+==========================================
+
+ClipX itself is licensed under the MIT License (see LICENSE).
+Distributed packages bundle or rely on the following open-source projects:
+
+- yt-dlp (The Unlicense) — https://github.com/yt-dlp/yt-dlp
+- FFmpeg / FFprobe (LGPL / GPL, depending on build) — https://ffmpeg.org
+- GPUI & gpui-component (Apache-2.0) — https://github.com/zed-industries/zed
+- Tokio (MIT) — https://tokio.rs
+- rusqlite / SQLite (MIT / Public Domain) — https://www.sqlite.org
+- Project Fluent / fluent-bundle (Apache-2.0 / MIT) — https://projectfluent.org
+- Lucide Icons (ISC) — https://lucide.dev
+- JetBrains Mono (SIL OFL 1.1) — https://www.jetbrains.com/lp/mono/
+- Adwaita Mono (SIL OFL 1.1) — https://gitlab.gnome.org/GNOME/adwaita-fonts

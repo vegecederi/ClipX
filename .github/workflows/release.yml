@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Build Linux AppImage (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libssl-dev libvulkan-dev libasound2-dev libdbus-1-dev \
+            curl xz-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Download standalone yt-dlp, FFmpeg, and FFprobe
+        run: |
+          mkdir -p target/tools
+          curl -fsSL -o target/tools/yt-dlp \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+          chmod +x target/tools/yt-dlp
+
+          curl -fsSL -o target/ffmpeg.tar.xz \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+          tar -xf target/ffmpeg.tar.xz -C target/
+          cp target/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg target/tools/ffmpeg
+          cp target/ffmpeg-master-latest-linux64-gpl/bin/ffprobe target/tools/ffprobe
+          chmod +x target/tools/ffmpeg target/tools/ffprobe
+          target/tools/yt-dlp --version
+          target/tools/ffmpeg -version | head -n 1
+      - name: Build AppImage
+        run: |
+          chmod +x packaging/linux/build-appimage.sh
+          ./packaging/linux/build-appimage.sh target/tools ClipX-26.1-alpha-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: dist/ClipX-26.1-alpha-linux-x86_64.AppImage
+
+  build-windows:
+    name: Build Windows Installer (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Download standalone yt-dlp, FFmpeg, and FFprobe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/win-stage/bin | Out-Null
+          Copy-Item target/release/clipx-app.exe dist/win-stage/clipx.exe
+
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
+            -OutFile "dist/win-stage/bin/yt-dlp.exe"
+
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" `
+            -OutFile "target/ffmpeg-win64.zip"
+          Expand-Archive -Path "target/ffmpeg-win64.zip" -DestinationPath "target/ffmpeg-win64" -Force
+          $ffbin = Get-ChildItem -Path "target/ffmpeg-win64" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          Copy-Item "$ffbin/ffmpeg.exe" "dist/win-stage/bin/ffmpeg.exe"
+          Copy-Item "$ffbin/ffprobe.exe" "dist/win-stage/bin/ffprobe.exe"
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          iscc packaging/windows/clipx.iss
+          Test-Path dist/ClipX-26.1-alpha-windows-x64-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/ClipX-26.1-alpha-windows-x64-setup.exe
+
+  publish:
+    name: Publish GitHub Pre-release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum ClipX-26.1-alpha-windows-x64-setup.exe ClipX-26.1-alpha-linux-x86_64.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            release-assets/ClipX-26.1-alpha-windows-x64-setup.exe \
+            release-assets/ClipX-26.1-alpha-linux-x86_64.AppImage \
+            release-assets/SHA256SUMS.txt \
+            --title "ClipX 26.1 Alpha" \
+            --prerelease \
+            --notes "First public Alpha pre-release of ClipX.
+
+          ### Highlights
+          - Smart Download from clipboard and Custom Download workflow
+          - Media queue, automatic categorization (Video, Audio, Playlists, Other), and FFprobe technical metadata
+          - Integrated diagnostic Terminal with live yt-dlp and FFmpeg output
+          - Internationalization via Project Fluent (English and Brazilian Portuguese)
+          - Bundled standalone yt-dlp, FFmpeg, and FFprobe for immediate use
+
+          ### Downloads
+          - **Windows (x64):** \`ClipX-26.1-alpha-windows-x64-setup.exe\`
+          - **Linux (x86_64):** \`ClipX-26.1-alpha-linux-x86_64.AppImage\`
+          - **Checksums:** \`SHA256SUMS.txt\`"

@@ -11,7 +11,16 @@
   <img src="https://img.shields.io/badge/rust-2024-000000?style=flat-square" alt="Rust">
   <img src="https://img.shields.io/badge/UI-GPUI-7864df?style=flat-square" alt="GPUI">
   <img src="https://img.shields.io/badge/engine-yt--dlp-35c49a?style=flat-square" alt="yt-dlp">
+  <img src="https://img.shields.io/badge/license-MIT-4b5563?style=flat-square" alt="License">
 </p>
+
+## Download
+
+Pre-built x86_64 binaries for **ClipX 26.1 Alpha** (including bundled `yt-dlp`, `FFmpeg`, and `FFprobe`) are available on the [GitHub Releases](https://github.com/vegecederi/ClipX/releases/tag/v26.1-alpha) page:
+
+- **Windows (x64 Installer):** [ClipX-26.1-alpha-windows-x64-setup.exe](https://github.com/vegecederi/ClipX/releases/download/v26.1-alpha/ClipX-26.1-alpha-windows-x64-setup.exe)
+- **Linux (x86_64 AppImage):** [ClipX-26.1-alpha-linux-x86_64.AppImage](https://github.com/vegecederi/ClipX/releases/download/v26.1-alpha/ClipX-26.1-alpha-linux-x86_64.AppImage)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/vegecederi/ClipX/releases/download/v26.1-alpha/SHA256SUMS.txt)
 
 ## Features
 

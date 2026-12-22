@@ -740,7 +740,7 @@ impl Screen {
                         p,
                     ))
                     .child(caption(
-                        "Project license and public repository metadata have not been configured in Cargo.toml yet.",
+                        "License: MIT · Repository: https://github.com/vegecederi/ClipX",
                         p,
                     )),
             )
