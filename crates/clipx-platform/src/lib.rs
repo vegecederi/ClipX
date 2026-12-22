@@ -457,7 +457,7 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
             eprintln!("Windows tray window creation failed");
             return;
         }
-        let mut hicon = LoadIconW(hinstance, 1 as *const u16);
+        let mut hicon = LoadIconW(hinstance, std::ptr::without_provenance::<u16>(1));
         if hicon.is_null() {
             hicon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
