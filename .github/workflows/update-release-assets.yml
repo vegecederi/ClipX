@@ -1,0 +1,49 @@
+name: Update Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run ID containing windows-setup and linux-appimage artifacts"
+        required: true
+        type: string
+      tag:
+        description: "Release tag to update (e.g. v26.1-alpha)"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  upload:
+    name: Upload artifacts to release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download workflow artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p artifacts release-assets
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -D artifacts
+          find artifacts -type f -exec mv {} release-assets/ \;
+          ls -lh release-assets/
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum ClipX-26.1-alpha-windows-x64-setup.exe ClipX-26.1-alpha-linux-x86_64.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ inputs.tag }}" \
+            -R "${{ github.repository }}" \
+            release-assets/ClipX-26.1-alpha-windows-x64-setup.exe \
+            release-assets/ClipX-26.1-alpha-linux-x86_64.AppImage \
+            release-assets/SHA256SUMS.txt \
+            --clobber
+          gh release view "${{ inputs.tag }}" -R "${{ github.repository }}" --json assets --jq '.assets[] | {name, size, updatedAt}'
