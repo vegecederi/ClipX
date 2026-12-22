@@ -1,4 +1,4 @@
-# ClipX v0.1 Alpha · 21 de dezembro de 2026
+# ClipX v26.1 Alpha · 22 de dezembro de 2026
 
 ## Arquitetura e convenções
 

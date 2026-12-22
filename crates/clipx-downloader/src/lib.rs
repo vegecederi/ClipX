@@ -2,6 +2,7 @@ mod process;
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use clipx_core::*;
+pub use clipx_media as media;
 use clipx_storage::Store;
 pub use process::valid;
 use std::{collections::HashMap, path::PathBuf};
@@ -9,6 +10,85 @@ use tokio::{
     runtime::Runtime,
     task::{AbortHandle, Id, JoinHandle, JoinSet},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalStream {
+    Stdout,
+    Stderr,
+    App,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalLevel {
+    #[default]
+    Info,
+    Warning,
+    Error,
+    Debug,
+}
+
+#[derive(Debug, Clone)]
+pub struct TerminalChunk {
+    pub session_id: i64,
+    pub title: String,
+    pub pid: Option<u32>,
+    pub stream: TerminalStream,
+    pub level: TerminalLevel,
+    pub replace_last: bool,
+    pub line: String,
+}
+
+/// Classifies a terminal line by semantic severity rather than treating all
+/// stderr output as errors (FFmpeg writes normal info/progress to stderr, and
+/// yt-dlp writes `WARNING:` and `[debug]` to stderr).
+pub fn classify_terminal_level(stream: TerminalStream, line: &str) -> TerminalLevel {
+    let trimmed = line.trim_start();
+    if stream == TerminalStream::App {
+        if trimmed.contains("failed:") {
+            return TerminalLevel::Error;
+        }
+        return TerminalLevel::Info;
+    }
+    if trimmed.starts_with("ERROR:")
+        || trimmed.starts_with("FATAL:")
+        || trimmed.starts_with("yt-dlp: error:")
+        || trimmed.starts_with("Traceback (most recent call last):")
+        || (stream == TerminalStream::Stderr
+            && (trimmed.starts_with("Error ")
+                || trimmed.starts_with("Error:")
+                || trimmed.starts_with("error:")
+                || trimmed.contains("] Error ")
+                || trimmed.contains(": Invalid data found")
+                || trimmed.contains(": No such file or directory")
+                || trimmed.contains(": Permission denied")
+                || trimmed.contains("Conversion failed!")))
+    {
+        return TerminalLevel::Error;
+    }
+    if trimmed.starts_with("WARNING:")
+        || trimmed.starts_with("Warning:")
+        || trimmed.starts_with("warning:")
+        || (stream == TerminalStream::Stderr && trimmed.contains("] Warning"))
+    {
+        return TerminalLevel::Warning;
+    }
+    if trimmed.starts_with("[debug]") {
+        return TerminalLevel::Debug;
+    }
+    TerminalLevel::Info
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolDiagnostics {
+    pub ytdlp_path: String,
+    pub ytdlp_version: String,
+    pub ytdlp_can_update: bool,
+    pub ffmpeg_path: String,
+    pub ffmpeg_version: String,
+    pub ffprobe_path: String,
+    pub ffprobe_version: String,
+    pub summary: String,
+}
 
 pub enum Request {
     Inspect(String),
@@ -18,19 +98,30 @@ pub enum Request {
     Cancel(i64),
     Resume(i64),
     Remove(i64),
+    DeleteFile(i64),
+    MoveQueue(i64, i32),
+    StartNow(i64),
     Rename(i64, String),
-    Settings(Settings),
+    SetThumbnail(String, PathBuf),
+    CheckYtdlpUpdate,
+    UpdateYtdlp,
+    ClearThumbnailCache,
+    Settings(Box<Settings>),
     Quit,
 }
 pub enum Event {
     Job(Box<Job>),
     Removed(i64),
+    Reordered(Vec<i64>),
     Progress(i64, Progress),
     Processing(i64),
     Media(Box<Media>),
     Image(String, PathBuf),
     Error(String),
     Versions(String),
+    Tools(ToolDiagnostics),
+    Maintenance { ok: bool, message: String },
+    Terminal(TerminalChunk),
     Tray(clipx_platform::TrayEvent),
 }
 pub struct Client {
@@ -39,11 +130,36 @@ pub struct Client {
     pub settings: Settings,
     pub jobs: Vec<Job>,
 }
-pub fn start(rt: &Runtime) -> Result<(Client, JoinHandle<()>)> {
+pub struct Session {
+    pub client: Client,
+    pub worker: JoinHandle<()>,
+    pub instance_guard: Option<clipx_platform::InstanceGuard>,
+}
+
+pub fn start(rt: &Runtime) -> Result<Option<Session>> {
     let (dir, folder) = clipx_platform::directories();
+    let (instance_guard, instance_rx) = match clipx_platform::acquire_single_instance(rt, &dir) {
+        Ok(clipx_platform::SingleInstance::ActivatedExisting) => {
+            tracing::info!("Existing ClipX instance activated");
+            return Ok(None);
+        }
+        Ok(clipx_platform::SingleInstance::Primary { guard, rx }) => (Some(guard), Some(rx)),
+        Err(e) => {
+            tracing::warn!(%e, "Single-instance IPC unavailable; continuing");
+            (None, None)
+        }
+    };
     let (store, settings, jobs) = Store::open(dir.clone(), folder)?;
     let (tx, requests) = async_channel::unbounded();
     let (events, rx) = async_channel::unbounded();
+    if let Some(recv) = instance_rx {
+        let out = events.clone();
+        rt.spawn(async move {
+            while let Ok(ev) = recv.recv().await {
+                let _ = out.try_send(Event::Tray(ev));
+            }
+        });
+    }
     #[cfg(target_os = "linux")]
     {
         let (send, recv) = async_channel::unbounded();
@@ -64,15 +180,16 @@ pub fn start(rt: &Runtime) -> Result<(Client, JoinHandle<()>)> {
         running: HashMap::new(),
         lookup: None,
     };
-    Ok((
-        Client {
+    Ok(Some(Session {
+        client: Client {
             tx,
             rx,
             settings,
             jobs,
         },
-        rt.spawn(worker.run(requests)),
-    ))
+        worker: rt.spawn(worker.run(requests)),
+        instance_guard,
+    }))
 }
 struct Worker {
     store: Store,
@@ -96,10 +213,12 @@ impl Worker {
         }
     }
     fn check(&self) {
-        let dir = self.settings.binaries.clone();
+        let settings = self.settings.clone();
         let tx = self.events.clone();
         tokio::spawn(async move {
-            let _ = tx.try_send(Event::Versions(process::versions(&dir).await));
+            let diag = process::tool_diagnostics(&settings).await;
+            let _ = tx.try_send(Event::Versions(diag.summary.clone()));
+            let _ = tx.try_send(Event::Tools(diag));
         });
     }
     fn active_id(&self, task: Id) -> Option<i64> {
@@ -108,6 +227,10 @@ impl Worker {
             .find_map(|(&id, h)| (h.id() == task).then_some(id))
     }
     fn signal(&mut self, task: Id, event: Event) {
+        if matches!(event, Event::Terminal(_)) {
+            let _ = self.events.try_send(event);
+            return;
+        }
         let Some(id) = self.active_id(task) else {
             return;
         };
@@ -146,7 +269,13 @@ impl Worker {
             return;
         }
         match result {
-            Ok(path) => job.file = path,
+            Ok(path) => {
+                job.file = path;
+                job.meta.completed_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs() as i64);
+            }
             Err(e) => {
                 tracing::warn!(%id,%e,"Download failed");
                 job.error = format!("{e:#}");
@@ -156,7 +285,14 @@ impl Worker {
         let name = job.name.clone();
         self.publish(id);
         if self.settings.notifications {
-            clipx_platform::notify(format!("ClipX · {state:?}"), name)
+            let summary = match state {
+                State::Completed => {
+                    format!("ClipX · {}", clipx_core::i18n::t("notif-completed-title"))
+                }
+                State::Failed => format!("ClipX · {}", clipx_core::i18n::t("notif-failed-title")),
+                _ => format!("ClipX · {state:?}"),
+            };
+            clipx_platform::notify(summary, name)
         }
     }
     async fn handle(&mut self, req: Request, next: &mut i64) {
@@ -168,11 +304,11 @@ impl Worker {
                     let _ = handle.await;
                 }
                 if let Request::Inspect(url) = req {
-                    let dir = self.settings.binaries.clone();
+                    let settings = self.settings.clone();
                     let cache = self.cache.clone();
                     let tx = self.events.clone();
                     self.lookup = Some(tokio::spawn(async move {
-                        match process::inspect(&dir, url.clone()).await {
+                        match process::inspect(&settings, url.clone(), Some(&tx)).await {
                             Ok(m) => {
                                 let thumb = m.thumb.clone();
                                 let _ = tx.try_send(Event::Media(Box::new(m)));
@@ -187,7 +323,11 @@ impl Worker {
                 }
             }
             Request::Settings(s) => {
-                let changed = self.settings.binaries != s.binaries;
+                let s = *s;
+                let changed = self.settings.binaries != s.binaries
+                    || self.settings.ytdlp_path != s.ytdlp_path
+                    || self.settings.ffmpeg_path != s.ffmpeg_path
+                    || self.settings.ffprobe_path != s.ffprobe_path;
                 self.settings = s;
                 if let Err(e) = self.store.settings(&self.settings) {
                     self.error(e)
@@ -196,9 +336,85 @@ impl Worker {
                     self.check()
                 }
             }
+            Request::CheckYtdlpUpdate => {
+                let settings = self.settings.clone();
+                let tx = self.events.clone();
+                tokio::spawn(async move {
+                    let ev = match process::check_ytdlp_update(&settings).await {
+                        Ok(message) => Event::Maintenance { ok: true, message },
+                        Err(e) => Event::Maintenance {
+                            ok: false,
+                            message: format!("{e:#}"),
+                        },
+                    };
+                    let _ = tx.try_send(ev);
+                });
+            }
+            Request::UpdateYtdlp => {
+                if !self.running.is_empty() {
+                    let _ = self.events.try_send(Event::Maintenance {
+                        ok: false,
+                        message: "Wait for active downloads to finish before updating yt-dlp."
+                            .into(),
+                    });
+                    return;
+                }
+                let settings = self.settings.clone();
+                let tx = self.events.clone();
+                tokio::spawn(async move {
+                    let ev = match process::update_ytdlp(&settings).await {
+                        Ok(message) => {
+                            let diag = process::tool_diagnostics(&settings).await;
+                            let _ = tx.try_send(Event::Versions(diag.summary.clone()));
+                            let _ = tx.try_send(Event::Tools(diag));
+                            Event::Maintenance { ok: true, message }
+                        }
+                        Err(e) => Event::Maintenance {
+                            ok: false,
+                            message: format!("{e:#}"),
+                        },
+                    };
+                    let _ = tx.try_send(ev);
+                });
+            }
+            Request::ClearThumbnailCache => {
+                let cache = self.cache.clone();
+                let tx = self.events.clone();
+                tokio::spawn(async move {
+                    let mut removed = 0usize;
+                    let mut bytes = 0u64;
+                    if let Ok(mut entries) = tokio::fs::read_dir(&cache).await {
+                        while let Ok(Some(entry)) = entries.next_entry().await {
+                            let path = entry.path();
+                            if let Ok(meta) = entry.metadata().await
+                                && meta.is_file()
+                                && tokio::fs::remove_file(&path).await.is_ok()
+                            {
+                                removed += 1;
+                                bytes += meta.len();
+                            }
+                        }
+                    }
+                    let message = if removed == 0 {
+                        "Thumbnail cache is already empty.".into()
+                    } else {
+                        format!(
+                            "Cleared {removed} cached thumbnail(s) ({:.1} MiB freed).",
+                            bytes as f64 / 1_048_576.0
+                        )
+                    };
+                    let _ = tx.try_send(Event::Maintenance { ok: true, message });
+                });
+            }
             Request::Add(mut j) => {
                 *next += 1;
                 j.id = *next;
+                if j.meta.created_at.is_none() {
+                    j.meta.created_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs() as i64);
+                }
                 let original = j.name.clone();
                 let mut suffix = 1;
                 while self
@@ -212,6 +428,95 @@ impl Worker {
                 }
                 self.jobs.insert(0, *j);
                 self.publish(*next)
+            }
+            Request::MoveQueue(id, delta) => {
+                let Some(pos) = self.jobs.iter().position(|j| j.id == id) else {
+                    return;
+                };
+                if self.jobs[pos].state != State::Queued {
+                    return;
+                }
+                // Note: self.jobs is stored newest-first; the worker dequeues from the back (rev).
+                // Moving "up" in the UI list means towards index 0; moving "down" means towards len-1.
+                let target = if delta < 0 {
+                    self.jobs[..pos]
+                        .iter()
+                        .rposition(|j| j.state == State::Queued)
+                } else {
+                    self.jobs[pos + 1..]
+                        .iter()
+                        .position(|j| j.state == State::Queued)
+                        .map(|offset| pos + 1 + offset)
+                };
+                if let Some(other) = target {
+                    self.jobs.swap(pos, other);
+                    let order = self.jobs.iter().map(|j| j.id).collect();
+                    let _ = self.events.try_send(Event::Reordered(order));
+                }
+            }
+            Request::StartNow(id) => {
+                let Some(pos) = self.jobs.iter().position(|j| j.id == id) else {
+                    return;
+                };
+                if self.jobs[pos].state != State::Queued {
+                    return;
+                }
+                // Move to the back of self.jobs so the FIFO worker picks it next when a slot opens.
+                let job = self.jobs.remove(pos);
+                self.jobs.push(job);
+                let order = self.jobs.iter().map(|j| j.id).collect();
+                let _ = self.events.try_send(Event::Reordered(order));
+            }
+            Request::DeleteFile(id) => {
+                let Some(index) = self.jobs.iter().position(|j| j.id == id) else {
+                    return;
+                };
+                if let Some(h) = self.running.get(&id) {
+                    h.abort();
+                }
+                let file = self.jobs[index].file.clone();
+                if !file.as_os_str().is_empty() && file.exists() {
+                    let res =
+                        tokio::task::spawn_blocking(move || clipx_platform::move_to_trash(&file))
+                            .await;
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            self.error(format!("Could not delete file: {e}"));
+                            return;
+                        }
+                        Err(e) => {
+                            self.error(format!("Could not delete file: {e}"));
+                            return;
+                        }
+                    }
+                }
+                if let Err(e) = self.store.remove(id) {
+                    self.error(e);
+                    return;
+                }
+                self.jobs.remove(index);
+                let _ = self.events.try_send(Event::Removed(id));
+            }
+            Request::SetThumbnail(url, path) => {
+                if path.as_os_str().is_empty() {
+                    return;
+                }
+                let target = normalize_url(&url);
+                let ids: Vec<i64> = self
+                    .jobs
+                    .iter_mut()
+                    .filter(|j| {
+                        j.thumbnail.as_os_str().is_empty() && normalize_url(&j.url) == target
+                    })
+                    .map(|j| {
+                        j.thumbnail = path.clone();
+                        j.id
+                    })
+                    .collect();
+                for id in ids {
+                    self.publish(id);
+                }
             }
             Request::Pause(id)
             | Request::Cancel(id)
@@ -289,6 +594,7 @@ impl Worker {
         let mut tasks = JoinSet::new();
         let (signals, updates) = async_channel::unbounded();
         let mut posters = JoinSet::new();
+        let mut probes = JoinSet::new();
         self.check();
         let mut next = self.jobs.iter().map(|j| j.id).max().unwrap_or_default();
         loop {
@@ -306,12 +612,12 @@ impl Worker {
                 let id = j.id;
                 self.publish(id);
                 let signals = signals.clone();
-                let dir = self.settings.binaries.clone();
+                let settings = self.settings.clone();
                 self.running.insert(
                     id,
                     tasks.spawn(async move {
                         let task = tokio::task::id();
-                        process::transfer(&dir, &job, |event| {
+                        process::transfer(&settings, &job, |event| {
                             let _ = signals.try_send((task, event));
                         })
                         .await
@@ -329,9 +635,28 @@ impl Worker {
                     let id=self.active_id(task);
                     self.complete(task,result);
                     if let Some(id)=id && let Some(j)=self.jobs.iter().find(|j|j.id==id)
-                        && j.state==State::Completed && !j.format.audio && j.thumbnail.as_os_str().is_empty(){
-                        let dir=self.settings.binaries.clone();let cache=self.cache.clone();let path=j.file.clone();
-                        posters.spawn(async move{(id,process::poster(&dir,&path,&cache).await)});
+                        && j.state==State::Completed {
+                        let settings = self.settings.clone();
+                        let path = j.file.clone();
+                        let existing_meta = j.meta.clone();
+                        let is_audio = j.media_kind() == MediaKind::Audio;
+                        probes.spawn(async move {
+                            (id, process::probe_file(&settings, &path, &existing_meta, is_audio).await)
+                        });
+                        if !j.format.audio && j.thumbnail.as_os_str().is_empty() {
+                            let settings = self.settings.clone();
+                            let cache = self.cache.clone();
+                            let path = j.file.clone();
+                            posters.spawn(async move {
+                                (id, process::poster(&settings, &path, &cache).await)
+                            });
+                        }
+                    }
+                }
+                Some(result)=probes.join_next(),if !probes.is_empty()=>{
+                    if let Ok((id, meta))=result && let Some(job)=self.jobs.iter_mut().find(|j|j.id==id){
+                        job.meta = meta;
+                        self.publish(id);
                     }
                 }
                 Some(result)=posters.join_next(),if !posters.is_empty()=>{
@@ -351,6 +676,7 @@ impl Worker {
         }
         tasks.shutdown().await;
         posters.shutdown().await;
+        probes.shutdown().await;
         for job in &mut self.jobs {
             if job.state.running() {
                 job.state.transition(State::Interrupted);
@@ -437,9 +763,13 @@ mod tests {
     #[ignore = "requires access to the Creative Commons Elephants Dream item on Internet Archive"]
     async fn archive_media() -> Result<()> {
         let root = std::env::temp_dir().join(format!("clipx-archive-{}", std::process::id()));
-        let dir = PathBuf::new();
-        let media =
-            process::inspect(&dir, "https://archive.org/details/ElephantsDream".into()).await?;
+        let settings = Settings::default();
+        let media = process::inspect(
+            &settings,
+            "https://archive.org/details/ElephantsDream".into(),
+            None,
+        )
+        .await?;
         let format = media
             .formats
             .iter()
@@ -456,7 +786,7 @@ mod tests {
             ..Default::default()
         };
         let (tx, _rx) = async_channel::unbounded();
-        let path = process::download(&dir, &job, &tx).await?;
+        let path = process::download(&settings.binaries, &job, &tx).await?;
         let probe = std::process::Command::new("ffprobe")
             .args(["-v", "error", "-show_streams"])
             .arg(path)
@@ -476,7 +806,7 @@ mod tests {
         settings.limit = 2;
         settings.notifications = false;
         let media =
-            process::inspect(&PathBuf::new(), "http://127.0.0.1:18372/slow.mp4".into()).await?;
+            process::inspect(&settings, "http://127.0.0.1:18372/slow.mp4".into(), None).await?;
         let (tx, requests) = async_channel::unbounded();
         let (events, rx) = async_channel::unbounded();
         let worker = tokio::spawn(
@@ -563,7 +893,13 @@ mod tests {
     async fn local_media() -> Result<()> {
         let root = std::env::temp_dir().join(format!("clipx-media-{}", std::process::id()));
         let dir = PathBuf::new();
-        let m = process::inspect(&dir, "http://127.0.0.1:18372/sample.mp4".into()).await?;
+        let default_settings = Settings::default();
+        let m = process::inspect(
+            &default_settings,
+            "http://127.0.0.1:18372/sample.mp4".into(),
+            None,
+        )
+        .await?;
         let (tx, rx) = async_channel::unbounded();
         for audio in [false, true] {
             let f = m.formats.iter().find(|f| f.audio == audio).unwrap();
@@ -578,7 +914,11 @@ mod tests {
             let path = process::download(&dir, &j, &tx).await?;
             assert_eq!(path.extension().unwrap(), j.output.as_str());
             if !audio {
-                assert!(process::poster(&dir, &path, &root).await.is_some());
+                assert!(
+                    process::poster(&default_settings, &path, &root)
+                        .await
+                        .is_some()
+                );
             }
             let probe = std::process::Command::new("ffprobe")
                 .args(["-v", "error", "-show_streams"])
@@ -624,7 +964,12 @@ exit 12
             assert!(result.is_err(), "A failed FFmpeg must not complete");
             assert!(!root.join("failed conversion.mp3").exists());
         }
-        let dash = process::inspect(&dir, m.url.replace("sample.mp4", "stream.mpd")).await?;
+        let dash = process::inspect(
+            &default_settings,
+            m.url.replace("sample.mp4", "stream.mpd"),
+            None,
+        )
+        .await?;
         let split = Job {
             format: dash.formats.iter().find(|f| f.merge).unwrap().clone(),
             url: dash.url,

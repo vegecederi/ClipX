@@ -1,15 +1,123 @@
 use super::*;
 use gpui_component::WindowExt;
 pub fn time(sec: u64) -> String {
-    format!("{}:{:02}:{:02}", sec / 3600, sec / 60 % 60, sec % 60)
+    if sec >= 3600 {
+        format!("{}:{:02}:{:02}", sec / 3600, sec / 60 % 60, sec % 60)
+    } else {
+        format!("{}:{:02}", sec / 60, sec % 60)
+    }
+}
+pub fn format_bytes(bytes: u64) -> String {
+    i18n::fmt_bytes(bytes)
+}
+/// Formats a Unix timestamp (seconds) as a locale-aware date and time.
+pub fn format_timestamp(secs: i64) -> String {
+    let sod = secs.rem_euclid(86_400);
+    let hour = sod / 3600;
+    let min = (sod % 3600) / 60;
+    format!(
+        "{} {hour:02}:{min:02}",
+        i18n::fmt_date_unix(secs.max(0) as u64)
+    )
+}
+pub fn metadata_summary(j: &Job, prefs: &MetadataPrefs) -> String {
+    if !prefs.show_technical {
+        return String::new();
+    }
+    let is_audio = j.media_kind() == MediaKind::Audio;
+    let mut parts: Vec<String> = Vec::new();
+    if prefs.format && !j.output.is_empty() {
+        parts.push(j.output.to_uppercase());
+    }
+    if prefs.resolution
+        && !is_audio
+        && let Some(h) = j
+            .meta
+            .height
+            .or_else(|| (j.format.height > 0).then_some(j.format.height))
+    {
+        parts.push(format!("{h}p"));
+    }
+    if prefs.fps
+        && !is_audio
+        && let Some(fps) = j.meta.fps.or(j.format.fps)
+        && fps > 0.0
+    {
+        parts.push(format!("{:.0} FPS", fps.round()));
+    }
+    if prefs.codecs {
+        let vc = if is_audio {
+            ""
+        } else if !j.meta.video_codec.is_empty() {
+            j.meta.video_codec.as_str()
+        } else {
+            j.format.vcodec.as_str()
+        };
+        let ac = if !j.meta.audio_codec.is_empty() {
+            j.meta.audio_codec.as_str()
+        } else {
+            j.format.acodec.as_str()
+        };
+        match (vc.is_empty(), ac.is_empty()) {
+            (false, false) => parts.push(format!("{}/{}", vc.to_uppercase(), ac.to_uppercase())),
+            (false, true) => parts.push(vc.to_uppercase()),
+            (true, false) => {
+                if !(prefs.format && ac.eq_ignore_ascii_case(&j.output)) {
+                    parts.push(ac.to_uppercase());
+                }
+            }
+            (true, true) => {}
+        }
+    }
+    if prefs.bitrate
+        && let Some(br) = j.meta.bitrate_kbps.or(j.format.bitrate_kbps)
+        && br > 0
+    {
+        parts.push(format!("{br} kbps"));
+    }
+    if prefs.duration
+        && let Some(d) = j.meta.duration
+        && d > 0
+    {
+        parts.push(time(d));
+    }
+    if prefs.file_size
+        && let Some(sz) = j.meta.size_bytes.or(j.format.bytes)
+        && sz > 0
+    {
+        parts.push(format_bytes(sz));
+    }
+    if prefs.author && !j.meta.author.is_empty() {
+        parts.push(j.meta.author.clone());
+    }
+    if prefs.platform && !j.meta.platform.is_empty() {
+        parts.push(j.meta.platform.clone());
+    }
+    if prefs.completion_date
+        && j.state == State::Completed
+        && let Some(ts) = j.meta.completed_at
+    {
+        parts.push(format_timestamp(ts));
+    }
+    parts.join(" · ")
+}
+fn menu_row(
+    label: impl Into<SharedString>,
+    shortcut: &'static str,
+    p: Palette,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    row()
+        .w_full()
+        .justify_between()
+        .gap_4()
+        .child(div().text_size(px(13.)).text_color(p.text).child(label))
+        .when(!shortcut.is_empty(), |d| {
+            d.child(caption(shortcut, p).text_size(px(11.)))
+        })
 }
 fn speed(v: f64) -> String {
-    let v = v.abs();
-    if v >= 1048576. {
-        format!("{:.1} MiB/s", v / 1048576.)
-    } else {
-        format!("{:.0} KiB/s", v / 1024.)
-    }
+    i18n::fmt_speed(v.abs())
 }
 #[derive(Default)]
 pub struct Speed(pub HashMap<i64, f64>);
@@ -22,7 +130,7 @@ impl Render for Speed {
 pub struct Meter(pub Progress);
 impl Render for Meter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(!Theme::global(cx).is_dark());
+        let p = Palette::for_app(cx);
         let v = self.0;
         let fill = div()
             .h_full()
@@ -50,12 +158,13 @@ impl Render for Meter {
     }
 }
 pub fn thumbnail(path: &std::path::Path, width: f32, height: f32, p: Palette) -> Div {
+    let radius = px(5.);
     row()
         .justify_center()
         .w(px(width))
         .h(px(height))
         .flex_shrink_0()
-        .rounded(px(5.))
+        .rounded(radius)
         .overflow_hidden()
         .bg(p.hover)
         .text_color(p.dim)
@@ -66,6 +175,7 @@ pub fn thumbnail(path: &std::path::Path, width: f32, height: f32, p: Palette) ->
                 d.child(
                     img(path.to_owned())
                         .size_full()
+                        .rounded(radius)
                         .object_fit(ObjectFit::Cover),
                 )
             },
@@ -83,15 +193,23 @@ impl Screen {
             .enumerate()
             .filter(|(_, j)| {
                 let page = match self.page {
-                    0 => true,
-                    1 => matches!(j.state, State::Queued | State::Paused | State::Interrupted),
-                    2 => j.state == State::Completed,
-                    3 => matches!(j.state, State::Completed | State::Failed | State::Cancelled),
-                    _ => false,
+                    Page::Downloads => true,
+                    Page::Queue => {
+                        matches!(j.state, State::Queued | State::Paused | State::Interrupted)
+                    }
+                    Page::Completed => j.state == State::Completed,
+                    Page::History => {
+                        matches!(j.state, State::Completed | State::Failed | State::Cancelled)
+                    }
+                    Page::Video => j.media_kind() == MediaKind::Video,
+                    Page::Audio => j.media_kind() == MediaKind::Audio,
+                    Page::Playlists => j.playlist,
+                    Page::Other => j.media_kind() == MediaKind::Other,
+                    Page::Terminal | Page::Settings => false,
                 };
                 page && match self.filter {
-                    1 => !j.format.audio,
-                    2 => j.format.audio,
+                    1 => j.media_kind() == MediaKind::Video,
+                    2 => j.media_kind() == MediaKind::Audio,
                     3 => j.state == State::Failed,
                     _ => true,
                 } && (query.is_empty() || j.name.to_lowercase().contains(&query))
@@ -150,8 +268,13 @@ impl Screen {
             dialog
                 .centered()
                 .w(px(385.))
-                .title("Remove from library?")
-                .child("Active downloads will stop. Files already on disk will be kept.")
+                .title(i18n::t("dialog-remove-title"))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .child("Active downloads will stop. Files already on disk will be kept."),
+                )
                 .on_ok(move |_, _, _| {
                     enter();
                     true
@@ -162,15 +285,238 @@ impl Screen {
                         .child(
                             Button::new("cancel")
                                 .ghost()
-                                .label("Cancel")
+                                .label(i18n::t("action-cancel"))
                                 .on_click(|_, w, cx| w.close_dialog(cx)),
                         )
-                        .child(Button::new("delete").danger().label("Remove").on_click(
-                            move |_, w, cx| {
-                                confirm();
-                                w.close_dialog(cx)
-                            },
-                        )),
+                        .child(
+                            Button::new("delete")
+                                .danger()
+                                .label(i18n::t("dialog-remove-confirm"))
+                                .on_click(move |_, w, cx| {
+                                    confirm();
+                                    w.close_dialog(cx)
+                                }),
+                        ),
+                )
+        });
+    }
+    pub fn delete_file_confirm(&mut self, id: i64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
+            return;
+        };
+        let name = job.name.clone();
+        let tx = self.tx.clone();
+        w.open_dialog(cx, move |dialog, _, _| {
+            let tx = tx.clone();
+            let confirm = move || {
+                let _ = tx.try_send(Request::DeleteFile(id));
+            };
+            let enter = confirm.clone();
+            dialog
+                .centered()
+                .w(px(410.))
+                .title(i18n::t("dialog-delete-title"))
+                .child(div().w_full().min_w_0().child(format!(
+                    "\"{name}\" will be moved to the system trash (or deleted) and removed from ClipX."
+                )))
+                .on_ok(move |_, _, _| {
+                    enter();
+                    true
+                })
+                .footer(
+                    row()
+                        .justify_end()
+                        .child(
+                            Button::new("cancel-del-file")
+                                .ghost()
+                                .label(i18n::t("action-cancel"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("confirm-del-file")
+                                .danger()
+                                .label(i18n::t("dialog-delete-confirm"))
+                                .on_click(move |_, w, cx| {
+                                    confirm();
+                                    w.close_dialog(cx)
+                                }),
+                        ),
+                )
+        });
+    }
+    pub fn show_properties(&self, id: i64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(j) = self.jobs.iter().find(|j| j.id == id).cloned() else {
+            return;
+        };
+        let p = Palette::for_app(cx);
+        let is_audio = j.media_kind() == MediaKind::Audio;
+        let codecs = {
+            let vc = if is_audio {
+                ""
+            } else if !j.meta.video_codec.is_empty() {
+                j.meta.video_codec.as_str()
+            } else {
+                j.format.vcodec.as_str()
+            };
+            let ac = if !j.meta.audio_codec.is_empty() {
+                j.meta.audio_codec.as_str()
+            } else {
+                j.format.acodec.as_str()
+            };
+            match (vc.is_empty(), ac.is_empty()) {
+                (false, false) => format!("{} / {}", vc.to_uppercase(), ac.to_uppercase()),
+                (false, true) => vc.to_uppercase(),
+                (true, false) => ac.to_uppercase(),
+                (true, true) => "—".into(),
+            }
+        };
+        let res = if is_audio {
+            "—".into()
+        } else {
+            j.meta
+                .height
+                .or_else(|| (j.format.height > 0).then_some(j.format.height))
+                .map(|h| format!("{h}p"))
+                .unwrap_or_else(|| "—".into())
+        };
+        let fps = if is_audio {
+            "—".into()
+        } else {
+            j.meta
+                .fps
+                .or(j.format.fps)
+                .map(|f| format!("{f:.1} FPS"))
+                .unwrap_or_else(|| "—".into())
+        };
+        let bitrate = j
+            .meta
+            .bitrate_kbps
+            .or(j.format.bitrate_kbps)
+            .map(|b| format!("{b} kbps"))
+            .unwrap_or_else(|| "—".into());
+        let duration = j
+            .meta
+            .duration
+            .filter(|&d| d > 0)
+            .map(time)
+            .unwrap_or_else(|| "—".into());
+        let size = j
+            .meta
+            .size_bytes
+            .or(j.format.bytes)
+            .filter(|&s| s > 0)
+            .map(format_bytes)
+            .unwrap_or_else(|| "—".into());
+        let file_path = if j.file.as_os_str().is_empty() {
+            j.folder.display().to_string()
+        } else {
+            j.file.display().to_string()
+        };
+        let created = j
+            .meta
+            .created_at
+            .map(format_timestamp)
+            .unwrap_or_else(|| "—".into());
+        let completed = j
+            .meta
+            .completed_at
+            .map(format_timestamp)
+            .unwrap_or_else(|| "—".into());
+
+        w.open_dialog(cx, move |dialog, _, _| {
+            let prop_row = |k: &'static str, v: String, copy_val: Option<String>| {
+                row()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(caption(k, p).w(px(108.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(META_FONT)
+                            .text_size(px(12.))
+                            .text_color(p.text)
+                            .child(v),
+                    )
+                    .when_some(copy_val, |d, val| {
+                        d.child(
+                            tool(
+                                SharedString::from(format!("copy-prop-{k}")),
+                                "copy",
+                                "Copy value",
+                            )
+                            .xsmall()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(val.clone()))
+                            }),
+                        )
+                    })
+            };
+            let body = col()
+                .gap(px(6.))
+                .child(
+                    row()
+                        .gap_3()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(p.line)
+                        .child(thumbnail(&j.thumbnail, 88., 50., p))
+                        .child(
+                            col()
+                                .flex_1()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(j.name.clone()),
+                                )
+                                .child(caption(format!("{:?}", j.state), p)),
+                        ),
+                )
+                .child(prop_row("URL", j.url.clone(), Some(j.url.clone())))
+                .child(prop_row("File", file_path.clone(), Some(file_path.clone())))
+                .child(prop_row(
+                    "Platform",
+                    if j.meta.platform.is_empty() {
+                        "—".into()
+                    } else {
+                        j.meta.platform.clone()
+                    },
+                    None,
+                ))
+                .child(prop_row(
+                    "Author",
+                    if j.meta.author.is_empty() {
+                        "—".into()
+                    } else {
+                        j.meta.author.clone()
+                    },
+                    None,
+                ))
+                .child(prop_row("Format", j.output.to_uppercase(), None))
+                .child(prop_row("Codecs", codecs.clone(), None))
+                .child(prop_row("Resolution", res.clone(), None))
+                .child(prop_row("FPS", fps.clone(), None))
+                .child(prop_row("Bitrate", bitrate.clone(), None))
+                .child(prop_row("Duration", duration.clone(), None))
+                .child(prop_row("Size", size.clone(), None))
+                .child(prop_row("Added", created.clone(), None))
+                .child(prop_row("Completed", completed.clone(), None));
+            dialog
+                .centered()
+                .w(px(500.))
+                .title(i18n::t("props-title"))
+                .child(body)
+                .footer(
+                    row().justify_end().child(
+                        Button::new("close-props")
+                            .ghost()
+                            .label(i18n::t("action-close"))
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                    ),
                 )
         });
     }
@@ -209,19 +555,37 @@ impl Screen {
                     .child(j.name.clone()),
             )
         }
+        let meta_line = metadata_summary(j, &self.prefs.metadata);
+        let full_meta_tooltip = metadata_summary(j, &MetadataPrefs::default());
         info = info.child(
             row()
-                .child(caption(
-                    format!("{}  ·  {}", j.output.to_uppercase(), j.format.quality),
-                    p,
-                ))
-                .child(caption(format!("{:?}", j.state), p).text_color(if done {
-                    p.ok
-                } else if failed {
-                    p.bad
-                } else {
-                    p.dim
-                })),
+                .min_w_0()
+                .gap(px(6.))
+                .when(!meta_line.is_empty(), |d| {
+                    let tip = full_meta_tooltip.clone();
+                    d.child(
+                        caption(meta_line, p)
+                            .id(("meta", id as usize))
+                            .min_w_0()
+                            .when(!tip.is_empty(), |c| {
+                                c.tooltip(move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                                })
+                            }),
+                    )
+                    .child(caption("·", p).flex_shrink_0())
+                })
+                .child(
+                    caption(format!("{:?}", j.state), p)
+                        .flex_shrink_0()
+                        .text_color(if done {
+                            p.ok
+                        } else if failed {
+                            p.bad
+                        } else {
+                            p.dim
+                        }),
+                ),
         );
         if j.state == State::Downloading {
             info = info.child(self.meters[&id].clone())
@@ -230,34 +594,30 @@ impl Screen {
             info = info.child(caption(j.error.clone(), p).text_color(p.bad))
         }
         let weak = cx.weak_entity();
-        let can_rename = !j.state.running();
+        let state = j.state;
         let url = j.url.clone();
+        let title_str = j.name.clone();
+        let file_path_str = if j.file.as_os_str().is_empty() {
+            j.folder.display().to_string()
+        } else {
+            j.file.display().to_string()
+        };
+        let folder_for_menu = j.folder.clone();
         let handle = self.focus.clone();
         let error = j.error.clone();
-        let mut line = row()
-            .id(("job", id as usize))
-            .h(px(90.))
-            .w_full()
-            .gap_3()
-            .border_b_1()
-            .border_color(p.line)
-            .px_3()
-            .when(selected, |d| d.bg(p.selected))
-            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-            .when(!editing, |d| {
-                d.on_click(cx.listener(move |s, _, w, cx| {
-                    s.selected = HashSet::from([id]);
-                    w.focus(&s.focus, cx);
-                    cx.notify()
-                }))
-            })
-            .child(thumbnail(&j.thumbnail, 94., 54., p))
-            .child(info);
+        let error_for_menu = j.error.clone();
+        let enter_enabled = self.prefs.open_on_enter;
+        let mut actions = row()
+            .id(("job-actions", id as usize))
+            .gap(px(4.))
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation());
         if done {
-            line = line
+            actions = actions
                 .child(
                     tool("open", "play", "Open file")
-                        .on_click(move |_, _, _| clipx_platform::open(file.clone())),
+                        .on_click(cx.listener(move |s, _, w, cx| s.open_completed_job(id, w, cx))),
                 )
                 .child(
                     tool("folder", "folder-open", "Open destination")
@@ -265,14 +625,14 @@ impl Screen {
                 )
         } else {
             if failed {
-                line = line.child(tool("details", "info", "View error").on_click(cx.listener(
-                    move |s, _, _, cx| {
+                actions = actions.child(tool("details", "info", "View error").on_click(
+                    cx.listener(move |s, _, _, cx| {
                         s.error = error.clone();
                         cx.notify()
-                    },
-                )))
+                    }),
+                ))
             }
-            line = line.child(
+            actions = actions.child(
                 tool(
                     "pause",
                     if stopped { "play" } else { "pause" },
@@ -292,77 +652,458 @@ impl Screen {
             )
         }
         if j.state.running() || j.state == State::Queued {
-            line = line.child(
+            actions = actions.child(
                 tool("cancel-job", "circle-stop", "Cancel download")
                     .on_click(cx.listener(move |s, _, _, _| s.send(Request::Cancel(id)))),
             );
         }
-        line.child(
-            tool("remove", "trash", "Remove from library").on_click(cx.listener(
-                move |s, _, w, cx| {
+        actions = actions.child(tool("remove", "trash", "Remove from library").on_click(
+            cx.listener(move |s, _, w, cx| {
+                s.selected = HashSet::from([id]);
+                s.remove(w, cx)
+            }),
+        ));
+        let _ = file;
+        let line = row()
+            .id(("job", id as usize))
+            .h(px(90.))
+            .w_full()
+            .gap_3()
+            .border_b_1()
+            .border_color(p.line)
+            .px_3()
+            .when(selected, |d| d.bg(p.selected))
+            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+            .when(!editing, |d| {
+                d.on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
                     s.selected = HashSet::from([id]);
-                    s.remove(w, cx)
-                },
-            )),
-        )
-        .context_menu(move |menu, _, _| {
-            let url = url.clone();
-            let edit = weak.clone();
-            let remove = weak.clone();
-            menu.action_context(handle.clone())
-                .item(
-                    PopupMenuItem::new("Copy URL     Ctrl+C")
-                        .icon(icon("copy"))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
-                        }),
-                )
-                .when(can_rename, |m| {
-                    m.item(
-                        PopupMenuItem::new("Rename     F2")
-                            .icon(icon("pencil"))
+                    w.focus(&s.focus, cx);
+                    if ev.click_count() == 2 && s.prefs.open_on_double_click {
+                        s.open_completed_job(id, w, cx);
+                    }
+                    cx.notify()
+                }))
+            })
+            .child(thumbnail(&j.thumbnail, 94., 54., p))
+            .child(info)
+            .child(actions);
+        line.context_menu(move |menu, _, _| {
+            let mut m = menu.action_context(handle.clone()).min_w(px(230.));
+            match state {
+                State::Completed => {
+                    let w_open = weak.clone();
+                    let w_rename = weak.clone();
+                    let w_props = weak.clone();
+                    let w_term = weak.clone();
+                    let w_again = weak.clone();
+                    let w_remove = weak.clone();
+                    let w_delete = weak.clone();
+                    let u1 = url.clone();
+                    let u2 = url.clone();
+                    let u3 = url.clone();
+                    let t1 = title_str.clone();
+                    let fp = file_path_str.clone();
+                    let fold = folder_for_menu.clone();
+                    let open_sc = if enter_enabled { "Enter" } else { "" };
+                    m = m
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Open file", open_sc, p))
+                                .icon(icon("play").small())
+                                .accessibility_label("Open file")
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        w_open.update(cx, |s, cx| s.open_completed_job(id, w, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Open containing folder", "", p)
+                            })
+                            .icon(icon("folder-open").small())
+                            .accessibility_label("Open containing folder")
+                            .on_click(move |_, _, _| clipx_platform::open(fold.clone())),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
+                                .icon(icon("copy").small())
+                                .accessibility_label("Copy URL")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Copy title", "", p))
+                                .icon(icon("copy").small())
+                                .accessibility_label("Copy title")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(t1.clone()))
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Copy file path", "", p))
+                                .icon(icon("copy").small())
+                                .accessibility_label("Copy file path")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(fp.clone()))
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Open source page", "", p))
+                                .icon(icon("external-link").small())
+                                .accessibility_label("Open source page")
+                                .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Rename", "F2", p))
+                                .icon(icon("pencil").small())
+                                .accessibility_label("Rename")
+                                .on_click(move |_, w, cx| {
+                                    let _ = w_rename.update(cx, |s, cx| {
+                                        s.selected = HashSet::from([id]);
+                                        s.edit(w, cx)
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Properties", "Alt+Enter", p)
+                            })
+                            .icon(icon("info").small())
+                            .accessibility_label("Properties")
                             .on_click(move |_, w, cx| {
-                                let _ = edit.update(cx, |s, cx| {
+                                let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
+                                .icon(icon("terminal").small())
+                                .accessibility_label("View in Terminal")
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Download again", "", p))
+                                .icon(icon("download").small())
+                                .accessibility_label("Download again")
+                                .on_click(move |_, w, cx| {
+                                    let _ = w_again.update(cx, |s, cx| {
+                                        s.page(Page::Downloads, w, cx);
+                                        set(&s.url, u3.clone(), w, cx);
+                                        s.inspect(w, cx);
+                                    });
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Remove from list", "Del", p)
+                            })
+                            .icon(icon("trash").small())
+                            .accessibility_label("Remove from list")
+                            .on_click(move |_, w, cx| {
+                                let _ = w_remove.update(cx, |s, cx| {
                                     s.selected = HashSet::from([id]);
-                                    s.edit(w, cx)
+                                    s.remove(w, cx)
                                 });
                             }),
-                    )
-                })
-                .separator()
-                .item(
-                    PopupMenuItem::new("Remove     Del")
-                        .icon(icon("trash"))
-                        .on_click(move |_, w, cx| {
-                            let _ = remove.update(cx, |s, cx| {
-                                s.selected = HashSet::from([id]);
-                                s.remove(w, cx)
-                            });
-                        }),
-                )
+                        )
+                        .item(
+                            PopupMenuItem::new(i18n::t("ctx-delete-file"))
+                                .danger()
+                                .icon(icon("trash").small())
+                                .on_click(move |_, w, cx| {
+                                    let _ = w_delete
+                                        .update(cx, |s, cx| s.delete_file_confirm(id, w, cx));
+                                }),
+                        );
+                }
+                State::Downloading | State::Processing => {
+                    let w_pause = weak.clone();
+                    let w_cancel = weak.clone();
+                    let w_props = weak.clone();
+                    let w_term = weak.clone();
+                    let u1 = url.clone();
+                    let u2 = url.clone();
+                    m = m
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Pause", "", p))
+                                .icon(icon("pause").small())
+                                .accessibility_label("Pause")
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_pause.update(cx, |s, _| s.send(Request::Pause(id)));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Cancel", "", p))
+                                .icon(icon("circle-stop").small())
+                                .accessibility_label("Cancel")
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_cancel.update(cx, |s, _| s.send(Request::Cancel(id)));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
+                                .icon(icon("copy").small())
+                                .accessibility_label("Copy URL")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Open source page", "", p))
+                                .icon(icon("external-link").small())
+                                .accessibility_label("Open source page")
+                                .on_click(move |_, _, _| clipx_platform::open(u2.clone().into())),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Properties", "Alt+Enter", p)
+                            })
+                            .icon(icon("info").small())
+                            .accessibility_label("Properties")
+                            .on_click(move |_, w, cx| {
+                                let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
+                                .icon(icon("terminal").small())
+                                .accessibility_label("View in Terminal")
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                                }),
+                        );
+                }
+                State::Queued => {
+                    let w_start = weak.clone();
+                    let w_up = weak.clone();
+                    let w_down = weak.clone();
+                    let w_props = weak.clone();
+                    let w_term = weak.clone();
+                    let w_remove = weak.clone();
+                    let u1 = url.clone();
+                    m = m
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Start now", "", p))
+                                .icon(icon("play").small())
+                                .accessibility_label("Start now")
+                                .on_click(move |_, _, cx| {
+                                    let _ =
+                                        w_start.update(cx, |s, _| s.send(Request::StartNow(id)));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Move up", "", p))
+                                .icon(icon("chevron-up").small())
+                                .accessibility_label("Move up")
+                                .on_click(move |_, _, cx| {
+                                    let _ =
+                                        w_up.update(cx, |s, _| s.send(Request::MoveQueue(id, -1)));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Move down", "", p))
+                                .icon(icon("chevron-down").small())
+                                .accessibility_label("Move down")
+                                .on_click(move |_, _, cx| {
+                                    let _ =
+                                        w_down.update(cx, |s, _| s.send(Request::MoveQueue(id, 1)));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
+                                .icon(icon("copy").small())
+                                .accessibility_label("Copy URL")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Properties", "Alt+Enter", p)
+                            })
+                            .icon(icon("info").small())
+                            .accessibility_label("Properties")
+                            .on_click(move |_, w, cx| {
+                                let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
+                                .icon(icon("terminal").small())
+                                .accessibility_label("View in Terminal")
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Remove from queue", "Del", p)
+                            })
+                            .icon(icon("trash").small())
+                            .accessibility_label("Remove from queue")
+                            .on_click(move |_, w, cx| {
+                                let _ = w_remove.update(cx, |s, cx| {
+                                    s.selected = HashSet::from([id]);
+                                    s.remove(w, cx)
+                                });
+                            }),
+                        );
+                }
+                State::Failed | State::Interrupted | State::Paused | State::Cancelled => {
+                    let w_retry = weak.clone();
+                    let w_err = weak.clone();
+                    let w_props = weak.clone();
+                    let w_term = weak.clone();
+                    let w_remove = weak.clone();
+                    let u1 = url.clone();
+                    let err_msg = error_for_menu.clone();
+                    let resume_label = if matches!(state, State::Paused | State::Interrupted) {
+                        "Resume"
+                    } else {
+                        "Retry"
+                    };
+                    m = m
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row(resume_label, "", p))
+                                .icon(icon("play").small())
+                                .accessibility_label(resume_label)
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_retry.update(cx, |s, _| s.send(Request::Resume(id)));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("Copy URL", "Ctrl+C", p))
+                                .icon(icon("copy").small())
+                                .accessibility_label("Copy URL")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(u1.clone()))
+                                }),
+                        )
+                        .when(!err_msg.is_empty(), |menu| {
+                            let err_msg = err_msg.clone();
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    menu_row("View error details", "", p)
+                                })
+                                .icon(icon("circle-alert").small())
+                                .accessibility_label("View error details")
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_err.update(cx, |s, cx| {
+                                        s.error = err_msg.clone();
+                                        cx.notify();
+                                    });
+                                }),
+                            )
+                        })
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Properties", "Alt+Enter", p)
+                            })
+                            .icon(icon("info").small())
+                            .accessibility_label("Properties")
+                            .on_click(move |_, w, cx| {
+                                let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, _| menu_row("View in Terminal", "", p))
+                                .icon(icon("terminal").small())
+                                .accessibility_label("View in Terminal")
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row("Remove from list", "Del", p)
+                            })
+                            .icon(icon("trash").small())
+                            .accessibility_label("Remove from list")
+                            .on_click(move |_, w, cx| {
+                                let _ = w_remove.update(cx, |s, cx| {
+                                    s.selected = HashSet::from([id]);
+                                    s.remove(w, cx)
+                                });
+                            }),
+                        );
+                }
+            }
+            m
         })
         .into_any_element()
     }
     pub fn list(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
         let indices = self.visible(cx);
         if indices.is_empty() {
-            let (title, hint) = if self.searching || self.filter != 0 {
-                ("No matches", "Try a different search or filter.")
+            let (glyph, title, hint) = if self.searching {
+                (
+                    "search",
+                    i18n::t("empty-search-title"),
+                    i18n::t("empty-search-desc"),
+                )
+            } else if self.filter != 0 {
+                (
+                    "funnel-x",
+                    i18n::t("empty-filter-title"),
+                    i18n::t("empty-search-desc"),
+                )
             } else {
                 match self.page {
-                    0 => (
-                        "No downloads yet",
-                        "Paste a link above or press Ctrl+N to get started.",
+                    Page::Downloads => (
+                        "arrow-down-to-line",
+                        i18n::t("empty-downloads-title"),
+                        i18n::t("empty-downloads-desc"),
                     ),
-                    1 => (
-                        "Queue is empty",
-                        "Waiting and paused downloads appear here.",
+                    Page::Queue => (
+                        "list-video",
+                        i18n::t("empty-queue-title"),
+                        i18n::t("empty-queue-desc"),
                     ),
-                    2 => ("No completed downloads", "Finished files will appear here."),
-                    _ => (
-                        "No history yet",
-                        "Completed and failed downloads appear here.",
+                    Page::Completed => (
+                        "circle-check",
+                        i18n::t("empty-completed-title"),
+                        i18n::t("empty-completed-desc"),
                     ),
+                    Page::History => (
+                        "rotate-ccw-clock",
+                        i18n::t("empty-history-title"),
+                        i18n::t("empty-history-desc"),
+                    ),
+                    Page::Video => (
+                        "film",
+                        i18n::t("empty-video-title"),
+                        i18n::t("empty-video-desc"),
+                    ),
+                    Page::Audio => (
+                        "music",
+                        i18n::t("empty-audio-title"),
+                        i18n::t("empty-audio-desc"),
+                    ),
+                    Page::Playlists => (
+                        "list-video",
+                        i18n::t("empty-playlists-title"),
+                        i18n::t("empty-playlists-desc"),
+                    ),
+                    Page::Other => (
+                        "file",
+                        i18n::t("empty-other-title"),
+                        i18n::t("empty-other-desc"),
+                    ),
+                    Page::Terminal | Page::Settings => ("settings", String::new(), String::new()),
                 }
             };
             return col()
@@ -379,7 +1120,7 @@ impl Screen {
                         .bg(p.hover)
                         .text_color(p.dim)
                         .mb_1()
-                        .child(icon("arrow-down-to-line").large()),
+                        .child(icon(glyph).large()),
                 )
                 .child(
                     div()

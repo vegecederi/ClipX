@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provide a directory of trusted standalone tools built for the current host.
+# Package ClipX v26.1 Alpha with a directory of trusted standalone tools built for the current host.
 set -euo pipefail
 tools=${1:?Supply the directory containing yt-dlp, ffmpeg and ffprobe}
 cd "$(dirname "$0")/.."
@@ -17,5 +17,8 @@ cargo build --release --locked
 out=target/ClipX
 mkdir -p "$out/bin"
 install -m755 target/release/clipx-app "$out/clipx"
+"$out/clipx" --version
 install -m755 "$tools"/{yt-dlp,ffmpeg,ffprobe} "$out/bin/"
 install -m644 assets/simple.svg "$out/"
+install -m644 assets/clipx.svg "$out/"
+install -m644 assets/clipx.desktop "$out/"

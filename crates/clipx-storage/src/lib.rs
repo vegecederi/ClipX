@@ -65,7 +65,19 @@ mod tests {
     fn recovery() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("clipx-test-{}", std::process::id()));
         let (store, mut s, _) = Store::open(dir.clone(), "/tmp".into())?;
+        assert!(!s.sidebar_collapsed);
+        assert!(s.library_expanded);
+        assert!(s.types_expanded);
+        assert!(s.open_on_double_click);
+        assert!(s.open_on_enter);
+        assert!(s.accent.is_empty());
         s.limit = 5;
+        s.sidebar_collapsed = true;
+        s.library_expanded = false;
+        s.types_expanded = false;
+        s.open_on_double_click = false;
+        s.open_on_enter = false;
+        s.accent = "#E06C75".into();
         store.settings(&s)?;
         store.save(&Job {
             state: State::Processing,
@@ -74,8 +86,25 @@ mod tests {
         drop(store);
         let (store, s, j) = Store::open(dir.clone(), "/tmp".into())?;
         assert_eq!(s.limit, 5);
+        assert!(s.sidebar_collapsed);
+        assert!(!s.library_expanded);
+        assert!(!s.types_expanded);
+        assert!(!s.open_on_double_click);
+        assert!(!s.open_on_enter);
+        assert_eq!(s.accent, "#E06C75");
         assert_eq!(j[0].state, State::Interrupted);
         store.remove(0)?;
+        drop(store);
+        // Verify legacy settings.toml with removed `smooth_scrolling` key still loads cleanly.
+        fs::write(
+            dir.join("settings.toml"),
+            "smooth_scrolling = true\nlimit = 4\n",
+        )?;
+        let (store, legacy, _) = Store::open(dir.clone(), "/tmp".into())?;
+        assert_eq!(legacy.limit, 4);
+        assert!(!legacy.terminal.enabled);
+        assert!(legacy.sections.general);
+        assert!(!legacy.sections.advanced);
         drop(store);
         fs::remove_dir_all(dir)?;
         Ok(())

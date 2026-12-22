@@ -1,5 +1,5 @@
 use super::*;
-fn choices(
+pub(crate) fn choices(
     id: &'static str,
     label: String,
     options: Vec<String>,
@@ -40,61 +40,23 @@ fn line(label: &'static str, control: impl IntoElement, p: Palette) -> Div {
         .child(caption(label, p).flex_shrink_0())
         .child(control)
 }
-fn output_options(f: &Format) -> Vec<String> {
-    if f.audio {
-        ["mp3", "m4a", "opus", "flac", "wav", "best"]
-            .map(String::from)
-            .to_vec()
-    } else {
-        let mut v = vec![f.ext.clone()];
-        if f.ext != "mkv" {
-            v.push("mkv".into())
-        }
-        v
-    }
-}
 impl Screen {
     pub fn choose_default(&mut self, audio: bool) {
         let Some(m) = self.media.as_ref() else { return };
-        let cap = self.prefs.quality;
-        self.format = m
-            .formats
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.audio == audio)
-            .max_by_key(|(i, f)| {
-                (
-                    cap == 0 || f.height <= cap,
-                    if cap > 0 && f.height > cap {
-                        u32::MAX - f.height
-                    } else {
-                        f.height
-                    },
-                    f.ext == self.prefs.video,
-                    std::cmp::Reverse(*i),
-                )
-            })
-            .map(|(i, _)| i)
-            .unwrap_or_default();
+        self.format =
+            clipx_downloader::media::choose_format(m, &self.prefs, audio).unwrap_or_default();
         self.default_output()
     }
     fn default_output(&mut self) {
         let Some(m) = self.media.as_ref() else { return };
-        let f = &m.formats[self.format];
-        let options = output_options(f);
-        let pref = if f.audio {
-            &self.prefs.audio
-        } else {
-            &self.prefs.video
-        };
-        self.output = if options.contains(pref) {
-            pref.clone()
-        } else {
-            options[0].clone()
-        }
+        self.output =
+            clipx_downloader::media::default_output_for(&m.formats[self.format], &self.prefs);
     }
-    fn save(&self, cx: &mut Context<Self>) {
-        self.send(Request::Settings(self.prefs.clone()));
+    pub(crate) fn save(&self, cx: &mut Context<Self>) {
+        if cx.has_global::<AppController>() {
+            cx.global_mut::<AppController>().prefs = self.prefs.clone();
+        }
+        self.send(Request::Settings(Box::new(self.prefs.clone())));
         cx.notify()
     }
     fn folder_picker(&self, kind: usize, cx: &mut Context<Self>) {
@@ -128,7 +90,7 @@ impl Screen {
         })
         .detach()
     }
-    fn path(&self, kind: usize, p: Palette, cx: &Context<Self>) -> Div {
+    pub(crate) fn path(&self, kind: usize, p: Palette, cx: &Context<Self>) -> Div {
         let path = match kind {
             0 => &self.folder,
             1 => &self.prefs.folder,
@@ -148,6 +110,61 @@ impl Screen {
             .on_click(cx.listener(move |s, _, _, cx| s.folder_picker(kind, cx))),
         )
     }
+    fn file_picker(&self, kind: usize, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select executable".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop() {
+                            match kind {
+                                0 => s.prefs.ytdlp_path = path,
+                                1 => s.prefs.ffmpeg_path = path,
+                                _ => s.prefs.ffprobe_path = path,
+                            }
+                            s.save(cx);
+                        }
+                    }
+                    Ok(Ok(None)) => (),
+                    _ => s.error = "Could not open the system file picker".into(),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    pub(crate) fn tool_path_control(
+        &self,
+        kind: usize,
+        override_path: &std::path::Path,
+        detected: &str,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let label = if override_path.as_os_str().is_empty() {
+            detected.to_string()
+        } else {
+            override_path.display().to_string()
+        };
+        row()
+            .min_w_0()
+            .max_w(px(300.))
+            .child(caption(label, p))
+            .child(
+                tool(
+                    ["pick-ytdlp", "pick-ffmpeg", "pick-ffprobe"][kind],
+                    "folder-open",
+                    "Choose executable",
+                )
+                .on_click(cx.listener(move |s, _, _, cx| s.file_picker(kind, cx))),
+            )
+    }
     fn enqueue(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let name = filename(&self.name.read(cx).value());
         if name.is_empty() {
@@ -157,26 +174,27 @@ impl Screen {
         }
         let Some(m) = self.media.take() else { return };
         self.exiting_media = Some(m.clone());
+        let format = m.formats[self.format].clone();
+        let meta = job_meta_from_media(&m, &format);
         self.send(Request::Add(Box::new(Job {
             url: m.url,
             name,
             folder: self.folder.clone(),
             thumbnail: self.thumb.clone(),
-            format: m.formats[self.format].clone(),
+            format,
             output: self.output.clone(),
             sub: self.sub.clone(),
             playlist: m.playlist,
+            meta,
             ..Default::default()
         })));
         self.error.clear();
         set(&self.url, String::new(), w, cx);
-        self.page(0, w, cx)
+        self.page(Page::Downloads, w, cx)
     }
     pub fn panel(&self, m: &Media, p: Palette, cx: &Context<Self>) -> AnyElement {
         let f = &m.formats[self.format];
         let mut content = col()
-            .id("options")
-            .overflow_y_scroll()
             .flex_1()
             .p_4()
             .gap_2()
@@ -237,7 +255,7 @@ impl Screen {
             })
             .collect();
         let source = labels[ids.iter().position(|i| *i == self.format).unwrap()].clone();
-        let options = output_options(f);
+        let options = clipx_downloader::media::output_options(f);
         content = content
             .child(kinds)
             .child(line(
@@ -308,7 +326,7 @@ impl Screen {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("New download"),
             )
-            .child(content)
+            .child(content.overflow_y_scrollbar().id("options"))
             .child(
                 row()
                     .p_3()
@@ -318,159 +336,421 @@ impl Screen {
                     .child(
                         Button::new("cancel")
                             .ghost()
-                            .label("Cancel")
+                            .label(i18n::t("action-cancel"))
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                     )
                     .child(
-                        primary("start", "Download", "download", p)
+                        primary("start", i18n::t("action-download"), "download", p)
                             .on_click(cx.listener(|s, _, w, cx| s.enqueue(w, cx))),
                     ),
             );
         panel.into_any_element()
     }
-    fn preference(
-        &self,
-        label: &'static str,
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preference(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        info: Option<String>,
         changed: bool,
         control: impl IntoElement,
         p: Palette,
         cx: &Context<Self>,
-        reset: impl Fn(&mut Screen) + 'static,
+        reset: impl Fn(&mut Screen, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
+        let label: SharedString = label.into();
+        let reset_tip = i18n::t("action-reset-default");
         row()
             .min_h(px(38.))
             .justify_between()
             .child(
                 row()
                     .min_w_0()
-                    .gap_1()
+                    .gap(px(5.))
                     .child(div().text_size(px(BODY)).text_color(p.text).child(label))
-                    .child(div().w(px(30.)).flex_shrink_0().when(changed, |d| {
+                    .when_some(info, |d, tip| {
+                        d.child(info_tip(SharedString::from(format!("info-{id}")), tip, p))
+                    })
+                    .child(div().w(px(26.)).flex_shrink_0().when(changed, |d| {
                         d.child(
-                            tool(
-                                SharedString::from(format!("reset-{label}")),
-                                "undo-2",
-                                "Reset to default",
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, w, cx| {
-                                    reset(s);
+                            div()
+                                .id(SharedString::from(format!("reset-{id}")))
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .focusable()
+                                .tab_stop(true)
+                                .text_color(p.muted_icon)
+                                .hover(|d| d.bg(p.hover).text_color(p.text))
+                                .active(|d| d.bg(p.selected).text_color(p.text))
+                                .focus(|d| d.border_1().border_color(p.accent))
+                                .tooltip(move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(reset_tip.clone())
+                                        .build(w, cx)
+                                })
+                                .child(icon("undo-2").xsmall())
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    reset(s, w, cx);
                                     theme(&s.prefs, w, cx);
                                     s.save(cx)
-                                },
-                            )),
+                                })),
                         )
                     })),
             )
             .child(control)
     }
-    pub fn settings(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
-        let prefs = &self.prefs;
-        let section = |label: &'static str| {
-            div()
-                .mt_3()
-                .pb_2()
-                .border_b_1()
-                .border_color(p.line)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label)
-        };
-        let defaults = Settings {
-            folder: clipx_platform::directories().1,
-            ..Default::default()
-        };
-        macro_rules! preference {
-            ($field:ident,$label:literal,$control:expr) => {
-                self.preference($label, prefs.$field != defaults.$field, $control, p, cx, {
-                    let value = defaults.$field.to_owned();
-                    move |s| s.prefs.$field = value.to_owned()
-                })
-            };
-        }
-        macro_rules! toggle {
-            ($field:ident,$label:literal) => {
-                preference!(
-                    $field,
-                    $label,
-                    gpui_component::switch::Switch::new(concat!("switch-", $label))
-                        .checked(prefs.$field)
-                        .color(p.accent)
-                        .accessibility_label($label)
-                        .tab_stop(true)
-                        .on_change(cx.listener(|s, value: &bool, w, cx| {
-                            s.prefs.$field = *value;
-                            theme(&s.prefs, w, cx);
-                            s.save(cx)
-                        }))
+    pub(crate) fn accent_control(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let raw = self.accent_input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        let invalid = !trimmed.is_empty() && parse_hex_color(trimmed).is_none();
+        row()
+            .gap(px(8.))
+            .when(invalid, |d| {
+                d.child(
+                    caption(i18n::t("pref-accent-invalid"), p)
+                        .text_size(px(11.))
+                        .text_color(p.bad),
                 )
-            };
-        }
-        macro_rules! choice {
-            ($field:ident,$label:literal,$options:expr) => {
-                preference!(
-                    $field,
-                    $label,
-                    choices(
-                        $label,
-                        prefs.$field.to_string(),
-                        $options.iter().map(ToString::to_string).collect(),
-                        cx,
-                        |s, i, w, cx| {
-                            s.prefs.$field = $options[i].into();
-                            theme(&s.prefs, w, cx);
-                            s.save(cx)
-                        }
-                    )
-                )
-            };
-        }
-        col()
-            .id("settings-scroll")
-            .overflow_y_scroll()
-            .flex_1()
-            .px_6()
-            .pb_6()
-            .gap_1()
-            .child(section("General"))
-            .child(toggle!(clipboard, "Check clipboard on focus"))
-            .child(toggle!(notifications, "Desktop notifications"))
-            .child(toggle!(minimize, "Minimize on close"))
-            .child(section("Appearance"))
-            .child(choice!(theme, "Theme", ["Dark", "Light", "Automatic"]))
-            .child(toggle!(reduce, "Reduce Motion"))
-            .child(section("Downloads"))
-            .child(preference!(folder, "Default folder", self.path(1, p, cx)))
-            .child(choice!(
-                limit,
-                "Simultaneous downloads",
-                [1usize, 2, 3, 4, 5, 6, 7, 8]
-            ))
-            .child(choice!(
-                video,
-                "Preferred video format",
-                ["mp4", "webm", "mkv"]
-            ))
-            .child(choice!(
-                audio,
-                "Audio format",
-                ["mp3", "m4a", "opus", "flac", "wav", "best"]
-            ))
-            .child(choice!(
-                quality,
-                "Preferred height (0 = best)",
-                [0u32, 480, 720, 1080, 1440, 2160]
-            ))
-            .child(section("Advanced"))
-            .child(preference!(binaries, "Tools folder", self.path(2, p, cx)))
-            .child(section("About"))
-            .child("ClipX  ·  v0.1 Alpha")
-            .child(caption(self.versions.clone(), p))
+            })
             .child(
-                Button::new("quit")
-                    .small()
-                    .label("Quit ClipX")
-                    .on_click(|_, _, cx| cx.quit()),
+                div()
+                    .size(px(22.))
+                    .flex_shrink_0()
+                    .rounded(px(5.))
+                    .bg(p.accent)
+                    .border_1()
+                    .border_color(p.line),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .w(px(108.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if invalid { p.bad } else { p.line })
+                    .hover(|d| d.border_color(if invalid { p.bad } else { p.dim }))
+                    .in_focus(|d| d.border_color(if invalid { p.bad } else { p.accent }))
+                    .bg(p.rail)
+                    .font_family(META_FONT)
+                    .child(
+                        Input::new(&self.accent_input)
+                            .small()
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false),
+                    ),
+            )
+    }
+    pub(crate) fn system_info_report(&self) -> String {
+        let t = &self.tools;
+        format!(
+            "{}\n\
+             Build profile: {}\n\
+             Target: {} ({})\n\
+             Display backend: {}\n\
+             Git commit: {}\n\
+             Rustc: {}\n\
+             GPUI: {} · gpui-component: {} · Tokio: {} · rusqlite: {}\n\
+             yt-dlp: {} ({})\n\
+             FFmpeg: {} ({})\n\
+             FFprobe: {} ({})\n\
+             Proxy configured: {}",
+            app_version_cli(),
+            env!("CLIPX_BUILD_PROFILE"),
+            env!("CLIPX_TARGET_ARCH"),
+            env!("CLIPX_TARGET_OS"),
+            clipx_platform::display_backend(),
+            env!("CLIPX_GIT_COMMIT"),
+            env!("CLIPX_RUSTC_VERSION"),
+            env!("CLIPX_VER_GPUI"),
+            env!("CLIPX_VER_GPUI_COMPONENT"),
+            env!("CLIPX_VER_TOKIO"),
+            env!("CLIPX_VER_RUSQLITE"),
+            t.ytdlp_version,
+            t.ytdlp_path,
+            t.ffmpeg_version,
+            t.ffmpeg_path,
+            t.ffprobe_version,
+            t.ffprobe_path,
+            sanitize_proxy_for_log(&self.prefs.proxy),
+        )
+    }
+    pub(crate) fn about_section(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let t = &self.tools;
+        let report = self.system_info_report();
+        let built_with: [(&str, String, String); 7] = [
+            (
+                "Rust",
+                i18n::t("about-tech-rust"),
+                env!("CLIPX_RUSTC_VERSION").to_string(),
+            ),
+            (
+                "GPUI",
+                i18n::t("about-tech-gpui"),
+                env!("CLIPX_VER_GPUI").to_string(),
+            ),
+            (
+                "gpui-component",
+                i18n::t("about-tech-gpui-component"),
+                env!("CLIPX_VER_GPUI_COMPONENT").to_string(),
+            ),
+            (
+                "yt-dlp",
+                i18n::t("about-tech-ytdlp"),
+                t.ytdlp_version.clone(),
+            ),
+            (
+                "FFmpeg",
+                i18n::t("about-tech-ffmpeg"),
+                t.ffmpeg_version.clone(),
+            ),
+            (
+                "Tokio",
+                i18n::t("about-tech-tokio"),
+                env!("CLIPX_VER_TOKIO").to_string(),
+            ),
+            (
+                "SQLite",
+                i18n::t("about-tech-sqlite"),
+                format!("rusqlite {}", env!("CLIPX_VER_RUSQLITE")),
+            ),
+        ];
+        let build_info: [(String, String); 10] = [
+            (
+                i18n::t("about-app-version"),
+                format!("{} ({})", app_version_display(), APP_VERSION_SEMVER),
+            ),
+            (
+                i18n::t("about-build-profile"),
+                env!("CLIPX_BUILD_PROFILE").into(),
+            ),
+            (
+                i18n::t("about-target-arch"),
+                env!("CLIPX_TARGET_ARCH").into(),
+            ),
+            (i18n::t("about-os"), env!("CLIPX_TARGET_OS").into()),
+            (
+                i18n::t("about-display-backend"),
+                clipx_platform::display_backend(),
+            ),
+            (i18n::t("about-git-commit"), env!("CLIPX_GIT_COMMIT").into()),
+            (
+                i18n::t("about-rustc-version"),
+                env!("CLIPX_RUSTC_VERSION").into(),
+            ),
+            (i18n::t("about-ytdlp-version"), t.ytdlp_version.clone()),
+            (i18n::t("about-ffmpeg-version"), t.ffmpeg_version.clone()),
+            (i18n::t("about-ffprobe-version"), t.ffprobe_version.clone()),
+        ];
+
+        let sub = |label: String| {
+            caption(label.to_uppercase(), p)
+                .mt_3()
+                .mb_1()
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+        };
+
+        col()
+            .flex_shrink_0()
+            .gap_2()
+            .pt_2()
+            // Identity card with unmodified official assets/full.svg
+            .child(
+                row()
+                    .gap_4()
+                    .p_4()
+                    .rounded(px(8.))
+                    .bg(p.rail)
+                    .border_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(6.))
+                            .bg(rgb(0x14161c))
+                            .border_1()
+                            .border_color(p.line)
+                            .flex_shrink_0()
+                            .child(
+                                img("full.svg")
+                                    .w(px(128.))
+                                    .h(px(64.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .with_fallback(|| {
+                                        static LOGGED: std::sync::Once = std::sync::Once::new();
+                                        LOGGED.call_once(|| {
+                                            eprintln!(
+                                                "ClipX: failed to load or rasterize official logo assets/full.svg"
+                                            );
+                                        });
+                                        div()
+                                            .w(px(128.))
+                                            .h(px(64.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(0xffffff))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("ClipX")
+                                            .into_any_element()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(px(4.))
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_size(px(17.))
+                                            .child(APP_NAME),
+                                    )
+                                    .child(
+                                        caption(app_version_short(), p)
+                                            .text_size(px(11.))
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(p.badge_bg)
+                                            .text_color(p.badge_text),
+                                    )
+                                    .child(
+                                        caption(APP_CHANNEL, p)
+                                            .text_size(px(11.))
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(p.line),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(p.dim)
+                                    .child(i18n::t("about-description")),
+                            ),
+                    ),
+            )
+            // Built with
+            .child(sub(i18n::t("about-built-with")))
+            .child(
+                col()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.rail)
+                    .children(built_with.into_iter().enumerate().map(|(i, (name, purpose, ver))| {
+                        row()
+                            .px_3()
+                            .py(px(7.))
+                            .justify_between()
+                            .when(i > 0, |d| d.border_t_1().border_color(p.line))
+                            .child(
+                                row()
+                                    .gap_3()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .w(px(132.))
+                                            .flex_shrink_0()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(13.))
+                                            .child(name),
+                                    )
+                                    .child(caption(purpose, p)),
+                            )
+                            .child(caption(ver, p).flex_shrink_0())
+                    })),
+            )
+            // Build information
+            .child(
+                row()
+                    .justify_between()
+                    .mt_3()
+                    .mb_1()
+                    .child(
+                        caption(i18n::t("about-build-info").to_uppercase(), p)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::BOLD),
+                    )
+                    .child(
+                        Button::new("copy-sysinfo")
+                            .small()
+                            .outline()
+                            .icon(icon("copy").xsmall())
+                            .label(i18n::t("about-copy-sysinfo"))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+                                s.show_notice(i18n::t("about-sysinfo-copied"), w, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                col()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.rail)
+                    .children(build_info.into_iter().enumerate().map(|(i, (k, v))| {
+                        row()
+                            .px_3()
+                            .py(px(6.))
+                            .justify_between()
+                            .when(i > 0, |d| d.border_t_1().border_color(p.line))
+                            .child(caption(k, p).flex_shrink_0())
+                            .child(
+                                div()
+                                    .font_family(META_FONT)
+                                    .text_size(px(12.))
+                                    .text_color(p.text)
+                                    .truncate()
+                                    .child(v),
+                            )
+                    })),
+            )
+            // Project and credits
+            .child(sub(i18n::t("about-project-credits")))
+            .child(
+                col()
+                    .gap(px(5.))
+                    .p_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.rail)
+                    .child(caption(
+                        "ClipX desktop application · Local single-window workspace in Rust.",
+                        p,
+                    ))
+                    .child(caption(
+                        "Bundled fonts: JetBrains Mono (SIL OFL 1.1) and Adwaita Mono (see assets/fonts/).",
+                        p,
+                    ))
+                    .child(caption(
+                        "Open-source ecosystem: Rust, GPUI, gpui-component, Lucide icons, Tokio, rusqlite, yt-dlp and FFmpeg.",
+                        p,
+                    ))
+                    .child(caption(
+                        "Project license and public repository metadata have not been configured in Cargo.toml yet.",
+                        p,
+                    )),
+            )
+            .child(
+                row().pt_2().child(
+                    Button::new("quit")
+                        .small()
+                        .label(i18n::t("about-quit"))
+                        .on_click(|_, _, cx| request_quit(cx)),
+                ),
+            )
     }
 }

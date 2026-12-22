@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ClipX
+GenericName=Media Download Manager
+Comment=Modern, lightweight media download manager powered by Rust, GPUI and yt-dlp
+Exec=clipx-app
+Icon=clipx
+Terminal=false
+Categories=Network;AudioVideo;
+StartupNotify=true
+StartupWMClass=clipx
