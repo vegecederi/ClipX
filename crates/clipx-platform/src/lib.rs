@@ -28,11 +28,12 @@ pub fn show_native_window_menu_at_cursor() -> bool {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            EnableMenuItem, GetActiveWindow, GetCursorPos, GetForegroundWindow, GetSystemMenu,
-            IsZoomed, MF_BYCOMMAND, MF_DISABLED, MF_ENABLED, MF_GRAYED, PostMessageW, SC_MAXIMIZE,
-            SC_MOVE, SC_RESTORE, SC_SIZE, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-            TPM_TOPALIGN, TrackPopupMenuEx, WM_SYSCOMMAND,
+            EnableMenuItem, GetCursorPos, GetForegroundWindow, GetSystemMenu, IsZoomed,
+            MF_BYCOMMAND, MF_DISABLED, MF_ENABLED, MF_GRAYED, PostMessageW, SC_MAXIMIZE, SC_MOVE,
+            SC_RESTORE, SC_SIZE, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+            TrackPopupMenuEx, WM_SYSCOMMAND,
         };
         unsafe {
             let mut hwnd = GetActiveWindow();
