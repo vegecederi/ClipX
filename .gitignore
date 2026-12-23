@@ -2,3 +2,5 @@
 /dist
 /.serena/
 /.zed/
+
+__pycache__/

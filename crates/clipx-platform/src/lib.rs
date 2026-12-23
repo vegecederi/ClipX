@@ -223,9 +223,36 @@ pub fn display_backend() -> String {
 pub fn executable(dir: &Path, name: &str) -> PathBuf {
     executable_with_override(dir, Path::new(""), name)
 }
+/// Updates to the app-bundled yt-dlp live in the user's data directory. The
+/// app version scopes the override so a new installer starts with its own bundle.
+pub fn bundled_ytdlp_update_path(dir: &Path, override_path: &Path) -> Option<PathBuf> {
+    if !dir.as_os_str().is_empty() || !override_path.as_os_str().is_empty() {
+        return None;
+    }
+    let name = format!("yt-dlp{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().ok()?;
+    if !exe.parent()?.join("bin").join(&name).is_file() {
+        return None;
+    }
+    Some(
+        dirs::data_local_dir()
+            .or_else(dirs::home_dir)?
+            .join("clipx")
+            .join("tool-updates")
+            .join(clipx_core::APP_VERSION_SEMVER)
+            .join(name),
+    )
+}
+
 pub fn executable_with_override(dir: &Path, override_path: &Path, name: &str) -> PathBuf {
     if !override_path.as_os_str().is_empty() {
         return override_path.to_path_buf();
+    }
+    if name == "yt-dlp"
+        && let Some(updated) = bundled_ytdlp_update_path(dir, override_path)
+        && updated.is_file()
+    {
+        return updated;
     }
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     if !dir.as_os_str().is_empty() {

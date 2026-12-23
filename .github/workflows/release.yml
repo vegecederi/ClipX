@@ -6,8 +6,7 @@ on:
       - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,9 +14,13 @@ env:
 jobs:
   build-linux:
     name: Build Linux AppImage (x86_64)
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -27,27 +30,27 @@ jobs:
             libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libssl-dev libvulkan-dev libasound2-dev libdbus-1-dev \
             curl xz-utils unzip
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Download standalone yt-dlp, FFmpeg, FFprobe, and Deno
         run: |
-          mkdir -p target/tools
-          curl -fsSL -o target/tools/yt-dlp \
-            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
-          chmod +x target/tools/yt-dlp
+          mkdir -p target/tools target/tool-downloads
+          curl -fsSL -o target/tool-downloads/yt-dlp_linux \
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux"
+          curl -fsSL -o target/tool-downloads/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz \
+            "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz"
+          curl -fsSL -o target/tool-downloads/deno-x86_64-unknown-linux-gnu.zip \
+            "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip"
 
-          curl -fsSL -o target/ffmpeg.tar.xz \
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-          tar -xf target/ffmpeg.tar.xz -C target/
-          cp target/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg target/tools/ffmpeg
-          cp target/ffmpeg-master-latest-linux64-gpl/bin/ffprobe target/tools/ffprobe
-          chmod +x target/tools/ffmpeg target/tools/ffprobe
-
-          curl -fsSL -o target/deno.zip \
-            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
-          unzip -o target/deno.zip -d target/tools/
+          (cd target/tool-downloads && sha256sum --check --strict ../../packaging/linux/downloads.sha256)
+          install -m755 target/tool-downloads/yt-dlp_linux target/tools/yt-dlp
+          tar -xf target/tool-downloads/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz -C target/
+          install -m755 target/ffmpeg-N-129410-g7deb6639f9-linux64-gpl/bin/{ffmpeg,ffprobe} target/tools/
+          unzip -o target/tool-downloads/deno-x86_64-unknown-linux-gnu.zip -d target/tools/
           chmod +x target/tools/deno
 
+          (cd target/tools && sha256sum --check --strict ../../packaging/linux/tools.sha256)
           target/tools/yt-dlp --version
           target/tools/ffmpeg -version | head -n 1
           target/tools/deno --version | head -n 1
@@ -55,72 +58,162 @@ jobs:
         run: |
           chmod +x packaging/linux/build-appimage.sh
           ./packaging/linux/build-appimage.sh target/tools ClipX-26.2-linux-x86_64.AppImage
-      - uses: actions/upload-artifact@v4
+      - name: Generate Linux CycloneDX SBOM
+        run: python3 scripts/generate-sbom.py linux dist/ClipX-26.2-linux-x86_64.AppImage target/ClipX.AppDir/usr/bin/bin dist/ClipX-26.2-linux-x86_64.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-appimage
-          path: dist/ClipX-26.2-linux-x86_64.AppImage
+          if-no-files-found: error
+          path: |
+            dist/ClipX-26.2-linux-x86_64.AppImage
+            dist/ClipX-26.2-linux-x86_64.cdx.json
 
   build-windows:
     name: Build Windows Installer (x64)
+    permissions:
+      contents: read
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Build release binary
         run: cargo build --release --locked
       - name: Download standalone yt-dlp, FFmpeg, FFprobe, and Deno
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-VerifiedDownload($Url, $Path, $ExpectedHash) {
+            Invoke-WebRequest -Uri $Url -OutFile $Path
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+            if ($actual -ne $ExpectedHash) {
+              throw "SHA-256 mismatch for $Path (expected $ExpectedHash, got $actual)"
+            }
+          }
+
+          if (Test-Path dist/win-stage) { Remove-Item -Recurse -Force dist/win-stage }
+          if (Test-Path target/ffmpeg-win64) { Remove-Item -Recurse -Force target/ffmpeg-win64 }
           New-Item -ItemType Directory -Force -Path dist/win-stage/bin | Out-Null
           Copy-Item target/release/clipx-app.exe dist/win-stage/clipx.exe
 
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
-            -OutFile "dist/win-stage/bin/yt-dlp.exe"
+          Get-VerifiedDownload "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe" `
+            "dist/win-stage/bin/yt-dlp.exe" "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
 
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" `
-            -OutFile "target/ffmpeg-win64.zip"
+          Get-VerifiedDownload "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-gpl.zip" `
+            "target/ffmpeg-win64.zip" "18fbb8bf7aea6afd9defd850778e71f5944131b7cab49f5e32931fe8826a3822"
           Expand-Archive -Path "target/ffmpeg-win64.zip" -DestinationPath "target/ffmpeg-win64" -Force
-          $ffbin = Get-ChildItem -Path "target/ffmpeg-win64" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          $ffbin = "target/ffmpeg-win64/ffmpeg-N-129410-g7deb6639f9-win64-gpl/bin"
           Copy-Item "$ffbin/ffmpeg.exe" "dist/win-stage/bin/ffmpeg.exe"
           Copy-Item "$ffbin/ffprobe.exe" "dist/win-stage/bin/ffprobe.exe"
 
-          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" `
-            -OutFile "target/deno-win64.zip"
+          Get-VerifiedDownload "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip" `
+            "target/deno-win64.zip" "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d"
           Expand-Archive -Path "target/deno-win64.zip" -DestinationPath "dist/win-stage/bin" -Force
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
           iscc packaging/windows/clipx.iss
-          Test-Path dist/ClipX-26.2-windows-x64-setup.exe
-      - uses: actions/upload-artifact@v4
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist/ClipX-26.2-windows-x64-setup.exe)) {
+            throw "Installer build failed"
+          }
+      - name: Generate Windows CycloneDX SBOM
+        run: python scripts/generate-sbom.py windows dist/ClipX-26.2-windows-x64-setup.exe dist/win-stage/bin dist/ClipX-26.2-windows-x64.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
-          path: dist/ClipX-26.2-windows-x64-setup.exe
+          if-no-files-found: error
+          path: |
+            dist/ClipX-26.2-windows-x64-setup.exe
+            dist/ClipX-26.2-windows-x64.cdx.json
 
-  publish:
-    name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+  checksums:
+    name: Generate release checksums
     needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
           merge-multiple: true
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum ClipX-26.2-windows-x64-setup.exe ClipX-26.2-linux-x86_64.AppImage > SHA256SUMS.txt
+          sha256sum ClipX-26.2-windows-x64-setup.exe ClipX-26.2-linux-x86_64.AppImage \
+            ClipX-26.2-windows-x64.cdx.json ClipX-26.2-linux-x86_64.cdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+  attest:
+    name: Attest release artifacts
+    needs: checksums
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify release checksums before attesting
+        working-directory: release-assets
+        run: |
+          sha256sum ClipX-26.2-windows-x64-setup.exe ClipX-26.2-linux-x86_64.AppImage \
+            ClipX-26.2-windows-x64.cdx.json ClipX-26.2-linux-x86_64.cdx.json | diff - SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+      - name: Generate build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/ClipX-26.2-windows-x64-setup.exe
+            release-assets/ClipX-26.2-linux-x86_64.AppImage
+            release-assets/ClipX-26.2-windows-x64.cdx.json
+            release-assets/ClipX-26.2-linux-x86_64.cdx.json
+            release-assets/SHA256SUMS.txt
+
+  publish:
+    name: Publish GitHub Release
+    permissions:
+      contents: write
+      attestations: read
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: attest
+    concurrency:
+      group: release-assets-${{ github.ref_name }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify release checksums and attestations
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/release_assets.py verify --repo "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --directory release-assets \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --repo "$GITHUB_REPOSITORY" \
             release-assets/ClipX-26.2-windows-x64-setup.exe \
             release-assets/ClipX-26.2-linux-x86_64.AppImage \
+            release-assets/ClipX-26.2-windows-x64.cdx.json \
+            release-assets/ClipX-26.2-linux-x86_64.cdx.json \
             release-assets/SHA256SUMS.txt \
             --title "ClipX 26.2" \
             --notes "ClipX 26.2 release — first release outside the Alpha channel.
@@ -138,4 +231,6 @@ jobs:
           ### Downloads
           - **Windows (x64 Installer):** \`ClipX-26.2-windows-x64-setup.exe\`
           - **Linux (x86_64 AppImage):** \`ClipX-26.2-linux-x86_64.AppImage\`
-          - **Checksums:** \`SHA256SUMS.txt\`"
+          - **Checksums:** \`SHA256SUMS.txt\`
+          - **SBOM:** CycloneDX JSON for Windows and Linux
+          - **Provenance:** GitHub Artifact Attestations (see docs/release-security.md)"

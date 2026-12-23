@@ -1,0 +1,15 @@
+{
+  "linux": [
+    {"name": "yt-dlp", "version": "2026.12.12", "bundled_ejs_version": "0.9.0", "file": "yt-dlp", "download": "target/tool-downloads/yt-dlp_linux", "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux", "sha256": "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a"},
+    {"name": "ffmpeg", "version": "N-129410-g7deb6639f9", "file": "ffmpeg", "download": "target/tool-downloads/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz", "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz", "sha256": "d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7"},
+    {"name": "ffprobe", "version": "N-129410-g7deb6639f9", "file": "ffprobe", "download": "target/tool-downloads/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz", "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-linux64-gpl.tar.xz", "sha256": "d6f0959892078e58b7e1c7f90c00a8385c69bbcbfbce7a26f53892523ab972d7"},
+    {"name": "deno", "version": "2.9.10", "file": "deno", "download": "target/tool-downloads/deno-x86_64-unknown-linux-gnu.zip", "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip", "sha256": "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63"},
+    {"name": "AppImage type2 runtime", "version": "20251108", "file": "target/runtime-x86_64", "download": "target/runtime-x86_64", "url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64", "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"}
+  ],
+  "windows": [
+    {"name": "yt-dlp", "version": "2026.12.12", "bundled_ejs_version": "0.9.0", "file": "yt-dlp.exe", "download": "dist/win-stage/bin/yt-dlp.exe", "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe", "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"},
+    {"name": "ffmpeg", "version": "N-129410-g7deb6639f9", "file": "ffmpeg.exe", "download": "target/ffmpeg-win64.zip", "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-gpl.zip", "sha256": "18fbb8bf7aea6afd9defd850778e71f5944131b7cab49f5e32931fe8826a3822"},
+    {"name": "ffprobe", "version": "N-129410-g7deb6639f9", "file": "ffprobe.exe", "download": "target/ffmpeg-win64.zip", "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-gpl.zip", "sha256": "18fbb8bf7aea6afd9defd850778e71f5944131b7cab49f5e32931fe8826a3822"},
+    {"name": "deno", "version": "2.9.10", "file": "deno.exe", "download": "target/deno-win64.zip", "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip", "sha256": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d"}
+  ]
+}

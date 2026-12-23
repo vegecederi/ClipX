@@ -1,4 +1,5 @@
 mod process;
+mod ytdlp_update;
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use clipx_core::*;
@@ -1358,6 +1359,65 @@ mod tests {
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
+    #[tokio::test]
+    #[ignore = "requires the local server from scripts/smoke.sh"]
+    async fn local_media_playlist() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let settings = Settings::default();
+        let media = process::inspect(
+            &settings,
+            "http://127.0.0.1:18372/playlist.html".into(),
+            None,
+        )
+        .await?;
+        assert!(media.playlist);
+        assert_eq!(media.entries.len(), 2);
+        for (selection, audio, expected) in [("", false, vec![1, 2]), ("2", true, vec![2])] {
+            let format = media
+                .formats
+                .iter()
+                .find(|f| f.audio == audio)
+                .unwrap()
+                .clone();
+            let job = Job {
+                id: if audio { 2 } else { 1 },
+                url: media.url.clone(),
+                name: "Local playlist".into(),
+                folder: root.path().join(if audio { "audio" } else { "video" }),
+                output: if audio { "mp3" } else { "mp4" }.into(),
+                format,
+                playlist: true,
+                playlist_items: selection.into(),
+                playlist_total: 2,
+                ..Default::default()
+            };
+            let mut moved = Vec::new();
+            process::transfer(&settings, &job, |event| {
+                if let Event::PlaylistItemMoved { item, .. } = event {
+                    moved.push(item);
+                }
+            })
+            .await?;
+            moved.sort_by_key(|item| item.index);
+            assert_eq!(
+                moved.iter().map(|item| item.index).collect::<Vec<_>>(),
+                expected
+            );
+            for item in moved {
+                assert!(item.file.is_file());
+                let probe = std::process::Command::new("ffprobe")
+                    .args(["-v", "error", "-show_streams"])
+                    .arg(&item.file)
+                    .output()?;
+                assert!(probe.status.success());
+                let info = String::from_utf8(probe.stdout)?;
+                assert!(info.contains("codec_type=audio"));
+                assert_eq!(info.contains("codec_type=video"), !audio);
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires the local server from scripts/smoke.sh"]
     async fn local_media() -> Result<()> {

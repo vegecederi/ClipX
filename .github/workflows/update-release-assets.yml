@@ -4,46 +4,45 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Workflow run ID containing windows-setup and linux-appimage artifacts"
+        description: "Successful Release workflow run for the exact release tag"
         required: true
         type: string
       tag:
-        description: "Release tag to update (e.g. v26.2)"
+        description: "Existing release tag (e.g. v26.2)"
         required: true
         type: string
+      replace_existing:
+        description: "Explicitly allow replacement of differing assets (normally only missing assets are uploaded)"
+        required: false
+        default: false
+        type: boolean
 
-permissions:
-  actions: read
-  contents: write
+permissions: {}
 
 jobs:
   upload:
-    name: Upload artifacts to release
+    name: Verify and upload artifacts to release
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+    concurrency:
+      group: release-assets-${{ inputs.tag }}
+      cancel-in-progress: false
     steps:
-      - name: Download workflow artifacts
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify source run, tag, checksums and attestations; upload assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
         run: |
-          mkdir -p artifacts release-assets
-          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -D artifacts
-          find artifacts -type f -exec mv {} release-assets/ \;
-          ls -lh release-assets/
-
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
-        run: |
-          sha256sum ClipX-26.2-windows-x64-setup.exe ClipX-26.2-linux-x86_64.AppImage > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Upload assets to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ inputs.tag }}" \
-            -R "${{ github.repository }}" \
-            release-assets/ClipX-26.2-windows-x64-setup.exe \
-            release-assets/ClipX-26.2-linux-x86_64.AppImage \
-            release-assets/SHA256SUMS.txt \
-            --clobber
-          gh release view "${{ inputs.tag }}" -R "${{ github.repository }}" --json assets --jq '.assets[] | {name, size, updatedAt}'
+          args=()
+          if [[ "$REPLACE_EXISTING" == "true" ]]; then args+=(--replace-existing); fi
+          python3 scripts/release_assets.py recover --repo "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" --run-id "$RUN_ID" --directory release-assets "${args[@]}"

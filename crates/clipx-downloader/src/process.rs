@@ -105,36 +105,7 @@ pub async fn check_ytdlp_update(s: &Settings) -> Result<String> {
 }
 
 pub async fn update_ytdlp(s: &Settings) -> Result<String> {
-    let resolved = resolve_executable_path(&s.binaries, &s.ytdlp_path, "yt-dlp")
-        .context("yt-dlp executable not found")?;
-    ensure!(
-        !is_system_managed_binary(&resolved),
-        "yt-dlp at {} is managed by the system package manager and will not be overwritten.",
-        resolved.display()
-    );
-    let out = tokio::time::timeout(
-        Duration::from_secs(60),
-        command_with_override(&s.binaries, &s.ytdlp_path, "yt-dlp")
-            .arg("-U")
-            .output(),
-    )
-    .await
-    .context("yt-dlp update timed out")?
-    .context("Could not execute yt-dlp -U")?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    ensure!(
-        out.status.success(),
-        "yt-dlp update failed: {}",
-        if stderr.is_empty() { stdout } else { stderr }
-    );
-    let msg = stdout
-        .lines()
-        .last()
-        .filter(|l| !l.is_empty())
-        .unwrap_or("yt-dlp is up to date")
-        .to_string();
-    Ok(msg)
+    super::ytdlp_update::update(s).await
 }
 
 fn base(s: &Settings) -> tokio::process::Command {
@@ -146,12 +117,15 @@ fn base(s: &Settings) -> tokio::process::Command {
         cmd.arg("--ffmpeg-location").arg(parent);
     }
     if let Some((runtime, path)) = clipx_platform::detect_js_runtime(&s.binaries) {
-        cmd.args([
-            "--js-runtimes",
-            &format!("{runtime}:{}", path.display()),
-            "--remote-components",
-            "ejs:github",
-        ]);
+        cmd.args(["--js-runtimes", &format!("{runtime}:{}", path.display())]);
+        if clipx_platform::bundled_ytdlp_update_path(&s.binaries, &s.ytdlp_path).is_some() {
+            // Official application-bundled releases contain versioned EJS scripts.
+            cmd.arg("--no-remote-components");
+        } else {
+            // External installations may omit the local yt-dlp-ejs package.
+            // Retain upstream's versioned/hash-checked fallback for compatibility.
+            cmd.args(["--remote-components", "ejs:github"]);
+        }
     }
     cmd
 }

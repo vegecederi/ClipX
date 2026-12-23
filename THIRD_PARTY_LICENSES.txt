@@ -5,6 +5,8 @@ ClipX itself is licensed under the MIT License (see LICENSE).
 Distributed packages bundle or rely on the following open-source projects:
 
 - yt-dlp (The Unlicense) — https://github.com/yt-dlp/yt-dlp
+- yt-dlp-ejs (The Unlicense, with MIT/ISC components) — https://github.com/yt-dlp/ejs
+- rPGP (MIT OR Apache-2.0) — https://github.com/rpgp/rpgp
 - FFmpeg / FFprobe (LGPL / GPL, depending on build) — https://ffmpeg.org
 - GPUI & gpui-component (Apache-2.0) — https://github.com/zed-industries/zed
 - Tokio (MIT) — https://tokio.rs

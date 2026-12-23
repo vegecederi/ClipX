@@ -62,6 +62,57 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn restores_v26_2_database_and_wal() -> Result<()> {
+        // The fixture was written with SQLite 3.46.0 (libsqlite3-sys 0.30.1).
+        // The playlist row is committed in the WAL but not checkpointed.
+        let dir = std::env::temp_dir().join(format!("clipx-legacy-db-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("history.sqlite"),
+            include_bytes!("../tests/fixtures/history-v26.2.sqlite"),
+        )?;
+        fs::write(
+            dir.join("history.sqlite-wal"),
+            include_bytes!("../tests/fixtures/history-v26.2.sqlite-wal"),
+        )?;
+        fs::write(
+            dir.join("settings.toml"),
+            "limit = 3\nsmooth_scrolling = true\n",
+        )?;
+
+        let (store, settings, jobs) = Store::open(dir.clone(), dir.join("downloads"))?;
+        assert_eq!(settings.limit, 3);
+        assert_eq!(jobs.len(), 3);
+        let playlist = &jobs[0];
+        assert_eq!(playlist.id, 3);
+        assert!(playlist.playlist);
+        assert_eq!(playlist.playlist_done, 1);
+        assert_eq!(playlist.playlist_files[0].title, "Track 1");
+        assert_eq!(playlist.state, State::Interrupted);
+        assert_eq!(jobs[1].state, State::Completed);
+        assert!(jobs[1].history_hidden);
+        assert_eq!(jobs[2].file, PathBuf::from("library/video.mp4"));
+        store.save(&Job {
+            name: "New download".into(),
+            id: 4,
+            ..Default::default()
+        })?;
+        drop(store);
+
+        let (store, _, jobs) = Store::open(dir.clone(), dir.join("downloads"))?;
+        assert_eq!(jobs.len(), 4);
+        assert_eq!(jobs[0].name, "New download");
+        let integrity: String = store
+            .db
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        assert_eq!(integrity, "ok");
+        assert!(rusqlite::version_number() >= 3_054_000);
+        drop(store);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn recovery() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("clipx-test-{}", std::process::id()));
         let (store, mut s, _) = Store::open(dir.clone(), "/tmp".into())?;

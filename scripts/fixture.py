@@ -10,7 +10,15 @@ asset = Path(sys.argv[1])
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path in ("/sample.mp4", "/slow.mp4"):
+        if self.path == "/playlist.html":
+            page = b'<html><head><title>Local playlist</title></head><body><video src="/sample.mp4" controls></video><video src="/sample2.mp4" controls></video></body></html>'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+            return
+        if self.path in ("/sample.mp4", "/sample2.mp4", "/slow.mp4"):
             file = asset
         elif re.fullmatch(r"/(stream.mpd|(?:init|chunk)-stream[0-9-]+[.]m4s)", self.path):
             file = asset.parent / self.path[1:]

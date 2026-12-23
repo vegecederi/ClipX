@@ -10,6 +10,28 @@ cd "$repo_root"
 for tool in yt-dlp ffmpeg ffprobe deno; do
     test -x "$tools_dir/$tool" || { echo "Missing executable: $tools_dir/$tool" >&2; exit 1; }
 done
+(cd "$tools_dir" && sha256sum --check --strict "$repo_root/packaging/linux/tools.sha256")
+
+mkdir -p "$repo_root/target"
+# Revalidate cached files and any explicitly supplied AppImageTool before use.
+tool_bin="${APPIMAGETOOL:-$repo_root/target/appimagetool-x86_64.AppImage}"
+runtime="$repo_root/target/runtime-x86_64"
+if [ -n "${APPIMAGETOOL:-}" ]; then
+    tool_bin="$(command -v "$tool_bin")"
+fi
+
+if [ -z "${APPIMAGETOOL:-}" ] && [ ! -f "$tool_bin" ]; then
+    curl -fsSL -o "$tool_bin" \
+        "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+fi
+if [ ! -f "$runtime" ]; then
+    curl -fsSL -o "$runtime" \
+        "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+fi
+
+printf '%s  %s\n' 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0' "$tool_bin" | sha256sum --check --strict
+printf '%s  %s\n' '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d' "$runtime" | sha256sum --check --strict
+chmod +x "$tool_bin"
 
 cargo build --release --locked
 
@@ -26,6 +48,7 @@ install -m755 "$tools_dir/yt-dlp" "$appdir/usr/bin/bin/yt-dlp"
 install -m755 "$tools_dir/ffmpeg" "$appdir/usr/bin/bin/ffmpeg"
 install -m755 "$tools_dir/ffprobe" "$appdir/usr/bin/bin/ffprobe"
 install -m755 "$tools_dir/deno" "$appdir/usr/bin/bin/deno"
+(cd "$appdir/usr/bin/bin" && sha256sum --check --strict "$repo_root/packaging/linux/tools.sha256")
 
 install -m644 "$repo_root/assets/clipx.desktop" "$appdir/usr/share/applications/clipx.desktop"
 install -m644 "$repo_root/assets/clipx.desktop" "$appdir/clipx.desktop"
@@ -45,16 +68,6 @@ exec "$HERE/usr/bin/clipx-app" "$@"
 EOF
 chmod +x "$appdir/AppRun"
 
-tool_bin="${APPIMAGETOOL:-appimagetool}"
-if ! command -v "$tool_bin" >/dev/null 2>&1 && [ ! -x "$tool_bin" ]; then
-    tool_bin="$repo_root/target/appimagetool-x86_64.AppImage"
-    if [ ! -x "$tool_bin" ]; then
-        curl -fsSL -o "$tool_bin" \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-        chmod +x "$tool_bin"
-    fi
-fi
-
-ARCH=x86_64 "$tool_bin" --appimage-extract-and-run "$appdir" "$repo_root/dist/$out_name"
+ARCH=x86_64 "$tool_bin" --appimage-extract-and-run --runtime-file "$runtime" "$appdir" "$repo_root/dist/$out_name"
 chmod +x "$repo_root/dist/$out_name"
 echo "Built $repo_root/dist/$out_name"
