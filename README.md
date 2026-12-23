@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/full.svg" alt="ClipX" width="220">
+  <a><img src="assets/full.svg" alt="ClipX" width="220"></a>
 </p>
 
 <p align="center">
@@ -12,6 +12,10 @@
   <img src="https://img.shields.io/badge/UI-GPUI-7864df?style=flat-square" alt="GPUI">
   <img src="https://img.shields.io/badge/engine-yt--dlp-35c49a?style=flat-square" alt="yt-dlp">
   <img src="https://img.shields.io/badge/license-MIT-4b5563?style=flat-square" alt="License">
+</p>
+
+<p align="center">
+  <a><img src="docs/media/preview.png" alt="ClipX preview" width="780"></a>
 </p>
 
 ## Download
