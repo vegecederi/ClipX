@@ -1,5 +1,5 @@
 <p align="center">
-  <a><img src="assets/full.svg" alt="ClipX" width="220"></a>
+  <a name="clipx-logo" href="#clipx-logo"><img src="assets/full.svg" alt="ClipX" width="220"></a>
 </p>
 
 <p align="center">
@@ -7,16 +7,18 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v26.2-355ece?style=flat-square" alt="Version">
-  <img src="https://img.shields.io/badge/rust-2024-000000?style=flat-square" alt="Rust">
-  <img src="https://img.shields.io/badge/UI-GPUI-7864df?style=flat-square" alt="GPUI">
-  <img src="https://img.shields.io/badge/engine-yt--dlp-35c49a?style=flat-square" alt="yt-dlp">
-  <img src="https://img.shields.io/badge/license-MIT-4b5563?style=flat-square" alt="License">
-  <a href="https://rustyard.store/apps/clipx/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard"></a>
+  <a name="clipx-badges" href="#clipx-badges">
+    <img src="https://img.shields.io/badge/Version-v26.3-355ece?style=flat-square" alt="Version v26.3" height="20">
+    <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-64748b?style=flat-square" alt="Platforms: Windows and Linux" height="20">
+    <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square" alt="Rust 2024" height="20">
+    <img src="https://img.shields.io/badge/UI-GPUI-7864df?style=flat-square" alt="UI: GPUI" height="20">
+    <img src="https://img.shields.io/badge/Engine-yt--dlp-35c49a?style=flat-square" alt="Engine: yt-dlp" height="20">
+    <img src="https://img.shields.io/badge/License-MIT-4b5563?style=flat-square" alt="License: MIT" height="20">
+  </a>
 </p>
 
 <p align="center">
-  <a><img src="docs/media/preview.png" alt="ClipX preview" width="780"></a>
+  <a name="clipx-preview" href="#clipx-preview"><img src="docs/media/preview.png" alt="ClipX preview" width="780"></a>
 </p>
 
 ## Download
@@ -72,3 +74,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --locked
 ```
+
+## Rustyard
+
+ClipX is listed on Rustyard.
+
+<p align="center">
+  <a href="https://rustyard.store/apps/clipx/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard"></a>
+</p>
