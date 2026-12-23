@@ -253,6 +253,8 @@ pub struct Settings {
     pub open_on_double_click: bool,
     #[serde(default = "default_true")]
     pub open_on_enter: bool,
+    #[serde(default = "default_true")]
+    pub show_url_bar: bool,
     pub binaries: PathBuf,
     pub sidebar_collapsed: bool,
     #[serde(default = "default_true")]
@@ -332,6 +334,7 @@ impl Default for Settings {
             minimize: false,
             open_on_double_click: true,
             open_on_enter: true,
+            show_url_bar: true,
             binaries: PathBuf::new(),
             sidebar_collapsed: false,
             library_expanded: true,

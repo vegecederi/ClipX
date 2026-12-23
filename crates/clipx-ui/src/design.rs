@@ -57,6 +57,17 @@ pub fn section_spring(target: f32, reduce: bool) -> SpringAnimation<f32> {
             SpringPlayback::Running
         })
 }
+/// Critically-damped ~150ms spring for toggling the Downloads link bar.
+pub fn link_bar_spring(target: f32, reduce: bool) -> SpringAnimation<f32> {
+    SpringAnimation::new(SpringConfig::new(780., 55.8, 1.))
+        .to(target)
+        .with_epsilon(0.004)
+        .playback(if reduce {
+            SpringPlayback::Completed
+        } else {
+            SpringPlayback::Running
+        })
+}
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {

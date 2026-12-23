@@ -91,24 +91,6 @@ impl SettingsCategory {
             Self::About => i18n::t("settings-cat-about"),
         }
     }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::General => "settings",
-            Self::Appearance => "palette",
-            Self::ThemeSub => "palette",
-            Self::MetaSub => "info",
-            Self::StatusBarSub => "panel-bottom",
-            Self::Downloads => "download",
-            Self::Network => "globe",
-            Self::Advanced => "sliders-horizontal",
-            Self::BehaviorSub => "cog",
-            Self::PostProcSub => "wand-sparkles",
-            Self::ToolsSub => "wrench",
-            Self::Terminal => "terminal",
-            Self::About => "info",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -236,9 +218,9 @@ impl SettingsView {
             .id(SharedString::from(format!("cat-{cat:?}")))
             .w_full()
             .h(px(32.))
-            .pl(px(10.))
+            .pl(px(if indent { 10. } else { 8. }))
             .pr(px(8.))
-            .gap(px(8.))
+            .gap(px(6.))
             .rounded(px(6.))
             .cursor_pointer()
             .when(indent, |d| {
@@ -246,7 +228,7 @@ impl SettingsView {
                     gpui_component::tooltip::Tooltip::new(tip_label.clone()).build(w, cx)
                 })
             })
-            .bg(if is_sel && !has_children.is_some() {
+            .bg(if is_sel && has_children.is_none() {
                 p.selected
             } else {
                 gpui::transparent_black()
@@ -256,7 +238,38 @@ impl SettingsView {
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.select_category(cat, cx);
             }))
-            .when(!indent, |d| d.child(icon(cat.icon()).small()))
+            .when(!indent, |d| {
+                // Fixed 16px leading slot: center sits at 8 + 8 = 16px, aligned with the
+                // vertical sub-tab guide line (ml 15.5px + 1px border => center 16px).
+                d.child(
+                    div()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(has_children, |slot, open| {
+                            slot.child(
+                                icon("chevron-down")
+                                    .size(px(12.))
+                                    .text_color(p.dim)
+                                    .with_spring(
+                                        SharedString::from(format!("sb-chev-{cat:?}")),
+                                        link_bar_spring(
+                                            if open {
+                                                0.
+                                            } else {
+                                                -std::f32::consts::FRAC_PI_2
+                                            },
+                                            reduce,
+                                        ),
+                                        |i, rad| i.rotate(Radians(rad)),
+                                    ),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -270,26 +283,50 @@ impl SettingsView {
                     })
                     .child(cat.label()),
             )
-            .when_some(has_children, |d, open| {
-                d.child(
-                    icon("chevron-down")
-                        .xsmall()
-                        .flex_shrink_0()
-                        .text_color(p.dim)
-                        .with_spring(
-                            SharedString::from(format!("sb-chev-{cat:?}")),
-                            section_spring(
-                                if open {
-                                    0.
-                                } else {
-                                    -std::f32::consts::FRAC_PI_2
-                                },
-                                reduce,
-                            ),
-                            |i, rad| i.rotate(Radians(rad)),
-                        ),
-                )
+    }
+
+    fn animated_sub_list(
+        &self,
+        id: &'static str,
+        open: bool,
+        subs: Vec<SettingsCategory>,
+        p: Palette,
+        reduce: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let count = subs.len();
+        let full_height = if count == 0 {
+            0.0
+        } else {
+            (count as f32) * 32.0 + ((count - 1) as f32) * 2.0
+        };
+        let sub_list = col()
+            .ml(px(15.5))
+            .pl(px(8.))
+            .gap(px(2.))
+            .border_l_1()
+            .border_color(p.line)
+            .children(
+                subs.into_iter()
+                    .map(|sub| self.nav_row(sub, true, None, p, reduce, cx)),
+            );
+        div()
+            .w_full()
+            .overflow_hidden()
+            .relative()
+            .child(sub_list)
+            .when(!open, |d| {
+                d.child(div().absolute().size_full().block_mouse_except_scroll())
             })
+            .with_spring(
+                SharedString::from(id),
+                link_bar_spring(if open { 1. } else { 0. }, reduce),
+                move |d, t| {
+                    let t = t.clamp(0., 1.);
+                    d.h(px(full_height * t)).mt(px(-2. * (1. - t))).opacity(t)
+                },
+            )
+            .into_any_element()
     }
 }
 
@@ -329,10 +366,15 @@ impl Render for SettingsView {
         if show(SettingsCategory::General) {
             tree = tree.child(self.nav_row(SettingsCategory::General, false, None, p, reduce, cx));
         }
-        let app_children = show(SettingsCategory::ThemeSub)
-            || show(SettingsCategory::MetaSub)
-            || show(SettingsCategory::StatusBarSub);
-        if show(SettingsCategory::Appearance) || app_children {
+        let app_subs: Vec<SettingsCategory> = [
+            SettingsCategory::ThemeSub,
+            SettingsCategory::MetaSub,
+            SettingsCategory::StatusBarSub,
+        ]
+        .into_iter()
+        .filter(|&c| show(c))
+        .collect();
+        if show(SettingsCategory::Appearance) || !app_subs.is_empty() {
             let open = self.appearance_open || !query_lower.is_empty();
             tree = tree.child(self.nav_row(
                 SettingsCategory::Appearance,
@@ -342,44 +384,15 @@ impl Render for SettingsView {
                 reduce,
                 cx,
             ));
-            if open {
-                let mut sub_list = col()
-                    .ml(px(17.))
-                    .pl(px(6.))
-                    .gap(px(2.))
-                    .border_l_1()
-                    .border_color(p.line);
-                if show(SettingsCategory::ThemeSub) {
-                    sub_list = sub_list.child(self.nav_row(
-                        SettingsCategory::ThemeSub,
-                        true,
-                        None,
-                        p,
-                        reduce,
-                        cx,
-                    ));
-                }
-                if show(SettingsCategory::MetaSub) {
-                    sub_list = sub_list.child(self.nav_row(
-                        SettingsCategory::MetaSub,
-                        true,
-                        None,
-                        p,
-                        reduce,
-                        cx,
-                    ));
-                }
-                if show(SettingsCategory::StatusBarSub) {
-                    sub_list = sub_list.child(self.nav_row(
-                        SettingsCategory::StatusBarSub,
-                        true,
-                        None,
-                        p,
-                        reduce,
-                        cx,
-                    ));
-                }
-                tree = tree.child(sub_list);
+            if !app_subs.is_empty() {
+                tree = tree.child(self.animated_sub_list(
+                    "settings-sub-appearance",
+                    open,
+                    app_subs,
+                    p,
+                    reduce,
+                    cx,
+                ));
             }
         }
         if show(SettingsCategory::Downloads) {
@@ -389,10 +402,15 @@ impl Render for SettingsView {
         if show(SettingsCategory::Network) {
             tree = tree.child(self.nav_row(SettingsCategory::Network, false, None, p, reduce, cx));
         }
-        let adv_children = show(SettingsCategory::BehaviorSub)
-            || show(SettingsCategory::PostProcSub)
-            || show(SettingsCategory::ToolsSub);
-        if show(SettingsCategory::Advanced) || adv_children {
+        let adv_subs: Vec<SettingsCategory> = [
+            SettingsCategory::BehaviorSub,
+            SettingsCategory::PostProcSub,
+            SettingsCategory::ToolsSub,
+        ]
+        .into_iter()
+        .filter(|&c| show(c))
+        .collect();
+        if show(SettingsCategory::Advanced) || !adv_subs.is_empty() {
             let open = self.advanced_open || !query_lower.is_empty();
             tree = tree.child(self.nav_row(
                 SettingsCategory::Advanced,
@@ -402,44 +420,15 @@ impl Render for SettingsView {
                 reduce,
                 cx,
             ));
-            if open {
-                let mut sub_list = col()
-                    .ml(px(17.))
-                    .pl(px(6.))
-                    .gap(px(2.))
-                    .border_l_1()
-                    .border_color(p.line);
-                if show(SettingsCategory::BehaviorSub) {
-                    sub_list = sub_list.child(self.nav_row(
-                        SettingsCategory::BehaviorSub,
-                        true,
-                        None,
-                        p,
-                        reduce,
-                        cx,
-                    ));
-                }
-                if show(SettingsCategory::PostProcSub) {
-                    sub_list = sub_list.child(self.nav_row(
-                        SettingsCategory::PostProcSub,
-                        true,
-                        None,
-                        p,
-                        reduce,
-                        cx,
-                    ));
-                }
-                if show(SettingsCategory::ToolsSub) {
-                    sub_list = sub_list.child(self.nav_row(
-                        SettingsCategory::ToolsSub,
-                        true,
-                        None,
-                        p,
-                        reduce,
-                        cx,
-                    ));
-                }
-                tree = tree.child(sub_list);
+            if !adv_subs.is_empty() {
+                tree = tree.child(self.animated_sub_list(
+                    "settings-sub-advanced",
+                    open,
+                    adv_subs,
+                    p,
+                    reduce,
+                    cx,
+                ));
             }
         }
         if show(SettingsCategory::Terminal) {

@@ -29,6 +29,7 @@ actions!(
     [
         NewDownload,
         ToggleSidebar,
+        ToggleUrlBar,
         Find,
         Preferences,
         Dismiss,
@@ -416,6 +417,7 @@ pub fn run(client: Client) {
             cx.bind_keys([
                 KeyBinding::new("ctrl-n", NewDownload, Some("ClipX")),
                 KeyBinding::new("ctrl-l", NewDownload, Some("ClipX")),
+                KeyBinding::new("ctrl-shift-l", ToggleUrlBar, Some("ClipX")),
                 KeyBinding::new("ctrl-b", ToggleSidebar, Some("ClipX")),
                 KeyBinding::new("ctrl-f", Find, Some("ClipX")),
                 KeyBinding::new("ctrl-,", Preferences, Some("ClipX")),
@@ -1421,7 +1423,7 @@ impl Screen {
                     if s.page != Page::Downloads {
                         s.page(Page::Downloads, w, cx);
                     }
-                    focus(&s.url, w, cx);
+                    s.focus_url_bar(w, cx);
                     s.show_notice(
                         i18n::t(if text.is_empty() {
                             "notice-clipboard-empty"
@@ -1475,7 +1477,7 @@ impl Screen {
                         s.page = Page::Downloads;
                     }
                     set(&s.url, text, w, cx);
-                    focus(&s.url, w, cx);
+                    s.focus_url_bar(w, cx);
                     cx.notify()
                 });
             }
@@ -1485,7 +1487,7 @@ impl Screen {
     fn inspect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let url = self.url.read(cx).value().trim().to_owned();
         if url.is_empty() || !clipx_downloader::valid(&url) {
-            focus(&self.url, w, cx);
+            self.focus_url_bar(w, cx);
             self.show_notice(
                 i18n::t(if url.is_empty() {
                     "notice-clipboard-empty"
@@ -1557,11 +1559,18 @@ impl Screen {
         w.focus(&self.focus, cx);
         cx.notify()
     }
+    fn focus_url_bar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.prefs.show_url_bar {
+            self.prefs.show_url_bar = true;
+            self.save(cx);
+        }
+        focus(&self.url, w, cx);
+    }
     fn new_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Downloads {
             self.page(Page::Downloads, w, cx);
         }
-        focus(&self.url, w, cx)
+        self.focus_url_bar(w, cx);
     }
     fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Settings {
@@ -2443,6 +2452,25 @@ impl Screen {
                         )
                     });
                 header = header.child(filter_btn);
+                if current_page == Page::Downloads {
+                    let showing = self.prefs.show_url_bar;
+                    header = header.child(
+                        tool(
+                            "toggle-url-bar",
+                            if showing { "link-2" } else { "link-2-off" },
+                            i18n::t(if showing {
+                                "tip-hide-link-bar"
+                            } else {
+                                "tip-show-link-bar"
+                            }),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.prefs.show_url_bar = !s.prefs.show_url_bar;
+                            s.save(cx);
+                            cx.notify();
+                        })),
+                    );
+                }
                 if current_page == Page::History {
                     let has_history = !page_jobs.is_empty();
                     header = header.child(
@@ -2535,6 +2563,7 @@ impl Screen {
             return area.child(self.terminal_view(p, cx));
         }
         if self.page == Page::Downloads {
+            let show_url_bar = self.prefs.show_url_bar;
             let detected_url_platform = detect_platform(&self.url.read(cx).value());
             let url_leading_icon = match detected_url_platform {
                 Some(info) => Icon::default()
@@ -2543,48 +2572,65 @@ impl Screen {
                     .text_color(p.accent),
                 None => icon("link").size(px(16.)).text_color(p.dim),
             };
+            let url_bar = row()
+                .id("url-bar")
+                .hover(|d| d.border_color(p.dim))
+                .in_focus(|d| d.border_color(p.accent))
+                .mx_5()
+                .mb_3()
+                .px_2()
+                .gap_1()
+                .h(px(41.))
+                .flex_shrink_0()
+                .bg(p.rail)
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.line)
+                .child(url_leading_icon)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.url)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false),
+                    ),
+                )
+                .child(
+                    tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))
+                        .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
+                )
+                .child(div().h(px(18.)).w(px(1.)).bg(p.line))
+                .when_else(
+                    self.loading,
+                    |d| {
+                        d.child(
+                            tool("stop", "x", i18n::t("tip-cancel-lookup"))
+                                .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                        )
+                    },
+                    |d| {
+                        d.child(
+                            tool("go", "arrow-right", i18n::t("tip-fetch-metadata"))
+                                .on_click(cx.listener(|s, _, w, cx| s.inspect(w, cx))),
+                        )
+                    },
+                );
             area = area.child(
-                row()
-                    .id("url-bar")
-                    .hover(|d| d.border_color(p.dim))
-                    .in_focus(|d| d.border_color(p.accent))
-                    .mx_5()
-                    .mb_3()
-                    .px_2()
-                    .gap_1()
-                    .h(px(41.))
+                div()
+                    .w_full()
                     .flex_shrink_0()
-                    .bg(p.rail)
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.line)
-                    .child(url_leading_icon)
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.url)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false),
-                        ),
-                    )
-                    .child(
-                        tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))
-                            .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
-                    )
-                    .child(div().h(px(18.)).w(px(1.)).bg(p.line))
-                    .when_else(
-                        self.loading,
-                        |d| {
-                            d.child(
-                                tool("stop", "x", i18n::t("tip-cancel-lookup"))
-                                    .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                            )
-                        },
-                        |d| {
-                            d.child(
-                                tool("go", "arrow-right", i18n::t("tip-fetch-metadata"))
-                                    .on_click(cx.listener(|s, _, w, cx| s.inspect(w, cx))),
-                            )
+                    .overflow_hidden()
+                    .relative()
+                    .child(url_bar)
+                    .when(!show_url_bar, |d| {
+                        d.child(div().absolute().size_full().block_mouse_except_scroll())
+                    })
+                    .with_spring(
+                        ("url-bar-vis", 0usize),
+                        link_bar_spring(if show_url_bar { 1. } else { 0. }, self.prefs.reduce),
+                        |d, t| {
+                            let t = t.clamp(0., 1.);
+                            d.h(px(53. * t)).opacity(t)
                         },
                     ),
             );
@@ -2935,9 +2981,8 @@ impl Screen {
             self.prefs.status_bar.sidebar,
             Button::new("sidebar")
                 .ghost()
-                .h(px(24.))
-                .min_w(px(28.))
-                .px(px(6.))
+                .size(px(24.))
+                .rounded(px(5.))
                 .icon(
                     icon(if self.collapsed {
                         "panel-left-open"
@@ -3047,9 +3092,8 @@ impl Screen {
             self.prefs.status_bar.alerts,
             Button::new("alerts")
                 .ghost()
-                .h(px(24.))
-                .min_w(px(28.))
-                .px(px(6.))
+                .size(px(24.))
+                .rounded(px(5.))
                 .icon(
                     icon(if alerts.is_empty() {
                         "bell"
@@ -3195,6 +3239,13 @@ impl Render for Screen {
             .key_context("ClipX")
             .on_action(cx.listener(|s, _: &NewDownload, w, cx| s.new_download(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleSidebar, w, cx| s.toggle_sidebar(w, cx)))
+            .on_action(cx.listener(|s, _: &ToggleUrlBar, _, cx| {
+                if s.page == Page::Downloads {
+                    s.prefs.show_url_bar = !s.prefs.show_url_bar;
+                    s.save(cx);
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|s, _: &Find, w, cx| s.search(w, cx)))
             .on_action(
                 cx.listener(|_, _: &Preferences, _, cx| settings_window::open_settings_window(cx)),

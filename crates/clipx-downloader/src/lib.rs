@@ -103,6 +103,7 @@ pub enum Request {
     RetryFailed,
     ClearCompleted,
     ClearHistory,
+    RemoveFromHistory(i64),
     Remove(i64),
     DeleteFile(i64),
     MoveQueue(i64, i32),
@@ -767,6 +768,14 @@ impl Worker {
                     self.publish(id);
                 }
             }
+            Request::RemoveFromHistory(id) => {
+                if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id)
+                    && !job.history_hidden
+                {
+                    job.history_hidden = true;
+                    self.publish(id);
+                }
+            }
             Request::Pause(id)
             | Request::Cancel(id)
             | Request::Remove(id)
@@ -1203,6 +1212,14 @@ mod tests {
         );
         assert!(new_pl_dir.join("001 - Track One.mp3").exists());
         assert!(!pl_dir.exists());
+
+        // Removing from history must keep both the library entry and the file on disk intact.
+        worker
+            .handle(Request::RemoveFromHistory(1), &mut next)
+            .await;
+        assert!(worker.jobs[0].history_hidden);
+        assert!(worker.jobs[0].file.exists());
+        assert_eq!(worker.jobs.len(), 2);
 
         drop(worker);
         std::fs::remove_dir_all(root)?;
