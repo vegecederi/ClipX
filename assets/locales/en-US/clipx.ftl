@@ -49,10 +49,14 @@ ctx-open-source = Open source page
 ctx-rename = Rename
 ctx-properties = Properties
 ctx-download-again = Download again
-ctx-remove-from-list = Remove from list
 ctx-remove-from-history = Remove from history
-ctx-remove-from-queue = Remove from queue
 ctx-delete-file = Delete file
+ctx-delete-playlist = Delete playlist
+ctx-delete-selected = Delete selected
+ctx-pause-selected = Pause downloads
+ctx-resume-selected = Resume downloads
+ctx-retry-selected = Retry failed
+ctx-copy-urls = Copy links
 ctx-pause = Pause
 ctx-resume = Resume
 ctx-cancel = Cancel
@@ -165,9 +169,20 @@ statusbar-hide = Hide
 statusbar-collapse-sidebar-tooltip = Collapse sidebar (Ctrl+B)
 statusbar-expand-sidebar-tooltip = Expand sidebar (Ctrl+B)
 statusbar-settings-tooltip = Open Settings
-statusbar-notifications-tooltip = Notifications
 statusbar-speed-tooltip = Current download speed
 statusbar-status-tooltip = Application status
+
+## Notifications popover
+tip-titlebar-settings = Settings  Ctrl+,
+tip-titlebar-notifications = Notifications  Ctrl+Shift+N
+notifications-title = Notifications
+notifications-clear-all = Clear all
+notifications-empty-title = No notifications
+notifications-empty-desc = Download events and alerts will appear here.
+notif-event-completed = Download completed
+notif-event-failed = Download failed
+notif-event-warning = Warning
+notif-event-info = Information
 
 ## Settings — Main sections
 settings-title = Settings
@@ -225,7 +240,6 @@ pref-meta-date = Show completion date
 pref-sb-sidebar = Sidebar toggle
 pref-sb-status = Application status
 pref-sb-speed = Download speed
-pref-sb-alerts = Notifications
 pref-sb-settings = Settings shortcut
 pref-sb-reset = Reset status bar layout
 
@@ -325,10 +339,12 @@ dialog-delete-title = Delete file from disk?
 dialog-delete-desc = Are you sure you want to delete "{ $title }" from disk?
 dialog-delete-file-desc = "{ $title }" will be moved to the system trash (or permanently deleted) and removed from ClipX.
 dialog-delete-confirm = Delete file
-
-dialog-remove-title = Remove from library?
-dialog-remove-desc = Active downloads will stop. Files already saved on disk will be kept.
-dialog-remove-confirm = Remove
+dialog-delete-playlist-confirm = Delete playlist
+dialog-delete-multi-title = Delete { $count } items from disk?
+dialog-delete-multi-files-only = The { $files } selected file(s) will be moved to the system trash (or permanently deleted) and removed from ClipX.
+dialog-delete-multi-playlists-only = The { $playlists } selected playlist(s) and their downloaded files will be moved to the system trash (or permanently deleted) and removed from ClipX.
+dialog-delete-multi-mixed = { $files } file(s) and { $playlists } playlist(s) will be moved to the system trash (or permanently deleted) and removed from ClipX.
+dialog-delete-multi-confirm = Delete all
 
 notice-already-active = Already downloading or queued
 notice-terminal-copied = Terminal output copied (sensitive tokens redacted)
@@ -482,7 +498,6 @@ tip-view-error = View error
 tip-resume-retry = Resume / retry
 tip-pause-download = Pause download
 tip-cancel-download = Cancel download
-tip-remove-library = Remove from library
 tip-copy-value = Copy value
 tip-minimize = Minimize
 tip-maximize = Maximize

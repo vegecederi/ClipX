@@ -524,119 +524,75 @@ pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement
     title_with_close(w, p, radii, close)
 }
 
-/// Main window titlebar with the expanding Settings pill placed immediately
-/// before the window controls. Expands to the left on hover while keeping the
-/// gear icon pinned on the right so window controls never shift.
-#[allow(clippy::too_many_arguments)]
-pub fn title_with_settings(
+/// Main window titlebar with compact square icon-only Notifications and Settings
+/// buttons placed immediately before the window controls.
+pub fn title_with_actions(
     w: &Window,
     p: Palette,
     radii: Corners<Pixels>,
-    settings_hovered: bool,
-    reduce: bool,
-    on_settings_hover: impl Fn(bool, &mut Window, &mut App) + 'static,
+    notifications_el: AnyElement,
     on_settings_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let max = w.is_maximized();
-    let settings_label = clipx_core::i18n::t("nav-settings");
-    let target_w = if settings_hovered { 112. } else { 0. };
-    let label_el = div()
-        .overflow_hidden()
+    let settings_btn = div()
+        .id("tb-settings-btn")
+        .size(px(26.))
+        .rounded(px(6.))
+        .flex_shrink_0()
         .flex()
         .items_center()
-        .justify_end()
-        .whitespace_nowrap()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text)
-        .with_spring(
-            "tb-settings-expand",
-            section_spring(target_w, reduce),
-            |d, w| {
-                let frac = (w / 112.).clamp(0., 1.);
-                d.max_w(px(w.max(0.)))
-                    .pl(px(if w > 8. { 8. * frac } else { 0. }))
-                    .opacity(frac)
-            },
-        )
-        .child(settings_label);
-    let settings_btn = row()
-        .id("tb-settings-btn")
-        .h(px(28.))
-        .min_w(px(28.))
-        .px(px(2.))
-        .gap(px(0.))
-        .rounded_full()
-        .flex_shrink_0()
+        .justify_center()
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
-        .bg(if settings_hovered {
-            p.hover
-        } else {
-            gpui::transparent_black()
-        })
-        .hover(|d| d.bg(p.hover))
-        .active(|d| d.bg(p.selected))
+        .text_color(p.dim)
+        .hover(|d| d.bg(p.hover).text_color(p.text))
+        .active(|d| d.bg(p.selected).text_color(p.text))
         .focus(|d| d.border_1().border_color(p.accent))
-        .on_hover(move |hovered, w, cx| on_settings_hover(*hovered, w, cx))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(|w, cx| {
+            gpui_component::tooltip::Tooltip::new(clipx_core::i18n::t("tip-titlebar-settings"))
+                .build(w, cx)
+        })
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, w, cx| {
             cx.stop_propagation();
             on_settings_click(w, cx);
         })
-        .child(label_el)
-        .child(
-            div()
-                .size(px(24.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(if settings_hovered { p.text } else { p.dim })
-                .child(icon("settings").size(px(14.))),
-        );
+        .child(icon("settings").size(px(14.)));
 
-    let bar =
-        TitleBar::new()
-            .bg(p.rail)
-            .border_color(p.line)
-            .rounded_tl(radii.top_left)
-            .rounded_tr(radii.top_right)
-            .pl(px(7.))
-            .window_controls(!cfg!(target_os = "linux"))
-            .child(
-                row()
-                    .gap(px(6.))
-                    .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
-                    .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
-                    .child(
-                        row()
-                            .gap(px(4.))
-                            .child(
-                                caption(app_version_short(), p)
-                                    .text_size(px(11.))
-                                    .border_1()
-                                    .border_color(p.line)
-                                    .rounded(px(4.))
-                                    .px(px(5.))
-                                    .bg(p.rail),
-                            )
-                            .child(
-                                caption(APP_CHANNEL, p)
-                                    .text_size(px(11.))
-                                    .border_1()
-                                    .border_color(p.line)
-                                    .rounded(px(4.))
-                                    .px(px(5.))
-                                    .bg(p.rail),
-                            ),
-                    ),
-            )
-            .child(row().gap(px(6.)).pr_2().child(settings_btn).when(
-                cfg!(target_os = "linux"),
-                |r| {
+    let bar = TitleBar::new()
+        .bg(p.rail)
+        .border_color(p.line)
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+        .pl(px(7.))
+        .window_controls(!cfg!(target_os = "linux"))
+        .child(
+            row()
+                .gap(px(6.))
+                .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
+                .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
+                .child(
+                    caption(app_version_short(), p)
+                        .text_size(px(11.))
+                        .border_1()
+                        .border_color(p.line)
+                        .rounded(px(4.))
+                        .px(px(5.))
+                        .bg(p.rail),
+                ),
+        )
+        .child(
+            row()
+                .gap(px(4.))
+                .pr_2()
+                .child(notifications_el)
+                .child(settings_btn)
+                .when(cfg!(target_os = "linux"), |r| {
                     r.child(win_btn(
                         "min",
                         "minus",
@@ -662,8 +618,8 @@ pub fn title_with_settings(
                         p,
                         close,
                     ))
-                },
-            ));
+                }),
+        );
     div()
         .w_full()
         .when(cfg!(target_os = "windows"), |d| {
@@ -753,26 +709,13 @@ pub fn title_with_close(
                 .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
                 .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
                 .child(
-                    row()
-                        .gap(px(4.))
-                        .child(
-                            caption(app_version_short(), p)
-                                .text_size(px(11.))
-                                .border_1()
-                                .border_color(p.line)
-                                .rounded(px(4.))
-                                .px(px(5.))
-                                .bg(p.rail),
-                        )
-                        .child(
-                            caption(APP_CHANNEL, p)
-                                .text_size(px(11.))
-                                .border_1()
-                                .border_color(p.line)
-                                .rounded(px(4.))
-                                .px(px(5.))
-                                .bg(p.rail),
-                        ),
+                    caption(app_version_short(), p)
+                        .text_size(px(11.))
+                        .border_1()
+                        .border_color(p.line)
+                        .rounded(px(4.))
+                        .px(px(5.))
+                        .bg(p.rail),
                 ),
         )
         .when(cfg!(target_os = "linux"), |bar| {

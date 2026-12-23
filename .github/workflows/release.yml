@@ -54,11 +54,11 @@ jobs:
       - name: Build AppImage
         run: |
           chmod +x packaging/linux/build-appimage.sh
-          ./packaging/linux/build-appimage.sh target/tools ClipX-26.1-alpha-linux-x86_64.AppImage
+          ./packaging/linux/build-appimage.sh target/tools ClipX-26.2-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appimage
-          path: dist/ClipX-26.1-alpha-linux-x86_64.AppImage
+          path: dist/ClipX-26.2-linux-x86_64.AppImage
 
   build-windows:
     name: Build Windows Installer (x64)
@@ -92,14 +92,14 @@ jobs:
         shell: pwsh
         run: |
           iscc packaging/windows/clipx.iss
-          Test-Path dist/ClipX-26.1-alpha-windows-x64-setup.exe
+          Test-Path dist/ClipX-26.2-windows-x64-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: dist/ClipX-26.1-alpha-windows-x64-setup.exe
+          path: dist/ClipX-26.2-windows-x64-setup.exe
 
   publish:
-    name: Publish GitHub Pre-release
+    name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
@@ -112,28 +112,30 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum ClipX-26.1-alpha-windows-x64-setup.exe ClipX-26.1-alpha-linux-x86_64.AppImage > SHA256SUMS.txt
+          sha256sum ClipX-26.2-windows-x64-setup.exe ClipX-26.2-linux-x86_64.AppImage > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - name: Create GitHub Pre-release
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            release-assets/ClipX-26.1-alpha-windows-x64-setup.exe \
-            release-assets/ClipX-26.1-alpha-linux-x86_64.AppImage \
+            release-assets/ClipX-26.2-windows-x64-setup.exe \
+            release-assets/ClipX-26.2-linux-x86_64.AppImage \
             release-assets/SHA256SUMS.txt \
-            --title "ClipX 26.1 Alpha" \
-            --prerelease \
-            --notes "First public Alpha pre-release of ClipX.
+            --title "ClipX 26.2" \
+            --notes "ClipX 26.2 release — first release outside the Alpha channel.
 
-          ### Highlights
-          - Smart Download from clipboard and Custom Download workflow
-          - Media queue, automatic categorization (Video, Audio, Playlists, Other), and FFprobe technical metadata
-          - Integrated diagnostic Terminal with live yt-dlp and FFmpeg output
-          - Internationalization via Project Fluent (English and Brazilian Portuguese)
-          - Bundled standalone yt-dlp, FFmpeg, and FFprobe for immediate use
+          ### Highlights since v26.1
+          - Independent Settings window with Zed-inspired tree navigation, smooth expand/collapse animations, and instant search
+          - Unified New Download wizard window with Smart Download, Custom Download, and explicit playlist item selection
+          - Real-time Media Analysis modal dialog with dynamic platform logos and live yt-dlp progress stages
+          - Automatic file organization (\`Documents/ClipX/\`), Auto-Retry with backoff, and Deno/JS runtime integration
+          - Multi-selection (Ctrl/Shift+Click, Ctrl+A) with contextual bulk actions and safe disk rename/delete
+          - Chronological History tab with local timezone timestamps, period filters, and non-destructive history clearing
+          - Titlebar Notifications button (\`Ctrl+Shift+N\`) and custom single-surface notifications popover
+          - Toggleable URL bar (\`Ctrl+Shift+L\`), compact square action buttons, and complete EN-US / PT-BR localization
 
           ### Downloads
-          - **Windows (x64):** \`ClipX-26.1-alpha-windows-x64-setup.exe\`
-          - **Linux (x86_64):** \`ClipX-26.1-alpha-linux-x86_64.AppImage\`
+          - **Windows (x64 Installer):** \`ClipX-26.2-windows-x64-setup.exe\`
+          - **Linux (x86_64 AppImage):** \`ClipX-26.2-linux-x86_64.AppImage\`
           - **Checksums:** \`SHA256SUMS.txt\`"

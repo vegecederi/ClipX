@@ -48,10 +48,14 @@ ctx-open-source = Abrir página de origem
 ctx-rename = Renomear
 ctx-properties = Propriedades
 ctx-download-again = Baixar novamente
-ctx-remove-from-list = Remover da lista
 ctx-remove-from-history = Remover do histórico
-ctx-remove-from-queue = Remover da fila
 ctx-delete-file = Excluir arquivo
+ctx-delete-playlist = Excluir playlist
+ctx-delete-selected = Excluir selecionados
+ctx-pause-selected = Pausar downloads
+ctx-resume-selected = Retomar downloads
+ctx-retry-selected = Tentar novamente
+ctx-copy-urls = Copiar links
 ctx-pause = Pausar
 ctx-resume = Retomar
 ctx-cancel = Cancelar
@@ -164,9 +168,20 @@ statusbar-hide = Ocultar
 statusbar-collapse-sidebar-tooltip = Recolher barra lateral (Ctrl+B)
 statusbar-expand-sidebar-tooltip = Expandir barra lateral (Ctrl+B)
 statusbar-settings-tooltip = Abrir Configurações
-statusbar-notifications-tooltip = Notificações
 statusbar-speed-tooltip = Velocidade atual de download
 statusbar-status-tooltip = Estado do aplicativo
+
+## Popover de notificações
+tip-titlebar-settings = Configurações  Ctrl+,
+tip-titlebar-notifications = Notificações  Ctrl+Shift+N
+notifications-title = Notificações
+notifications-clear-all = Limpar tudo
+notifications-empty-title = Nenhuma notificação
+notifications-empty-desc = Eventos de download e avisos aparecerão aqui.
+notif-event-completed = Download concluído
+notif-event-failed = Falha no download
+notif-event-warning = Aviso
+notif-event-info = Informação
 
 ## Configurações — Seções principais
 settings-title = Configurações
@@ -224,7 +239,6 @@ pref-meta-date = Exibir data de conclusão
 pref-sb-sidebar = Alternar barra lateral
 pref-sb-status = Estado do aplicativo
 pref-sb-speed = Velocidade de download
-pref-sb-alerts = Notificações
 pref-sb-settings = Atalho de configurações
 pref-sb-reset = Restaurar layout da barra de status
 
@@ -324,10 +338,12 @@ dialog-delete-title = Excluir arquivo do disco?
 dialog-delete-desc = Tem certeza de que deseja excluir "{ $title }" do disco?
 dialog-delete-file-desc = "{ $title }" será movido para a lixeira do sistema (ou excluído permanentemente) e removido do ClipX.
 dialog-delete-confirm = Excluir arquivo
-
-dialog-remove-title = Remover da biblioteca?
-dialog-remove-desc = Downloads ativos serão interrompidos. Os arquivos já salvos no disco serão mantidos.
-dialog-remove-confirm = Remover
+dialog-delete-playlist-confirm = Excluir playlist
+dialog-delete-multi-title = Excluir { $count } itens do disco?
+dialog-delete-multi-files-only = Os { $files } arquivo(s) selecionado(s) serão movidos para a lixeira do sistema (ou excluídos permanentemente) e removidos do ClipX.
+dialog-delete-multi-playlists-only = As { $playlists } playlist(s) selecionada(s) e seus arquivos baixados serão movidos para a lixeira do sistema (ou excluídos permanentemente) e removidos do ClipX.
+dialog-delete-multi-mixed = { $files } arquivo(s) e { $playlists } playlist(s) serão movidos para a lixeira do sistema (ou excluídos permanentemente) e removidos do ClipX.
+dialog-delete-multi-confirm = Excluir tudo
 
 notice-already-active = Já está baixando ou na fila
 notice-terminal-copied = Saída do terminal copiada (tokens sensíveis ocultados)
@@ -481,7 +497,6 @@ tip-view-error = Ver erro
 tip-resume-retry = Retomar / tentar novamente
 tip-pause-download = Pausar download
 tip-cancel-download = Cancelar download
-tip-remove-library = Remover da biblioteca
 tip-copy-value = Copiar valor
 tip-minimize = Minimizar
 tip-maximize = Maximizar

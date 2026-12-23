@@ -404,11 +404,6 @@ impl Screen {
                             "sb-speed",
                             i18n::t("pref-sb-speed")
                         ))
-                        .child(status_vis_toggle!(
-                            show_alerts,
-                            "sb-alerts",
-                            i18n::t("pref-sb-alerts")
-                        ))
                         .child(
                             row().pt_3().child(
                                 Button::new("reset-statusbar")

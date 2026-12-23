@@ -5,9 +5,8 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "ClipX";
 pub const APP_VERSION_SEMVER: &str = env!("CARGO_PKG_VERSION");
-pub const APP_CHANNEL: &str = "Alpha";
 
-/// Formats a Cargo SemVer string (`"26.1.0"`) into the short display version (`"v26.1"`).
+/// Formats a Cargo SemVer string (`"26.2.0"`) into the short display version (`"v26.2"`).
 pub fn format_short_version(semver: &str) -> String {
     let mut parts = semver.split('.');
     match (parts.next(), parts.next()) {
@@ -18,17 +17,17 @@ pub fn format_short_version(semver: &str) -> String {
     }
 }
 
-/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.1"`.
+/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.2"`.
 pub fn app_version_short() -> String {
     format_short_version(APP_VERSION_SEMVER)
 }
 
-/// Display version including release channel, e.g. `"v26.1 Alpha"`.
+/// Display version string, e.g. `"v26.2"`.
 pub fn app_version_display() -> String {
-    format!("{} {APP_CHANNEL}", app_version_short())
+    app_version_short()
 }
 
-/// Full CLI `--version` string, e.g. `"ClipX v26.1 Alpha (26.1.0)"`.
+/// Full CLI `--version` string, e.g. `"ClipX v26.2 (26.2.0)"`.
 pub fn app_version_cli() -> String {
     format!(
         "{APP_NAME} {} ({APP_VERSION_SEMVER})",
@@ -77,7 +76,6 @@ pub struct StatusBarLayout {
     pub sidebar: StatusDock,
     pub status: StatusDock,
     pub speed: StatusDock,
-    pub alerts: StatusDock,
     pub settings: StatusDock,
     #[serde(default = "default_true")]
     pub show_sidebar: bool,
@@ -85,8 +83,6 @@ pub struct StatusBarLayout {
     pub show_status: bool,
     #[serde(default = "default_true")]
     pub show_speed: bool,
-    #[serde(default = "default_true")]
-    pub show_alerts: bool,
     #[serde(default = "default_true")]
     pub show_settings: bool,
 }
@@ -96,12 +92,10 @@ impl Default for StatusBarLayout {
             sidebar: StatusDock::Left,
             status: StatusDock::Left,
             speed: StatusDock::Right,
-            alerts: StatusDock::Right,
             settings: StatusDock::Right,
             show_sidebar: true,
             show_status: true,
             show_speed: true,
-            show_alerts: true,
             show_settings: true,
         }
     }
@@ -1246,13 +1240,12 @@ mod tests {
     }
 
     #[test]
-    fn centralized_version_helpers_match_v26_2_alpha() {
+    fn centralized_version_helpers_match_v26_2() {
         assert_eq!(APP_NAME, "ClipX");
         assert_eq!(APP_VERSION_SEMVER, "26.2.0");
-        assert_eq!(APP_CHANNEL, "Alpha");
         assert_eq!(app_version_short(), "v26.2");
-        assert_eq!(app_version_display(), "v26.2 Alpha");
-        assert_eq!(app_version_cli(), "ClipX v26.2 Alpha (26.2.0)");
+        assert_eq!(app_version_display(), "v26.2");
+        assert_eq!(app_version_cli(), "ClipX v26.2 (26.2.0)");
         assert_eq!(format_short_version("26.2.0"), "v26.2");
         assert_eq!(format_short_version("27.0.3"), "v27.0");
     }

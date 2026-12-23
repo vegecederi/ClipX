@@ -453,15 +453,6 @@ impl Screen {
                                             .rounded(px(4.))
                                             .bg(p.badge_bg)
                                             .text_color(p.badge_text),
-                                    )
-                                    .child(
-                                        caption(APP_CHANNEL, p)
-                                            .text_size(px(11.))
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .border_1()
-                                            .border_color(p.line),
                                     ),
                             )
                             .child(

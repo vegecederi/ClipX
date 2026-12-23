@@ -91,6 +91,18 @@ impl SettingsCategory {
             Self::About => i18n::t("settings-cat-about"),
         }
     }
+
+    /// Icon for leaf top-level categories (categories with sub-tabs use a leading chevron instead).
+    pub fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::General => Some("settings"),
+            Self::Downloads => Some("download"),
+            Self::Network => Some("globe"),
+            Self::Terminal => Some("terminal"),
+            Self::About => Some("info"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -241,6 +253,7 @@ impl SettingsView {
             .when(!indent, |d| {
                 // Fixed 16px leading slot: center sits at 8 + 8 = 16px, aligned with the
                 // vertical sub-tab guide line (ml 15.5px + 1px border => center 16px).
+                // Categories with sub-tabs show only the chevron; leaf categories show their icon.
                 d.child(
                     div()
                         .w(px(16.))
@@ -249,24 +262,30 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when_some(has_children, |slot, open| {
-                            slot.child(
-                                icon("chevron-down")
-                                    .size(px(12.))
-                                    .text_color(p.dim)
-                                    .with_spring(
-                                        SharedString::from(format!("sb-chev-{cat:?}")),
-                                        link_bar_spring(
-                                            if open {
-                                                0.
-                                            } else {
-                                                -std::f32::consts::FRAC_PI_2
-                                            },
-                                            reduce,
+                        .map(|slot| {
+                            if let Some(open) = has_children {
+                                slot.child(
+                                    icon("chevron-down")
+                                        .size(px(12.))
+                                        .text_color(p.dim)
+                                        .with_spring(
+                                            SharedString::from(format!("sb-chev-{cat:?}")),
+                                            link_bar_spring(
+                                                if open {
+                                                    0.
+                                                } else {
+                                                    -std::f32::consts::FRAC_PI_2
+                                                },
+                                                reduce,
+                                            ),
+                                            |i, rad| i.rotate(Radians(rad)),
                                         ),
-                                        |i, rad| i.rotate(Radians(rad)),
-                                    ),
-                            )
+                                )
+                            } else if let Some(glyph) = cat.icon() {
+                                slot.child(icon(glyph).size(px(14.)))
+                            } else {
+                                slot
+                            }
                         }),
                 )
             })
@@ -452,13 +471,20 @@ impl Render for SettingsView {
             .child(
                 row()
                     .w_full()
-                    .gap(px(2.))
+                    .gap(px(4.))
+                    .pl(px(8.))
                     .pr(px(3.))
                     .items_center()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(p.line)
                     .bg(p.bg)
+                    .child(
+                        icon("search")
+                            .size(px(13.))
+                            .flex_shrink_0()
+                            .text_color(p.dim),
+                    )
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.search)
