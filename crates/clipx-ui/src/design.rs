@@ -487,7 +487,6 @@ pub fn primary(
 fn win_btn(
     id: &'static str,
     glyph: &str,
-    tip: SharedString,
     danger: bool,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
@@ -497,7 +496,7 @@ fn win_btn(
     let hover_fg: Hsla = if danger { rgb(0xffffff).into() } else { p.text };
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(24.))
         .rounded_full()
         .flex()
         .items_center()
@@ -510,13 +509,15 @@ fn win_btn(
         .hover(move |d| d.bg(hover_bg).text_color(hover_fg))
         .active(move |d| d.bg(active_bg).text_color(hover_fg))
         .focus(|d| d.border_1().border_color(p.accent))
-        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
         .on_click(move |_, w, cx| {
             cx.stop_propagation();
             action(w, cx);
         })
-        .child(icon(glyph).size(px(14.)))
+        .child(icon(glyph).size(px(12.)))
 }
 
 #[allow(dead_code)]
@@ -593,31 +594,17 @@ pub fn title_with_actions(
                 .child(notifications_el)
                 .child(settings_btn)
                 .when(cfg!(target_os = "linux"), |r| {
-                    r.child(win_btn(
-                        "min",
-                        "minus",
-                        clipx_core::i18n::t("tip-minimize").into(),
-                        false,
-                        p,
-                        |w, _| w.minimize_window(),
-                    ))
+                    r.child(win_btn("min", "minus", false, p, |w, _| {
+                        w.minimize_window()
+                    }))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        clipx_core::i18n::t(if max { "tip-restore" } else { "tip-maximize" })
-                            .into(),
                         false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn(
-                        "close",
-                        "x",
-                        clipx_core::i18n::t("tip-close").into(),
-                        true,
-                        p,
-                        close,
-                    ))
+                    .child(win_btn("close", "x", true, p, close))
                 }),
         );
     div()
@@ -650,33 +637,19 @@ pub fn minimal_title_with_close(
         .when(cfg!(target_os = "linux"), |bar| {
             bar.child(
                 row()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .pr_2()
-                    .child(win_btn(
-                        "min",
-                        "minus",
-                        clipx_core::i18n::t("tip-minimize").into(),
-                        false,
-                        p,
-                        |w, _| w.minimize_window(),
-                    ))
+                    .child(win_btn("min", "minus", false, p, |w, _| {
+                        w.minimize_window()
+                    }))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        clipx_core::i18n::t(if max { "tip-restore" } else { "tip-maximize" })
-                            .into(),
                         false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn(
-                        "close",
-                        "x",
-                        clipx_core::i18n::t("tip-close").into(),
-                        true,
-                        p,
-                        on_close,
-                    )),
+                    .child(win_btn("close", "x", true, p, on_close)),
             )
         });
     div()
@@ -721,33 +694,19 @@ pub fn title_with_close(
         .when(cfg!(target_os = "linux"), |bar| {
             bar.child(
                 row()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .pr_2()
-                    .child(win_btn(
-                        "min",
-                        "minus",
-                        clipx_core::i18n::t("tip-minimize").into(),
-                        false,
-                        p,
-                        |w, _| w.minimize_window(),
-                    ))
+                    .child(win_btn("min", "minus", false, p, |w, _| {
+                        w.minimize_window()
+                    }))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        clipx_core::i18n::t(if max { "tip-restore" } else { "tip-maximize" })
-                            .into(),
                         false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn(
-                        "close",
-                        "x",
-                        clipx_core::i18n::t("tip-close").into(),
-                        true,
-                        p,
-                        on_close,
-                    )),
+                    .child(win_btn("close", "x", true, p, on_close)),
             )
         });
     div()

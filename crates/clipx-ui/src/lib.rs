@@ -2808,15 +2808,13 @@ impl Screen {
                 })
                 .hover(|d| d.bg(p.hover).text_color(p.text))
                 .active(|d| d.bg(p.selected).text_color(p.text))
-                .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                // Prevent TitleBar drag without stopping propagation so Popover's own
+                // mouse_down handler receives the press and applies its
+                // `if state.is_open() == open` guard against click-outside races.
+                .on_mouse_down(MouseButton::Left, |_, w, _| {
                     w.prevent_default();
-                    cx.stop_propagation();
                 })
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|s, _, _, cx| {
-                    cx.stop_propagation();
-                    s.toggle_notifications(cx);
-                }))
                 .when(!open, |d| {
                     d.tooltip(|w, cx| {
                         gpui_component::tooltip::Tooltip::new(i18n::t("tip-titlebar-notifications"))

@@ -92,12 +92,14 @@ impl SettingsCategory {
         }
     }
 
-    /// Icon for leaf top-level categories (categories with sub-tabs use a leading chevron instead).
+    /// Icon for top-level categories.
     pub fn icon(self) -> Option<&'static str> {
         match self {
             Self::General => Some("settings"),
+            Self::Appearance => Some("palette"),
             Self::Downloads => Some("download"),
             Self::Network => Some("globe"),
+            Self::Advanced => Some("sliders-horizontal"),
             Self::Terminal => Some("terminal"),
             Self::About => Some("info"),
             _ => None,
@@ -230,7 +232,8 @@ impl SettingsView {
             .id(SharedString::from(format!("cat-{cat:?}")))
             .w_full()
             .h(px(32.))
-            .pl(px(if indent { 10. } else { 8. }))
+            // Sub-tabs keep full row width and indent only their text content (8 + 16 + 6 = 30px).
+            .pl(px(if indent { 30. } else { 8. }))
             .pr(px(8.))
             .gap(px(6.))
             .rounded(px(6.))
@@ -251,9 +254,6 @@ impl SettingsView {
                 s.select_category(cat, cx);
             }))
             .when(!indent, |d| {
-                // Fixed 16px leading slot: center sits at 8 + 8 = 16px, aligned with the
-                // vertical sub-tab guide line (ml 15.5px + 1px border => center 16px).
-                // Categories with sub-tabs show only the chevron; leaf categories show their icon.
                 d.child(
                     div()
                         .w(px(16.))
@@ -262,30 +262,8 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .map(|slot| {
-                            if let Some(open) = has_children {
-                                slot.child(
-                                    icon("chevron-down")
-                                        .size(px(12.))
-                                        .text_color(p.dim)
-                                        .with_spring(
-                                            SharedString::from(format!("sb-chev-{cat:?}")),
-                                            link_bar_spring(
-                                                if open {
-                                                    0.
-                                                } else {
-                                                    -std::f32::consts::FRAC_PI_2
-                                                },
-                                                reduce,
-                                            ),
-                                            |i, rad| i.rotate(Radians(rad)),
-                                        ),
-                                )
-                            } else if let Some(glyph) = cat.icon() {
-                                slot.child(icon(glyph).size(px(14.)))
-                            } else {
-                                slot
-                            }
+                        .when_some(cat.icon(), |slot, glyph| {
+                            slot.child(icon(glyph).size(px(14.)))
                         }),
                 )
             })
@@ -302,6 +280,34 @@ impl SettingsView {
                     })
                     .child(cat.label()),
             )
+            .when_some(has_children, |d, open| {
+                d.child(
+                    div()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            icon("chevron-down")
+                                .size(px(12.))
+                                .text_color(p.dim)
+                                .with_spring(
+                                    SharedString::from(format!("sb-chev-{cat:?}")),
+                                    link_bar_spring(
+                                        if open {
+                                            0.
+                                        } else {
+                                            -std::f32::consts::FRAC_PI_2
+                                        },
+                                        reduce,
+                                    ),
+                                    |i, rad| i.rotate(Radians(rad)),
+                                ),
+                        ),
+                )
+            })
     }
 
     fn animated_sub_list(
@@ -319,15 +325,24 @@ impl SettingsView {
         } else {
             (count as f32) * 32.0 + ((count - 1) as f32) * 2.0
         };
+        // Full-width sub-tab rows with a subtle vertical guide line centered under the
+        // parent icon column (8px pad + 8px half-icon = 16px => left 15.5px, width 1px).
         let sub_list = col()
-            .ml(px(15.5))
-            .pl(px(8.))
+            .relative()
+            .w_full()
             .gap(px(2.))
-            .border_l_1()
-            .border_color(p.line)
             .children(
                 subs.into_iter()
                     .map(|sub| self.nav_row(sub, true, None, p, reduce, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(15.5))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(1.))
+                    .bg(p.line),
             );
         div()
             .w_full()
@@ -471,9 +486,10 @@ impl Render for SettingsView {
             .child(
                 row()
                     .w_full()
-                    .gap(px(4.))
+                    .h(px(32.))
+                    .gap(px(6.))
                     .pl(px(8.))
-                    .pr(px(3.))
+                    .pr(px(4.))
                     .items_center()
                     .rounded(px(6.))
                     .border_1()
