@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       tag:
-        description: "Existing release tag (e.g. v26.2)"
+        description: "Existing release tag (e.g. v26.3)"
         required: true
         type: string
       replace_existing:

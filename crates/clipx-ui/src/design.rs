@@ -210,8 +210,8 @@ impl Palette {
                 0xf6f7fa,
                 0xf1f3f7,
                 0xe2e4ea,
-                0xebeef4,
-                0xdfe4ed,
+                0xe2e6ef,
+                0xd1d8e6,
                 0x20232a,
                 0x626976,
                 0x7c8391,
@@ -228,8 +228,8 @@ impl Palette {
                 0x121316,
                 0x0e0f12,
                 0x2c2e34,
-                0x24262c,
-                0x303239,
+                0x2f333d,
+                0x3d424f,
                 0xedeef2,
                 0xa1a6b1,
                 0x6d727e,
@@ -246,9 +246,9 @@ impl Palette {
             Some(c) => (rgb(c).into(), contrasting_ink(c)),
             None => (default_accent, default_ink),
         };
-        let accent_hover = accent.opacity(0.90);
-        let accent_pressed = accent.opacity(0.78);
-        let accent_disabled = accent.opacity(0.45);
+        let accent_hover = accent.opacity(0.88);
+        let accent_pressed = accent.opacity(0.76);
+        let accent_disabled = accent.opacity(0.42);
         Self {
             bg,
             rail,
@@ -456,6 +456,41 @@ pub fn caption(s: impl Into<SharedString>, p: Palette) -> Div {
         .text_color(p.dim)
         .truncate()
         .child(s.into())
+}
+
+/// Shared fixed page header used by every tab in the main ClipX window.
+/// Matches the Sidebar background (`p.rail`) in both Light and Dark themes
+/// with a subtle bottom horizontal divider so scrolled content never overlaps it.
+pub fn page_header(title: impl Into<SharedString>, p: Palette, actions: Vec<AnyElement>) -> Div {
+    row()
+        .w_full()
+        .h(px(56.))
+        .flex_shrink_0()
+        .px_5()
+        .gap_3()
+        .items_center()
+        .bg(p.rail)
+        .border_b_1()
+        .border_color(p.line)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(19.))
+                .text_color(p.text)
+                .child(title.into()),
+        )
+        .when(!actions.is_empty(), |d| {
+            d.child(
+                row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .children(actions),
+            )
+        })
 }
 pub fn primary(
     id: &'static str,

@@ -20,6 +20,7 @@ impl Screen {
         col()
             .flex_1()
             .px_6()
+            .pt_4()
             .pb_8()
             .gap_2()
             .children(sections)

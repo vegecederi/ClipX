@@ -23,11 +23,11 @@
 
 ## Download
 
-Pre-built x86_64 binaries for **ClipX 26.2** (including bundled `yt-dlp`, `FFmpeg`, `FFprobe`, and `Deno`) are available on the [GitHub Releases](https://github.com/vegecederi/ClipX/releases/tag/v26.2) page:
+Pre-built x86_64 binaries for **ClipX 26.3** (including bundled `yt-dlp`, `FFmpeg`, `FFprobe`, and `Deno`) are available on the [GitHub Releases](https://github.com/vegecederi/ClipX/releases/tag/v26.3) page:
 
-- **Windows (x64 Installer):** [ClipX-26.2-windows-x64-setup.exe](https://github.com/vegecederi/ClipX/releases/download/v26.2/ClipX-26.2-windows-x64-setup.exe)
-- **Linux (x86_64 AppImage):** [ClipX-26.2-linux-x86_64.AppImage](https://github.com/vegecederi/ClipX/releases/download/v26.2/ClipX-26.2-linux-x86_64.AppImage)
-- **Checksums:** [SHA256SUMS.txt](https://github.com/vegecederi/ClipX/releases/download/v26.2/SHA256SUMS.txt)
+- **Windows (x64 Installer):** [ClipX-26.3-windows-x64-setup.exe](https://github.com/vegecederi/ClipX/releases/download/v26.3/ClipX-26.3-windows-x64-setup.exe)
+- **Linux (x86_64 AppImage):** [ClipX-26.3-linux-x86_64.AppImage](https://github.com/vegecederi/ClipX/releases/download/v26.3/ClipX-26.3-linux-x86_64.AppImage)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/vegecederi/ClipX/releases/download/v26.3/SHA256SUMS.txt)
 
 See the [installer integrity and provenance verification, SBOM and secure distribution procedure](docs/release-security.md).
 

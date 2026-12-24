@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub const APP_NAME: &str = "ClipX";
 pub const APP_VERSION_SEMVER: &str = env!("CARGO_PKG_VERSION");
 
-/// Formats a Cargo SemVer string (`"26.2.0"`) into the short display version (`"v26.2"`).
+/// Formats a Cargo SemVer string (`"26.3.0"`) into the short display version (`"v26.3"`).
 pub fn format_short_version(semver: &str) -> String {
     let mut parts = semver.split('.');
     match (parts.next(), parts.next()) {
@@ -17,17 +17,17 @@ pub fn format_short_version(semver: &str) -> String {
     }
 }
 
-/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.2"`.
+/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.3"`.
 pub fn app_version_short() -> String {
     format_short_version(APP_VERSION_SEMVER)
 }
 
-/// Display version string, e.g. `"v26.2"`.
+/// Display version string, e.g. `"v26.3"`.
 pub fn app_version_display() -> String {
     app_version_short()
 }
 
-/// Full CLI `--version` string, e.g. `"ClipX v26.2 (26.2.0)"`.
+/// Full CLI `--version` string, e.g. `"ClipX v26.3 (26.3.0)"`.
 pub fn app_version_cli() -> String {
     format!(
         "{APP_NAME} {} ({APP_VERSION_SEMVER})",
@@ -1276,13 +1276,13 @@ mod tests {
     }
 
     #[test]
-    fn centralized_version_helpers_match_v26_2() {
+    fn centralized_version_helpers_match_v26_3() {
         assert_eq!(APP_NAME, "ClipX");
-        assert_eq!(APP_VERSION_SEMVER, "26.2.0");
-        assert_eq!(app_version_short(), "v26.2");
-        assert_eq!(app_version_display(), "v26.2");
-        assert_eq!(app_version_cli(), "ClipX v26.2 (26.2.0)");
-        assert_eq!(format_short_version("26.2.0"), "v26.2");
+        assert_eq!(APP_VERSION_SEMVER, "26.3.0");
+        assert_eq!(app_version_short(), "v26.3");
+        assert_eq!(app_version_display(), "v26.3");
+        assert_eq!(app_version_cli(), "ClipX v26.3 (26.3.0)");
+        assert_eq!(format_short_version("26.3.0"), "v26.3");
         assert_eq!(format_short_version("27.0.3"), "v27.0");
     }
 

@@ -653,6 +653,7 @@ impl Screen {
 
         let toolbar = row()
             .px_5()
+            .pt_3()
             .pb_2()
             .gap_2()
             .flex_shrink_0()

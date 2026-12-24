@@ -1476,6 +1476,7 @@ impl Screen {
             .min_h_0()
             .w_full()
             .px_5()
+            .pt_4()
             .pb_5()
             .gap_4()
             .child(drop_zone)

@@ -340,6 +340,33 @@ fn apply_accent_to_theme(light: bool, custom_rgb: Option<u32>, active: bool, cx:
         t.primary_hover = p.accent_hover;
         t.primary_active = p.accent_pressed;
         t.primary_foreground = p.ink;
+        t.accent = p.hover;
+        t.accent_foreground = p.text;
+        t.secondary_hover = p.hover;
+        t.secondary_active = p.selected;
+        t.button_foreground = p.text;
+        t.button_hover = p.hover;
+        t.button_active = p.selected;
+        t.button_primary = p.accent;
+        t.button_primary_hover = p.accent_hover;
+        t.button_primary_active = p.accent_pressed;
+        t.button_primary_foreground = p.ink;
+        t.button_secondary = p.rail;
+        t.button_secondary_hover = p.hover;
+        t.button_secondary_active = p.selected;
+        t.button_secondary_foreground = p.text;
+        t.list_hover = p.hover;
+        t.list_active = p.selected;
+        t.tokens.accent = p.hover.into();
+        t.tokens.accent_foreground = p.text.into();
+        t.tokens.button_hover = p.hover.into();
+        t.tokens.button_active = p.selected.into();
+        t.tokens.button_primary_hover = p.accent_hover.into();
+        t.tokens.button_primary_active = p.accent_pressed.into();
+        t.tokens.button_secondary_hover = p.hover.into();
+        t.tokens.button_secondary_active = p.selected.into();
+        t.tokens.secondary_hover = p.hover.into();
+        t.tokens.secondary_active = p.selected.into();
         t.ring = p.accent;
         t.link = p.accent;
         t.link_hover = p.accent_hover;
@@ -2361,31 +2388,27 @@ impl Screen {
             current_page,
             Page::Settings | Page::Terminal | Page::Converter
         );
-        let mut header = row().h(px(61.)).flex_shrink_0().px_5().child(
-            div()
-                .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(21.))
-                .child(self.page.label()),
-        );
+        let mut header_actions: Vec<AnyElement> = Vec::new();
         if self.page != Page::Settings {
             if self.searching {
-                header = header
-                    .child(
-                        div()
-                            .max_w(px(204.))
-                            .flex_1()
-                            .child(Input::new(&self.search).small()),
-                    )
-                    .child(
-                        tool("dismiss", "x", i18n::t("tip-close-search"))
-                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    )
+                header_actions.push(
+                    div()
+                        .w(px(190.))
+                        .flex_shrink_0()
+                        .child(Input::new(&self.search).small())
+                        .into_any_element(),
+                );
+                header_actions.push(
+                    tool("dismiss", "x", i18n::t("tip-close-search"))
+                        .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+                        .into_any_element(),
+                );
             } else {
-                header = header.child(
+                header_actions.push(
                     tool("find", "search", i18n::t("tip-search"))
-                        .on_click(cx.listener(|s, _, w, cx| s.search(w, cx))),
-                )
+                        .on_click(cx.listener(|s, _, w, cx| s.search(w, cx)))
+                        .into_any_element(),
+                );
             }
             if is_listing_page {
                 // Collect context-relevant facets from the current page's jobs
@@ -2718,10 +2741,10 @@ impl Screen {
                                 .bg(p.accent),
                         )
                     });
-                header = header.child(filter_btn);
+                header_actions.push(filter_btn.into_any_element());
                 if current_page == Page::Downloads {
                     let showing = self.prefs.show_url_bar;
-                    header = header.child(
+                    header_actions.push(
                         tool(
                             "toggle-url-bar",
                             if showing { "link-2" } else { "link-2-off" },
@@ -2735,31 +2758,36 @@ impl Screen {
                             s.prefs.show_url_bar = !s.prefs.show_url_bar;
                             s.save(cx);
                             cx.notify();
-                        })),
+                        }))
+                        .into_any_element(),
                     );
                 }
                 if current_page == Page::History {
                     let has_history = !page_jobs.is_empty();
-                    header = header.child(
+                    header_actions.push(
                         Button::new("clear-history")
                             .ghost()
                             .small()
                             .disabled(!has_history)
                             .icon(icon("eraser").small())
                             .label(i18n::t("history-clear-button"))
-                            .on_click(cx.listener(|s, _, w, cx| s.clear_history_confirm(w, cx))),
+                            .on_click(cx.listener(|s, _, w, cx| s.clear_history_confirm(w, cx)))
+                            .into_any_element(),
                     );
                 }
             }
         }
-        let mut area = col().flex_1().overflow_hidden().child(header);
+        let header = page_header(self.page.label(), p, header_actions);
+        let mut area = col().flex_1().min_h_0().w_full().overflow_hidden();
         if !self.error.is_empty() {
             area = area.child(
                 row()
-                    .px_4()
+                    .px_5()
+                    .pt_3()
                     .pb_2()
+                    .flex_shrink_0()
                     .text_color(p.bad)
-                    .child(div().flex_1().child(self.error.clone()))
+                    .child(div().flex_1().min_w_0().child(self.error.clone()))
                     .child(
                         tool("error", "x", i18n::t("tip-dismiss"))
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
@@ -2789,7 +2817,9 @@ impl Screen {
                 area = area.child(
                     row()
                         .px_5()
+                        .pt_3()
                         .pb_2()
+                        .flex_shrink_0()
                         .gap_2()
                         .child(smart_glow_zap(
                             "notice-smart-zap",
@@ -2810,7 +2840,9 @@ impl Screen {
                 area = area.child(
                     row()
                         .px_5()
+                        .pt_3()
                         .pb_2()
+                        .flex_shrink_0()
                         .gap_2()
                         .text_color(p.dim)
                         .child(icon("zap").xsmall().text_color(p.accent))
@@ -2823,14 +2855,23 @@ impl Screen {
                 );
             }
         }
+        let wrap_page = |body: Div| {
+            col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(header)
+                .child(body)
+        };
         if self.page == Page::Settings {
-            return area.child(self.settings(p, cx));
+            return wrap_page(area.child(self.settings(p, cx)));
         }
         if self.page == Page::Converter {
-            return area.child(self.converter_view(main_w, p, cx));
+            return wrap_page(area.child(self.converter_view(main_w, p, cx)));
         }
         if self.page == Page::Terminal {
-            return area.child(self.terminal_view(p, cx));
+            return wrap_page(area.child(self.terminal_view(p, cx)));
         }
         if self.page == Page::Downloads {
             let show_url_bar = self.prefs.show_url_bar;
@@ -2847,6 +2888,7 @@ impl Screen {
                 .hover(|d| d.border_color(p.dim))
                 .in_focus(|d| d.border_color(p.accent))
                 .mx_5()
+                .mt_3()
                 .mb_3()
                 .px_2()
                 .gap_1()
@@ -2900,12 +2942,12 @@ impl Screen {
                         link_bar_spring(if show_url_bar { 1. } else { 0. }, self.prefs.reduce),
                         |d, t| {
                             let t = t.clamp(0., 1.);
-                            d.h(px(53. * t)).opacity(t)
+                            d.h(px(65. * t)).opacity(t)
                         },
                     ),
             );
         }
-        area.child(self.list(p, cx))
+        wrap_page(area.child(self.list(p, cx)))
     }
     fn dock_status_item(&mut self, slot: usize, dock: StatusDock, cx: &mut Context<Self>) {
         let target = match slot {

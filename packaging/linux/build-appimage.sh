@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build ClipX-26.2-linux-x86_64.AppImage with bundled yt-dlp, ffmpeg, ffprobe, and deno.
+# Build ClipX-26.3-linux-x86_64.AppImage with bundled yt-dlp, ffmpeg, ffprobe, and deno.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 tools_dir="${1:?Supply directory containing standalone yt-dlp, ffmpeg, ffprobe, and deno}"
-out_name="${2:-ClipX-26.2-linux-x86_64.AppImage}"
+out_name="${2:-ClipX-26.3-linux-x86_64.AppImage}"
 
 cd "$repo_root"
 for tool in yt-dlp ffmpeg ffprobe deno; do
