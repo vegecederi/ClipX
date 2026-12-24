@@ -222,14 +222,20 @@ jobs:
           - Integrated Media Converter (\`clipx-converter\`) supporting MP4, MKV, WebM, MOV, AVI, MP3, WAV, FLAC, AAC, OGG, Opus, GIF, and WebP
           - Hardware acceleration detection (NVENC, Quick Sync, AMF, VA-API) with automatic software fallback and local FFmpeg thumbnails
           - Redesigned vertical Converter UI with responsive Output settings, transient overall progress bar, and unified context menus
+          - Native clipboard support for text input fields and the official ClipX application icon
           - Fixed page headers matching Sidebar background with subtle bottom divider and isolated scrollable content
           - Global hover/active/disabled button contrast polish across Light and Dark themes
           - Native Linux file picker migrated to \`ashpd 0.14\` eliminating \`zbus::proxy\` portal \`GetAll\` warnings
           - Terminal FFmpeg source filter and responsive Status Bar sidebar toggle
+
+          ### Security and supply chain
+          - Hardened yt-dlp updates with official signature and SHA-256 verification, atomic replacement, and per-user overrides for bundled installations
+          - Pinned and SHA-256 verified installer tools; added CycloneDX SBOMs, release checksums, and GitHub artifact attestations
+          - Remediated dependency advisories and refreshed SQLite dependencies; cargo-deny passes without policy exceptions
 
           ### Downloads
           - **Windows (x64 Installer):** \`ClipX-26.3-windows-x64-setup.exe\`
           - **Linux (x86_64 AppImage):** \`ClipX-26.3-linux-x86_64.AppImage\`
           - **Checksums:** \`SHA256SUMS.txt\`
           - **SBOM:** CycloneDX JSON for Windows and Linux
-          - **Provenance:** GitHub Artifact Attestations (see docs/release-security.md)"
+          - **Provenance:** GitHub Artifact Attestations (see docs/security/release-security.md)"
