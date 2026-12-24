@@ -6,6 +6,7 @@ license="MIT"
 repository="https://github.com/vegecederi/ClipX"
 
 [dependencies]
+notify = "9"
 clipx-core={path="../clipx-core"}
 clipx-platform={path="../clipx-platform"}
 clipx-media={path="../clipx-media"}

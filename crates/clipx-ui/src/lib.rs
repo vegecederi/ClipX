@@ -62,6 +62,8 @@ enum NotificationKind {
 
 #[derive(Clone, Debug)]
 struct NotificationItem {
+    id: usize,
+    dismissing: bool,
     kind: NotificationKind,
     title_key: &'static str,
     media_name: String,
@@ -70,6 +72,11 @@ struct NotificationItem {
 }
 
 impl NotificationItem {
+    fn next_id() -> usize {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn from_job(j: &Job) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -82,6 +89,8 @@ impl NotificationItem {
             _ => (NotificationKind::Info, "notif-event-info"),
         };
         Self {
+            id: Self::next_id(),
+            dismissing: false,
             kind,
             title_key,
             media_name: j.name.clone(),
@@ -97,6 +106,8 @@ impl NotificationItem {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         Self {
+            id: Self::next_id(),
+            dismissing: false,
             kind,
             title_key,
             media_name,
@@ -469,11 +480,6 @@ fn dispatch_app_event(event: Event, cx: &mut App) {
                             }
                         }
                         c.jobs.extend(by_id.into_values());
-                    }
-                    Event::Processing(id) => {
-                        if let Some(j) = c.jobs.iter_mut().find(|j| j.id == *id) {
-                            j.state.transition(State::Processing);
-                        }
                     }
                     Event::Versions(v) => {
                         c.versions = v.clone();
@@ -1292,7 +1298,7 @@ impl Screen {
         let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
             return;
         };
-        if job.state != State::Completed {
+        if job.state != State::Completed || job.missing() {
             return;
         }
         if job.playlist {
@@ -1384,7 +1390,11 @@ impl Screen {
                 self.exiting_media = None;
                 self.error.clear();
                 set(&self.url, String::new(), w, cx);
-                self.show_notice(format!("Added to queue · {name}"), w, cx);
+                self.show_notice(
+                    i18n::t_args("download-added-msg", &[("title", name.into())]),
+                    w,
+                    cx,
+                );
                 self.page(Page::Downloads, w, cx);
             }
             SmartPlan::Ambiguous(reason) => {
@@ -1401,6 +1411,9 @@ impl Screen {
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
             Event::Job(j) => {
+                if j.missing() && self.editing == Some(j.id) {
+                    self.editing = None;
+                }
                 let newly_completed = j.state == State::Completed
                     && !self
                         .jobs
@@ -1417,7 +1430,12 @@ impl Screen {
                     self.alerts.truncate(40);
                     if cx.has_global::<AppController>() {
                         let c = cx.global_mut::<AppController>();
-                        c.alerts = self.alerts.clone();
+                        c.alerts = self
+                            .alerts
+                            .iter()
+                            .filter(|item| !item.dismissing)
+                            .cloned()
+                            .collect();
                     }
                 }
                 let id = j.id;
@@ -1461,15 +1479,8 @@ impl Screen {
                 }
                 self.jobs.extend(by_id.into_values());
             }
-            Event::Processing(id) => {
-                if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
-                    j.state.transition(State::Processing);
-                }
-                self.total.update(cx, |t, cx| {
-                    t.0.remove(&id);
-                    cx.notify()
-                });
-            }
+            // The worker publishes phase changes exclusively through Event::Job.
+            Event::Processing(_) => return,
             Event::Progress(id, p) => {
                 if !self
                     .jobs
@@ -1554,7 +1565,12 @@ impl Screen {
                 );
                 self.alerts.truncate(40);
                 if cx.has_global::<AppController>() {
-                    cx.global_mut::<AppController>().alerts = self.alerts.clone();
+                    cx.global_mut::<AppController>().alerts = self
+                        .alerts
+                        .iter()
+                        .filter(|item| !item.dismissing)
+                        .cloned()
+                        .collect();
                 }
                 self.error = e;
                 if was_loading {
@@ -1582,7 +1598,12 @@ impl Screen {
                 );
                 self.alerts.truncate(40);
                 if cx.has_global::<AppController>() {
-                    cx.global_mut::<AppController>().alerts = self.alerts.clone();
+                    cx.global_mut::<AppController>().alerts = self
+                        .alerts
+                        .iter()
+                        .filter(|item| !item.dismissing)
+                        .cloned()
+                        .collect();
                 }
                 self.maintenance_msg = Some((ok, message));
             }
@@ -3001,6 +3022,37 @@ impl Screen {
         }
         cx.notify();
     }
+    fn dismiss_notification(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(item) = self
+            .alerts
+            .iter_mut()
+            .find(|item| item.id == id && !item.dismissing)
+        else {
+            return;
+        };
+        item.read = true;
+        item.dismissing = true;
+        if cx.has_global::<AppController>() {
+            cx.global_mut::<AppController>()
+                .alerts
+                .retain(|item| item.id != id);
+        }
+        if self.prefs.reduce {
+            self.alerts.retain(|item| item.id != id);
+        } else {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(240))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.alerts.retain(|item| item.id != id);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
     fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
         self.set_notifications_open(!self.open_alerts_menu, cx);
     }
@@ -3010,6 +3062,7 @@ impl Screen {
         let items = self.alerts.clone();
         let weak_open = cx.weak_entity();
         let weak_clear = cx.weak_entity();
+        let reduce = self.prefs.reduce;
         let trigger = MenuTrigger::new(
             div()
                 .id("tb-notifications-btn")
@@ -3118,8 +3171,13 @@ impl Screen {
                         .flex()
                         .flex_col()
                         .w_full()
-                        .gap(px(2.))
-                        .children(items.iter().enumerate().map(|(ix, item)| {
+                        .children(items.iter().map(|item| {
+                            let id = item.id;
+                            let dismiss = wc.clone();
+                            let keyboard = wc.clone();
+                            let label = i18n::t("tip-dismiss-notification");
+                            let closing = item.dismissing;
+                            let group = SharedString::from(format!("notif-{id}"));
                             let (glyph, tint) = match item.kind {
                                 NotificationKind::Completed => ("circle-check", p.ok),
                                 NotificationKind::Failed => ("circle-x", p.bad),
@@ -3134,8 +3192,9 @@ impl Screen {
                                 String::new()
                             };
                             let is_unread = !item.read;
-                            row()
-                                .id(("notif-row", ix))
+                            let content = row()
+                                .id(("notif-row", id))
+                                .group(group.clone())
                                 .w_full()
                                 .flex_shrink_0()
                                 .px(px(10.))
@@ -3202,6 +3261,58 @@ impl Screen {
                                                     .child(item.media_name.clone()),
                                             )
                                         }),
+                                )
+                                .child(
+                                    div()
+                                        .id(("notif-dismiss", id))
+                                        .focusable()
+                                        .tab_stop(true)
+                                        .aria_label(label.clone())
+                                        .size(px(20.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(p.dim)
+                                        .opacity(0.)
+                                        .group_hover(group, |d| d.opacity(1.))
+                                        .focus(|d| d.opacity(1.).bg(p.selected))
+                                        .hover(|d| d.bg(p.selected).text_color(p.text))
+                                        .tooltip(move |w, cx| {
+                                            gpui_component::tooltip::Tooltip::new(label.clone())
+                                                .build(w, cx)
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = dismiss
+                                                .update(cx, |s, cx| s.dismiss_notification(id, cx));
+                                        })
+                                        .on_key_down(move |ev, _, cx| {
+                                            if matches!(
+                                                ev.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                cx.stop_propagation();
+                                                let _ = keyboard.update(cx, |s, cx| {
+                                                    s.dismiss_notification(id, cx)
+                                                });
+                                            }
+                                        })
+                                        .child(icon("x").size(px(13.))),
+                                );
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .overflow_hidden()
+                                .child(content)
+                                .with_spring(
+                                    ("notif-collapse", id),
+                                    section_spring(if closing { 0. } else { 1. }, reduce),
+                                    |d, t| {
+                                        let t = t.clamp(0., 1.);
+                                        d.max_h(px(60. * t)).mb(px(2. * t)).opacity(t)
+                                    },
                                 )
                         }));
                     if count > 5 {

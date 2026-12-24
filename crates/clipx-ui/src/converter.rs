@@ -501,7 +501,12 @@ impl Screen {
         self.alerts.insert(0, item);
         self.alerts.truncate(40);
         if cx.has_global::<AppController>() {
-            cx.global_mut::<AppController>().alerts = self.alerts.clone();
+            cx.global_mut::<AppController>().alerts = self
+                .alerts
+                .iter()
+                .filter(|item| !item.dismissing)
+                .cloned()
+                .collect();
         }
     }
 

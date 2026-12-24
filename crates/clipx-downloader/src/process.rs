@@ -785,8 +785,9 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
                 emit(Event::Processing(j.id));
             }
         } else if let Some((p, cli_line, is_finished)) = parse_progress_line(line) {
-            if p.fraction >= 1.
-                || last.is_none_or(|t: Instant| t.elapsed() > Duration::from_millis(180))
+            if (last.is_some() || p.fraction > 0. || p.speed > 0.)
+                && (p.fraction >= 1.
+                    || last.is_none_or(|t: Instant| t.elapsed() > Duration::from_millis(180)))
             {
                 last = Some(Instant::now());
                 emit(Event::Progress(j.id, p));

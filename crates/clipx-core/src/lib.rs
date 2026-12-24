@@ -907,7 +907,7 @@ impl State {
     pub fn transition(&mut self, next: Self) -> bool {
         use State::*;
         let allowed = match (*self, next) {
-            (Queued, Downloading | Paused | Cancelled) => true,
+            (Queued, Downloading | Processing | Failed | Paused | Cancelled) => true,
             (Downloading, Processing) | (Processing, Downloading) => true,
             (s, Completed | Interrupted | Paused | Failed | Cancelled) => s.running(),
             (s, Queued) => s.retryable(),
@@ -967,6 +967,9 @@ pub struct PlaylistDownloadedItem {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
+    pub availability: Availability,
+    #[serde(skip_serializing_if = "std::collections::HashSet::is_empty")]
+    pub unavailable_tracks: std::collections::HashSet<usize>,
     pub id: i64,
     pub url: String,
     pub name: String,
@@ -1001,7 +1004,19 @@ pub struct Job {
     pub file: PathBuf,
     pub meta: JobMeta,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Availability {
+    #[default]
+    Available,
+    Deleted,
+    Unavailable,
+}
+
 impl Job {
+    pub fn missing(&self) -> bool {
+        self.availability != Availability::Available
+    }
+
     /// Returns the actual lowercase file extension when available, falling back
     /// to the chosen output format (excluding `"best"`) and then the source extension.
     pub fn effective_extension(&self) -> Option<String> {
@@ -1103,6 +1118,12 @@ pub fn normalize_url(url: &str) -> String {
     let trimmed = url.trim();
     let trimmed = trimmed.strip_suffix('#').unwrap_or(trimmed);
     trimmed.to_string()
+}
+
+/// The library is newest-first. Both the scheduler and the queue view use
+/// this iterator so priority changes never depend on a visual sort or filter.
+pub fn queued_jobs(jobs: &[Job]) -> impl Iterator<Item = &Job> {
+    jobs.iter().rev().filter(|job| job.state == State::Queued)
 }
 
 /// Returns true if an active (queued, downloading, or processing) job already targets the same URL.

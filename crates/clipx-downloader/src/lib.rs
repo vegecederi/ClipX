@@ -1,3 +1,4 @@
+mod monitor;
 mod process;
 mod ytdlp_update;
 use anyhow::Result;
@@ -106,6 +107,8 @@ pub enum Request {
     ClearHistory,
     RemoveFromHistory(i64),
     Remove(i64),
+    RemoveMissing(i64),
+    RemoveQueued(i64),
     DeleteFile(i64),
     MoveQueue(i64, i32),
     StartNow(i64),
@@ -285,7 +288,7 @@ impl Worker {
         let Some(job) = self
             .jobs
             .iter_mut()
-            .find(|j| j.id == id && j.state.running())
+            .find(|j| j.id == id && (j.state.running() || j.state == State::Queued))
         else {
             return;
         };
@@ -321,7 +324,14 @@ impl Worker {
         }
         let phase = match &event {
             Event::Processing(i) if *i == id => State::Processing,
-            Event::Progress(i, _) if *i == id => State::Downloading,
+            Event::Progress(i, p) if *i == id => {
+                // A reserved slot can spend time in extraction or waiting on
+                // the remote server. An empty progress sample is not a transfer.
+                if job.state == State::Queued && p.fraction == 0. && p.speed == 0. {
+                    return;
+                }
+                State::Downloading
+            }
             _ => return,
         };
         let is_playlist = job.playlist;
@@ -361,6 +371,8 @@ impl Worker {
         match result {
             Ok(path) => {
                 job.file = path;
+                job.availability = Availability::Available;
+                job.unavailable_tracks.clear();
                 job.retry_in_secs = None;
                 job.retry_count = 0;
                 if job.playlist && job.playlist_bytes > 0 {
@@ -446,7 +458,8 @@ impl Worker {
                 }
             }
             Request::Settings(s) => {
-                let s = *s;
+                let mut s = *s;
+                s.limit = s.limit.clamp(1, 8);
                 let changed = self.settings.binaries != s.binaries
                     || self.settings.ytdlp_path != s.ytdlp_path
                     || self.settings.ffmpeg_path != s.ffmpeg_path
@@ -532,6 +545,7 @@ impl Worker {
             Request::Add(mut j) => {
                 *next += 1;
                 j.id = *next;
+                j.state = State::Queued;
                 if j.meta.created_at.is_none() {
                     j.meta.created_at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -552,49 +566,73 @@ impl Worker {
                 self.jobs.insert(0, *j);
                 self.publish(*next)
             }
-            Request::MoveQueue(id, delta) => {
-                let Some(pos) = self.jobs.iter().position(|j| j.id == id) else {
+            Request::MoveQueue(id, _) | Request::StartNow(id) => {
+                let waiting = self
+                    .jobs
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, j)| j.state == State::Queued && !self.running.contains_key(&j.id))
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>();
+                let Some(from) = waiting.iter().position(|&index| self.jobs[index].id == id) else {
                     return;
                 };
-                if self.jobs[pos].state != State::Queued {
-                    return;
-                }
-                // Note: self.jobs is stored newest-first; the worker dequeues from the back (rev).
-                // Moving "up" in the UI list means towards index 0; moving "down" means towards len-1.
-                let target = if delta < 0 {
-                    self.jobs[..pos]
-                        .iter()
-                        .rposition(|j| j.state == State::Queued)
-                } else {
-                    self.jobs[pos + 1..]
-                        .iter()
-                        .position(|j| j.state == State::Queued)
-                        .map(|offset| pos + 1 + offset)
+                let to = match req {
+                    Request::StartNow(_) => 0,
+                    Request::MoveQueue(_, delta) if delta < 0 => from.saturating_sub(1),
+                    _ => (from + 1).min(waiting.len() - 1),
                 };
-                if let Some(other) = target {
-                    self.jobs.swap(pos, other);
-                    let order = self.jobs.iter().map(|j| j.id).collect();
-                    let _ = self.events.try_send(Event::Reordered(order));
-                }
-            }
-            Request::StartNow(id) => {
-                let Some(pos) = self.jobs.iter().position(|j| j.id == id) else {
-                    return;
-                };
-                if self.jobs[pos].state != State::Queued {
+                if from == to {
                     return;
                 }
-                // Move to the back of self.jobs so the FIFO worker picks it next when a slot opens.
-                let job = self.jobs.remove(pos);
-                self.jobs.push(job);
+                let mut swaps = waiting[from.min(to)..=from.max(to)]
+                    .windows(2)
+                    .map(|pair| (pair[0], pair[1]))
+                    .collect::<Vec<_>>();
+                if from > to {
+                    swaps.reverse();
+                }
+                for &(a, b) in &swaps {
+                    self.jobs.swap(a, b);
+                }
+                if let Err(e) = self.store.save_order(&self.jobs) {
+                    for &(a, b) in swaps.iter().rev() {
+                        self.jobs.swap(a, b);
+                    }
+                    self.error(e);
+                    return;
+                }
                 let order = self.jobs.iter().map(|j| j.id).collect();
                 let _ = self.events.try_send(Event::Reordered(order));
+            }
+            Request::RemoveMissing(id) | Request::RemoveQueued(id) => {
+                if self.jobs.iter().any(|j| {
+                    j.id == id
+                        && match req {
+                            Request::RemoveQueued(_) => j.state == State::Queued,
+                            _ => j.missing(),
+                        }
+                }) {
+                    if let Some(h) = self.running.remove(&id) {
+                        h.abort();
+                    }
+                    if let Err(e) = self.store.remove(id) {
+                        self.error(e);
+                        return;
+                    }
+                    self.jobs.retain(|j| j.id != id);
+                    let _ = self.events.try_send(Event::Removed(id));
+                }
             }
             Request::DeleteFile(id) => {
                 let Some(index) = self.jobs.iter().position(|j| j.id == id) else {
                     return;
                 };
-                if let Some(h) = self.running.get(&id) {
+                if self.jobs[index].missing() || self.jobs[index].state == State::Queued {
+                    return;
+                }
+                if let Some(h) = self.running.remove(&id) {
                     h.abort();
                 }
                 let targets: Vec<PathBuf> =
@@ -690,7 +728,7 @@ impl Worker {
                     .collect();
                 for id in ids {
                     self.cancel_retry_timer(id);
-                    if let Some(h) = self.running.get(&id) {
+                    if let Some(h) = self.running.remove(&id) {
                         h.abort();
                     }
                     if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id)
@@ -742,7 +780,7 @@ impl Worker {
                 let ids: Vec<i64> = self
                     .jobs
                     .iter()
-                    .filter(|j| j.state == State::Completed)
+                    .filter(|j| j.state == State::Completed && !j.missing())
                     .map(|j| j.id)
                     .collect();
                 for id in ids {
@@ -789,7 +827,7 @@ impl Worker {
                 if matches!(
                     req,
                     Request::Pause(_) | Request::Cancel(_) | Request::Remove(_)
-                ) && let Some(h) = self.running.get(&id)
+                ) && let Some(h) = self.running.remove(&id)
                 {
                     h.abort();
                 }
@@ -821,6 +859,9 @@ impl Worker {
                         job.error.clear()
                     }
                     Request::Rename(_, raw_name) => {
+                        if job.missing() {
+                            return;
+                        }
                         if job.state.running() {
                             self.error(clipx_core::i18n::t("err-rename-active"));
                             return;
@@ -902,6 +943,7 @@ impl Worker {
         }
     }
     async fn run(mut self, requests: Receiver<Request>) {
+        let (tracking, changes) = monitor::start(&self.jobs);
         let mut tasks = JoinSet::new();
         let (signals, updates) = async_channel::unbounded();
         let mut posters = JoinSet::new();
@@ -909,20 +951,16 @@ impl Worker {
         self.check();
         let mut next = self.jobs.iter().map(|j| j.id).max().unwrap_or_default();
         loop {
-            while self.running.len() < self.settings.limit {
-                let Some(j) = self
-                    .jobs
-                    .iter_mut()
-                    .rev()
-                    .find(|j| j.state == State::Queued && !self.running.contains_key(&j.id))
+            while tasks.len() < self.settings.limit {
+                let Some(j) = queued_jobs(&self.jobs).find(|j| !self.running.contains_key(&j.id))
                 else {
                     break;
                 };
-                j.state.transition(State::Downloading);
+                // Reserve capacity without advertising a download until the
+                // process reports actual bytes or starts post-processing.
                 let mut job = j.clone();
                 let id = j.id;
                 let refresh_meta = self.pending_refresh.remove(&id);
-                self.publish(id);
                 let signals = signals.clone();
                 let settings = self.settings.clone();
                 self.running.insert(
@@ -985,6 +1023,7 @@ impl Worker {
                     };
                     let id=self.active_id(task);
                     self.complete(task,result);
+                    tracking.send_replace(monitor::targets(&self.jobs));
                     if let Some(id)=id && let Some(j)=self.jobs.iter().find(|j|j.id==id)
                         && j.state==State::Completed {
                         if !j.playlist {
@@ -1017,9 +1056,28 @@ impl Worker {
                         job.thumbnail=path;self.publish(id);
                     }
                 }
+                Ok((target, status)) = changes.recv() => {
+                    if let Some(job) = self.jobs.iter_mut().find(|j| j.id == target.id)
+                        && target.matches(job) && (job.availability != status.availability || job.unavailable_tracks != status.tracks) {
+                        let mut updated = job.clone();
+                        updated.availability = status.availability;
+                        updated.unavailable_tracks = status.tracks;
+                        match self.store.save(&updated) {
+                            Ok(()) => {
+                                *job = updated;
+                                let _ = self.events.try_send(Event::Job(Box::new(job.clone())));
+                            }
+                            Err(e) => self.error(e),
+                        }
+                    }
+                }
                 request = requests.recv() => match request {
                     Ok(Request::Quit) | Err(_) => break,
-                    Ok(request) => self.handle(request, &mut next).await,
+                    Ok(request) => {
+                        let refresh = matches!(request, Request::Remove(_) | Request::RemoveMissing(_) | Request::RemoveQueued(_) | Request::ClearCompleted | Request::DeleteFile(_) | Request::Rename(..));
+                        self.handle(request, &mut next).await;
+                        if refresh { tracking.send_replace(monitor::targets(&self.jobs)); }
+                    },
                 }
             }
         }
@@ -1062,7 +1120,7 @@ mod tests {
             cache: root.clone(),
             jobs: vec![Job {
                 id: 1,
-                state: State::Downloading,
+                state: State::Queued,
                 ..Default::default()
             }],
             events,
@@ -1083,8 +1141,21 @@ mod tests {
         worker.running.insert(1, current);
         worker.signal(old_id, Event::Processing(1));
         worker.complete(old_id, Err(anyhow::anyhow!("stale")));
-        assert_eq!(worker.jobs[0].state, State::Downloading);
+        assert_eq!(worker.jobs[0].state, State::Queued);
         assert_eq!(worker.running.len(), 1);
+        worker.signal(current_id, Event::Progress(1, Progress::default()));
+        assert_eq!(worker.jobs[0].state, State::Queued);
+        worker.signal(
+            current_id,
+            Event::Progress(
+                1,
+                Progress {
+                    fraction: 0.1,
+                    ..Default::default()
+                },
+            ),
+        );
+        assert_eq!(worker.jobs[0].state, State::Downloading);
         worker.signal(current_id, Event::Processing(1));
         let file = root.join("completed.mp4");
         std::fs::write(&file, b"media")?;
@@ -1265,6 +1336,139 @@ mod tests {
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scheduler_respects_capacity_and_priority_across_restart() -> Result<()> {
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+        for limit in [1, 2, 3] {
+            let root = std::env::temp_dir()
+                .join(format!("clipx-scheduler-{}-{limit}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let (store, mut settings, _) = Store::open(root.clone(), root.clone())?;
+            settings.limit = limit;
+            settings.notifications = false;
+            settings.binaries = root.clone();
+            let exe = root.join("yt-dlp");
+            std::fs::write(
+                &exe,
+                r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -P) shift; dir="$1" ;;
+    --) shift; url="$1"; break ;;
+  esac
+  shift
+done
+[ -n "$dir" ] || exit 0
+echo 'CX:{"downloaded_bytes":0,"total_bytes":100,"speed":0}'
+echo 'CX:{"downloaded_bytes":20,"total_bytes":100,"speed":10}'
+while [ ! -f "$dir/../release" ]; do sleep .02; done
+case "$url" in */fail) echo 'ERROR: fixture failed' >&2; exit 1;; esac
+out="$dir/${dir##*/}.mp4"
+echo data > "$out"
+printf 'FILE:"%s"\n' "$out"
+"#,
+            )?;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+            let (tx, requests) = async_channel::unbounded();
+            let (events, rx) = async_channel::unbounded();
+            let mut worker = Worker {
+                store,
+                settings,
+                cache: root.join("cache"),
+                jobs: vec![],
+                events,
+                running: HashMap::new(),
+                retry_timers: HashMap::new(),
+                retry_tx: tx.clone(),
+                lookup: None,
+                thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+                pending_refresh: Default::default(),
+            };
+            let mut next = 0;
+            for id in 1..=5 {
+                worker
+                    .handle(
+                        Request::Add(Box::new(Job {
+                            name: format!("job-{id}"),
+                            folder: root.clone(),
+                            output: "mp4".into(),
+                            url: format!(
+                                "https://example.org/{}",
+                                if id == 5 { "fail" } else { "ok" }
+                            ),
+                            state: State::Downloading,
+                            ..Default::default()
+                        })),
+                        &mut next,
+                    )
+                    .await;
+            }
+            worker.handle(Request::MoveQueue(3, -1), &mut next).await;
+            worker.handle(Request::MoveQueue(1, 1), &mut next).await;
+            worker.handle(Request::StartNow(5), &mut next).await;
+            let expected = [5, 3, 1, 2, 4];
+            let (store, _, jobs) = Store::open(root.clone(), root.clone())?;
+            assert_eq!(
+                queued_jobs(&jobs).map(|j| j.id).collect::<Vec<_>>(),
+                expected
+            );
+            worker.store = store;
+            worker.jobs = jobs;
+            let task = tokio::spawn(worker.run(requests));
+            let mut states = HashMap::new();
+            let mut started = Vec::new();
+            let mut released = false;
+            tokio::time::timeout(Duration::from_secs(12), async {
+                while let Ok(event) = rx.recv().await {
+                    if let Event::Job(job) = event {
+                        let old = states.insert(job.id, job.state);
+                        if job.state == State::Downloading && old != Some(State::Downloading) {
+                            assert_eq!(old, Some(State::Queued));
+                            started.push(job.id);
+                        }
+                        let active = states.values().filter(|s| s.running()).count();
+                        assert!(active <= limit);
+                        if !released && active == limit {
+                            assert!(
+                                expected[limit..]
+                                    .iter()
+                                    .all(|id| states[id] == State::Queued)
+                            );
+                            tx.send(Request::Pause(5)).await.unwrap();
+                            released = true;
+                        }
+                        if job.id == 5 && job.state == State::Paused {
+                            std::fs::write(root.join("release"), b"").unwrap();
+                        }
+                        if states.values().filter(|s| **s == State::Completed).count() == 4 {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await?;
+            assert_eq!(
+                started[..limit]
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>(),
+                expected[..limit].iter().copied().collect()
+            );
+            if limit == 1 {
+                assert_eq!(started, expected);
+            }
+            assert_eq!(states[&5], State::Paused);
+            tx.send(Request::Quit).await?;
+            task.await?;
+            let (store, _, jobs) = Store::open(root.clone(), root.clone())?;
+            assert!(jobs.iter().all(|j| states[&j.id] == j.state));
+            drop(store);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires the local server from scripts/smoke.sh"]
     async fn local_media_queue() -> Result<()> {
@@ -1319,8 +1523,7 @@ mod tests {
                         states.insert(j.id, j.state);
                         max_active =
                             max_active.max(states.values().filter(|s| s.running()).count());
-                        queued |= j.id == 3
-                            && j.state == State::Queued
+                        queued |= states.get(&3) == Some(&State::Queued)
                             && states.values().filter(|s| s.running()).count() == 2;
                     }
                     Event::Progress(1, p) if p.fraction > 0.05 && !cancelled => {

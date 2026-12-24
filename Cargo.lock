@@ -1085,6 +1085,7 @@ dependencies = [
  "clipx-media",
  "clipx-platform",
  "clipx-storage",
+ "notify",
  "pgp",
  "serde_json",
  "sha2",

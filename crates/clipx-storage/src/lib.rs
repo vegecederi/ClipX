@@ -21,9 +21,18 @@ impl Store {
         settings.limit = settings.limit.clamp(1, 8);
         let db = Connection::open(dir.join("history.sqlite"))?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);")?;
+        // Older libraries use the job ID as their insertion order.
+        let has_order: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='queue_order')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_order {
+            db.execute("ALTER TABLE jobs ADD COLUMN queue_order INTEGER", [])?;
+        }
         let mut jobs = vec![];
         for row in db
-            .prepare("SELECT payload FROM jobs ORDER BY id DESC")?
+            .prepare("SELECT payload FROM jobs ORDER BY COALESCE(queue_order, id) DESC, id DESC")?
             .query_map([], |r| r.get::<_, String>(0))?
         {
             let mut j: Job = serde_json::from_str(&row?)?;
@@ -42,9 +51,21 @@ impl Store {
     }
     pub fn save(&self, j: &Job) -> Result<()> {
         self.db.execute(
-            "INSERT OR REPLACE INTO jobs VALUES(?1,?2)",
+            "INSERT INTO jobs(id, payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
             (j.id, serde_json::to_string(j)?),
         )?;
+        Ok(())
+    }
+    /// Persist the worker's newest-first order atomically, independently of progress updates.
+    pub fn save_order(&mut self, jobs: &[Job]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        {
+            let mut update = tx.prepare("UPDATE jobs SET queue_order=?1 WHERE id=?2")?;
+            for (rank, job) in jobs.iter().rev().enumerate() {
+                update.execute((i64::try_from(rank)? + 1, job.id))?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn remove(&self, id: i64) -> Result<()> {

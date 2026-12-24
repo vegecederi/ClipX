@@ -102,7 +102,16 @@ pub fn metadata_summary(j: &Job, prefs: &MetadataPrefs) -> String {
     }
     parts.join(" · ")
 }
+fn job_status(job: &Job) -> String {
+    match job.availability {
+        Availability::Deleted => i18n::t("state-deleted"),
+        Availability::Unavailable => i18n::t("state-unavailable"),
+        Availability::Available => state_label(job.state),
+    }
+}
+
 struct CompletedMenuData {
+    missing: bool,
     id: i64,
     is_playlist: bool,
     from_history: bool,
@@ -122,6 +131,52 @@ fn populate_completed_menu(
 ) -> gpui_component::menu::PopupMenu {
     let id = data.id;
     let p = data.p;
+    if data.missing {
+        let remove = data.weak.clone();
+        let props = data.weak.clone();
+        let again = data.weak.clone();
+        let url = data.url.clone();
+        let copy = url.clone();
+        return menu
+            .action_context(data.handle.clone())
+            .min_w(px(230.))
+            .item(
+                PopupMenuItem::new(i18n::t("ctx-remove-from-list"))
+                    .icon(icon("x").small())
+                    .on_click(move |_, _, cx| {
+                        let _ = remove.update(cx, |s, _| s.send(Request::RemoveMissing(id)));
+                    }),
+            )
+            .when(!url.trim().is_empty(), |m| {
+                m.item(
+                    PopupMenuItem::new(i18n::t("ctx-copy-original-url"))
+                        .icon(icon("copy").small())
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        }),
+                )
+            })
+            .when(clipx_downloader::valid(&url), |m| {
+                m.item(
+                    PopupMenuItem::new(i18n::t("ctx-download-again"))
+                        .icon(icon("download").small())
+                        .on_click(move |_, w, cx| {
+                            let _ = again.update(cx, |s, cx| {
+                                s.page(Page::Downloads, w, cx);
+                                set(&s.url, url.clone(), w, cx);
+                                s.inspect(w, cx);
+                            });
+                        }),
+                )
+            })
+            .item(
+                PopupMenuItem::new(i18n::t("ctx-properties"))
+                    .icon(icon("info").small())
+                    .on_click(move |_, w, cx| {
+                        let _ = props.update(cx, |s, cx| s.show_properties(id, w, cx));
+                    }),
+            );
+    }
     let w_open = data.weak.clone();
     let w_rename = data.weak.clone();
     let w_props = data.weak.clone();
@@ -403,6 +458,7 @@ fn populate_stopped_menu(
 }
 
 struct MultiMenuData {
+    queued_ids: Vec<i64>,
     from_history: bool,
     pause_ids: Vec<i64>,
     resume_ids: Vec<i64>,
@@ -428,6 +484,7 @@ fn populate_multi_menu(
     let retry_ids = data.retry_ids.clone();
     let urls = data.urls.clone();
     let all_ids = data.all_ids.clone();
+    let queued_ids = data.queued_ids.clone();
     let w_pause = data.weak.clone();
     let w_resume = data.weak.clone();
     let w_retry = data.weak.clone();
@@ -536,14 +593,31 @@ fn populate_multi_menu(
             }),
         );
     } else {
-        m = m.item(
-            PopupMenuItem::new(i18n::t("ctx-delete-selected"))
-                .danger()
-                .icon(icon("trash").small())
-                .on_click(move |_, w, cx| {
-                    let _ = w_del.update(cx, |s, cx| s.delete_ids_confirm(all_ids.clone(), w, cx));
-                }),
-        );
+        if !queued_ids.is_empty() {
+            let remove = data.weak.clone();
+            m = m.item(
+                PopupMenuItem::new(i18n::t("ctx-remove-queued"))
+                    .icon(icon("trash").small())
+                    .on_click(move |_, _, cx| {
+                        let _ = remove.update(cx, |s, _| {
+                            for &id in &queued_ids {
+                                s.send(Request::RemoveQueued(id));
+                            }
+                        });
+                    }),
+            );
+        }
+        if !all_ids.is_empty() {
+            m = m.item(
+                PopupMenuItem::new(i18n::t("ctx-delete-selected"))
+                    .danger()
+                    .icon(icon("trash").small())
+                    .on_click(move |_, w, cx| {
+                        let _ =
+                            w_del.update(cx, |s, cx| s.delete_ids_confirm(all_ids.clone(), w, cx));
+                    }),
+            );
+        }
     }
     m
 }
@@ -614,30 +688,134 @@ impl Render for Meter {
             .child(div().h(px(3.)).rounded(px(2.)).bg(p.line).child(fill))
     }
 }
-pub fn thumbnail(path: &std::path::Path, width: f32, height: f32, p: Palette) -> Div {
-    let radius = px(5.);
+fn thumbnail_frame(width: f32, height: f32, p: Palette) -> Div {
     row()
+        .relative()
         .justify_center()
         .w(px(width))
         .h(px(height))
         .flex_shrink_0()
-        .rounded(radius)
+        .rounded(px(5.))
         .overflow_hidden()
         .bg(p.hover)
         .text_color(p.dim)
-        .when_else(
-            path.as_os_str().is_empty(),
-            |d| d.child(icon("film")),
-            |d| {
-                d.child(
-                    img(path.to_owned())
-                        .size_full()
-                        .rounded(radius)
-                        .object_fit(ObjectFit::Cover),
-                )
+}
+
+fn thumbnail_image(path: &std::path::Path) -> Img {
+    img(path.to_owned())
+        .size_full()
+        .rounded(px(5.))
+        .object_fit(ObjectFit::Cover)
+}
+
+pub fn thumbnail(path: &std::path::Path, width: f32, height: f32, p: Palette) -> Div {
+    thumbnail_frame(width, height, p).when_else(
+        path.as_os_str().is_empty(),
+        |d| d.child(icon("film")),
+        |d| d.child(thumbnail_image(path)),
+    )
+}
+
+fn job_thumbnail(job: &Job, width: f32, height: f32, p: Palette, reduce: bool) -> AnyElement {
+    if job.state != State::Completed {
+        return thumbnail(&job.thumbnail, width, height, p).into_any_element();
+    }
+    let deleted = job.availability == Availability::Deleted;
+    let path = job.thumbnail.clone();
+    thumbnail_frame(width, height, p)
+        .with_spring(
+            ("deleted-thumbnail", job.id as usize),
+            section_spring(if deleted { 1. } else { 0. }, reduce),
+            move |d, t| {
+                let t = t.clamp(0., 1.);
+                // GPUI's grayscale switch is binary. Cross-fade the same cached
+                // image, accounting for the top layer covering the bottom one.
+                let opacity = 1. - 0.65 * t;
+                let gray = opacity * t;
+                let color = opacity * (1. - t) / (1. - gray);
+                d.when(!path.as_os_str().is_empty() && t < 1., |d| {
+                    d.child(thumbnail_image(&path).opacity(color))
+                })
+                .when(!path.as_os_str().is_empty() && t > 0., |d| {
+                    d.child(
+                        thumbnail_image(&path)
+                            .absolute()
+                            .inset_0()
+                            .grayscale(true)
+                            .opacity(gray),
+                    )
+                })
+                .when(path.as_os_str().is_empty() && t < 1., |d| {
+                    d.child(div().opacity(1. - t).child(icon("film")))
+                })
+                .when(t > 0., |d| {
+                    d.child(
+                        row()
+                            .absolute()
+                            .inset_0()
+                            .justify_center()
+                            .opacity(t)
+                            .child(icon("file-x").size(px(16.)).text_color(p.text)),
+                    )
+                })
             },
         )
+        .into_any_element()
 }
+
+fn job_title(job: &Job, p: Palette, badge_id: &'static str) -> Div {
+    let id = job.id as usize;
+    let deleted = job.availability == Availability::Deleted;
+    let (badge_icon, badge_tip) = job.media_badge();
+    row()
+        .w_full()
+        .min_w_0()
+        .gap(px(6.))
+        .child(
+            div()
+                .id((badge_id, id))
+                .flex_shrink_0()
+                .text_color(if job.playlist { p.accent } else { p.dim })
+                .tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(badge_tip.clone()).build(w, cx)
+                })
+                .child(icon(badge_icon).size(px(14.))),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .when_else(
+                    deleted,
+                    |d| d.line_through().text_color(p.dim),
+                    |d| d.flex_1(),
+                )
+                .child(job.name.clone()),
+        )
+        .when(deleted, |d| {
+            d.child(
+                row()
+                    .id(("deleted-badge", id))
+                    .flex_shrink_0()
+                    .h(px(18.))
+                    .px(px(5.))
+                    .gap(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(p.bad.opacity(0.28))
+                    .text_color(p.bad)
+                    .text_size(px(11.))
+                    .tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new(i18n::t("tip-deleted-file"))
+                            .build(w, cx)
+                    })
+                    .child(icon("trash").size(px(11.)))
+                    .child(i18n::t("state-deleted")),
+            )
+        })
+}
+
 impl Screen {
     pub(crate) fn matches_page(&self, j: &Job, page: Page) -> bool {
         match page {
@@ -729,7 +907,11 @@ impl Screen {
             })
             .map(|(i, _)| i)
             .collect();
-        if !f.is_default() {
+        if self.page == Page::Queue && f.is_default() {
+            // Show the next transfer first, followed by paused/interrupted jobs.
+            indices.reverse();
+            indices.sort_by_key(|&i| self.jobs[i].state != State::Queued);
+        } else if !f.is_default() {
             indices.sort_by(|&a, &b| {
                 let ja = &self.jobs[a];
                 let jb = &self.jobs[b];
@@ -844,11 +1026,16 @@ impl Screen {
         let mut retry_ids = Vec::new();
         let mut urls = Vec::new();
         let mut all_ids = Vec::new();
+        let mut queued_ids = Vec::new();
         for j in &self.jobs {
             if !self.selected.contains(&j.id) {
                 continue;
             }
-            all_ids.push(j.id);
+            if j.state == State::Queued {
+                queued_ids.push(j.id);
+            } else if !j.missing() || from_history {
+                all_ids.push(j.id);
+            }
             match j.state {
                 State::Queued | State::Downloading | State::Processing => pause_ids.push(j.id),
                 State::Paused | State::Interrupted => resume_ids.push(j.id),
@@ -860,6 +1047,7 @@ impl Screen {
             }
         }
         MultiMenuData {
+            queued_ids,
             from_history,
             pause_ids,
             resume_ids,
@@ -940,13 +1128,22 @@ impl Screen {
             return;
         }
         let ids: Vec<i64> = self.selected.iter().copied().collect();
+        for job in &self.jobs {
+            if self.selected.contains(&job.id) && job.state == State::Queued {
+                self.send(Request::RemoveQueued(job.id));
+            }
+        }
         self.delete_ids_confirm(ids, w, cx);
     }
     pub fn delete_file_confirm(&mut self, id: i64, w: &mut Window, cx: &mut Context<Self>) {
         self.delete_ids_confirm(vec![id], w, cx);
     }
     pub fn delete_ids_confirm(&mut self, ids: Vec<i64>, w: &mut Window, cx: &mut Context<Self>) {
-        let targets: Vec<&Job> = self.jobs.iter().filter(|j| ids.contains(&j.id)).collect();
+        let targets: Vec<&Job> = self
+            .jobs
+            .iter()
+            .filter(|j| ids.contains(&j.id) && !j.missing() && j.state != State::Queued)
+            .collect();
         if targets.is_empty() {
             return;
         }
@@ -1140,7 +1337,7 @@ impl Screen {
             .completed_at
             .map(format_timestamp)
             .unwrap_or_else(|| "—".into());
-        let state_text = state_label(j.state);
+        let state_text = job_status(&j);
         let platform_text = j.platform_name().unwrap_or_else(|| "—".into());
 
         w.open_dialog(cx, move |dialog, _, _| {
@@ -1376,7 +1573,7 @@ impl Screen {
         if let Some(j) = self
             .jobs
             .iter()
-            .find(|j| self.selected.contains(&j.id) && !j.state.running())
+            .find(|j| self.selected.contains(&j.id) && !j.state.running() && !j.missing())
         {
             self.editing = Some(j.id);
             set(&self.rename, j.name.clone(), w, cx);
@@ -1384,14 +1581,13 @@ impl Screen {
             cx.notify()
         }
     }
-    fn item(&self, j: &Job, p: Palette, cx: &Context<Self>) -> AnyElement {
+    fn item(&self, j: &Job, position: Option<usize>, p: Palette, cx: &Context<Self>) -> AnyElement {
         let id = j.id;
         let selected = self.selected.contains(&id);
         let done = j.state == State::Completed;
         let failed = j.state == State::Failed;
         let editing = self.editing == Some(id);
         let stopped = j.state.retryable();
-        let file = j.file.clone();
         let mut info = col().flex_1().gap(px(3.));
         if editing {
             info = info.child(clipboard::input(
@@ -1399,34 +1595,9 @@ impl Screen {
                 Input::new(&self.rename).small(),
             ))
         } else {
-            let (badge_icon, badge_tip) = j.media_badge();
-            info = info.child(
-                row()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(
-                        div()
-                            .id(("media-badge", id as usize))
-                            .flex_shrink_0()
-                            .text_color(if j.playlist { p.accent } else { p.dim })
-                            .tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(badge_tip.clone())
-                                    .build(w, cx)
-                            })
-                            .child(icon(badge_icon).size(px(14.))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(j.name.clone()),
-                    ),
-            )
+            info = info.child(job_title(j, p, "media-badge"));
         }
+        let deleted = j.availability == Availability::Deleted;
         let meta_line = metadata_summary(j, &self.prefs.metadata);
         let full_meta_tooltip = metadata_summary(j, &MetadataPrefs::default());
         let now_secs = std::time::SystemTime::now()
@@ -1434,7 +1605,9 @@ impl Screen {
             .ok()
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let show_completed_status = if done {
+        let show_completed_status = if deleted {
+            false
+        } else if done && !j.missing() {
             j.meta
                 .completed_at
                 .map(|ts| now_secs.saturating_sub(ts) < 6)
@@ -1442,7 +1615,7 @@ impl Screen {
         } else {
             true
         };
-        let completed_opacity = if done {
+        let completed_opacity = if done && !j.missing() {
             j.meta
                 .completed_at
                 .map(|ts| {
@@ -1453,7 +1626,9 @@ impl Screen {
         } else {
             1.0
         };
-        let status_text = if let Some(secs) = j.retry_in_secs {
+        let status_text = if let Some(position) = position {
+            i18n::t_args("queue-position", &[("position", position.into())])
+        } else if let Some(secs) = j.retry_in_secs {
             i18n::t_args(
                 "retry-attempt-status",
                 &[
@@ -1463,9 +1638,9 @@ impl Screen {
                 ],
             )
         } else {
-            state_label(j.state)
+            job_status(j)
         };
-        let playlist_counter = if j.playlist {
+        let playlist_counter = if j.playlist && j.state != State::Queued {
             if done {
                 let actual_count = if !j.playlist_files.is_empty() {
                     j.playlist_files.len()
@@ -1526,6 +1701,7 @@ impl Screen {
                     let tip = full_meta_tooltip.clone();
                     d.child(
                         caption(meta_line, p)
+                            .when(deleted, |d| d.opacity(0.86))
                             .id(("meta", id as usize))
                             .min_w_0()
                             .when(!tip.is_empty(), |c| {
@@ -1539,7 +1715,7 @@ impl Screen {
                     })
                 })
                 .when(show_completed_status, |d| {
-                    let status_color = if done {
+                    let status_color = if done && !j.missing() {
                         p.ok
                     } else if failed {
                         p.bad
@@ -1603,6 +1779,10 @@ impl Screen {
                                 .size(px(11.))
                                 .text_color(status_color)
                                 .into_any_element(),
+                            State::Completed if j.missing() => icon("circle-alert")
+                                .size(px(11.))
+                                .text_color(status_color)
+                                .into_any_element(),
                             State::Completed => icon("check")
                                 .size(px(11.))
                                 .text_color(status_color)
@@ -1623,7 +1803,7 @@ impl Screen {
                             .gap(px(4.))
                             .opacity(completed_opacity)
                             .child(status_icon)
-                            .child(caption(status_text, p).text_color(if done {
+                            .child(caption(status_text, p).text_color(if done && !j.missing() {
                                 p.ok
                             } else if failed {
                                 p.bad
@@ -1661,6 +1841,7 @@ impl Screen {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation());
         let is_playlist = j.playlist;
+        let missing = j.missing();
         if done {
             actions = self.completed_action_buttons(j, false, p, cx);
         } else {
@@ -1706,20 +1887,25 @@ impl Screen {
                         .on_click(cx.listener(move |s, _, _, _| s.send(Request::Cancel(id)))),
                 );
             }
-            let del_tip = i18n::t(if is_playlist {
-                "ctx-delete-playlist"
+            if state == State::Queued {
+                actions = actions.child(
+                    act_btn("remove-queued", "trash", i18n::t("ctx-remove-queued"))
+                        .on_click(cx.listener(move |s, _, _, _| s.send(Request::RemoveQueued(id)))),
+                );
             } else {
-                "ctx-delete-file"
-            });
-            actions =
-                actions
+                let del_tip = i18n::t(if is_playlist {
+                    "ctx-delete-playlist"
+                } else {
+                    "ctx-delete-file"
+                });
+                actions = actions
                     .child(act_btn("delete-job", "trash", del_tip).on_click(
                         cx.listener(move |s, _, w, cx| s.delete_file_confirm(id, w, cx)),
                     ));
+            }
         }
-        let _ = file;
-        let multi_ctx =
-            (self.selected.len() > 1 && selected).then(|| self.multi_menu_data(false, p, cx));
+        let multi_ctx = (!j.missing() && self.selected.len() > 1 && selected)
+            .then(|| self.multi_menu_data(false, p, cx));
         let line = row()
             .id(("job", id as usize))
             .relative()
@@ -1758,7 +1944,7 @@ impl Screen {
                     s.handle_item_click(id, ev, true, w, cx);
                 }))
             })
-            .child(thumbnail(&j.thumbnail, 94., 54., p))
+            .child(job_thumbnail(j, 94., 54., p, self.prefs.reduce))
             .child(info)
             .child(actions);
         line.context_menu(move |menu, _, _| {
@@ -1769,6 +1955,7 @@ impl Screen {
             match state {
                 State::Completed => {
                     let data = CompletedMenuData {
+                        missing,
                         id,
                         is_playlist,
                         from_history: false,
@@ -1857,7 +2044,8 @@ impl Screen {
                     let w_up = weak.clone();
                     let w_down = weak.clone();
                     let w_props = weak.clone();
-                    let w_term = weak.clone();
+                    let w_pause = weak.clone();
+                    let w_cancel = weak.clone();
                     let w_remove = weak.clone();
                     let u1 = url.clone();
                     m = m
@@ -1912,29 +2100,29 @@ impl Screen {
                                 let _ = w_props.update(cx, |s, cx| s.show_properties(id, w, cx));
                             }),
                         )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-view-in-terminal"), "", p)
-                            })
-                            .icon(icon("terminal").small())
-                            .accessibility_label(i18n::t("ctx-view-in-terminal"))
-                            .on_click(move |_, w, cx| {
-                                let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
-                            }),
-                        )
                         .separator()
                         .item(
-                            PopupMenuItem::new(i18n::t(if is_playlist {
-                                "ctx-delete-playlist"
-                            } else {
-                                "ctx-delete-file"
-                            }))
-                            .danger()
-                            .icon(icon("trash").small())
-                            .on_click(move |_, w, cx| {
-                                let _ =
-                                    w_remove.update(cx, |s, cx| s.delete_file_confirm(id, w, cx));
-                            }),
+                            PopupMenuItem::new(i18n::t("ctx-pause"))
+                                .icon(icon("pause").small())
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_pause.update(cx, |s, _| s.send(Request::Pause(id)));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(i18n::t("ctx-cancel"))
+                                .icon(icon("circle-stop").small())
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_cancel.update(cx, |s, _| s.send(Request::Cancel(id)));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(i18n::t("ctx-remove-queued"))
+                                .danger()
+                                .icon(icon("trash").small())
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_remove
+                                        .update(cx, |s, _| s.send(Request::RemoveQueued(id)));
+                                }),
                         );
                 }
                 State::Failed | State::Interrupted | State::Paused | State::Cancelled => {
@@ -2107,11 +2295,18 @@ impl Screen {
             }
             return body.into_any_element();
         }
+        let positions: HashMap<_, _> = queued_jobs(&self.jobs)
+            .enumerate()
+            .map(|(index, job)| (job.id, index + 1))
+            .collect();
         let entity = cx.entity();
         let list_el = uniform_list("library", indices.len(), move |range, _, cx| {
             entity.update(cx, |s, cx| {
                 range
-                    .map(|i| s.item(&s.jobs[indices[i]], p, cx))
+                    .map(|i| {
+                        let job = &s.jobs[indices[i]];
+                        s.item(job, positions.get(&job.id).copied(), p, cx)
+                    })
                     .collect::<Vec<_>>()
             })
         })
@@ -2130,6 +2325,7 @@ impl Screen {
         cx: &Context<Self>,
     ) -> CompletedMenuData {
         CompletedMenuData {
+            missing: j.missing(),
             id: j.id,
             is_playlist: j.playlist,
             from_history,
@@ -2231,12 +2427,19 @@ impl Screen {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation());
+        if j.missing() {
+            let data = self.completed_menu_data(j, from_history, p, cx);
+            return actions.child(
+                self.more_menu_trigger(id, p, cx, move |menu| populate_completed_menu(menu, &data)),
+            );
+        }
         if j.playlist {
             let popover_open = self.open_playlist_popover == Some(id);
             let w_pop_change = weak.clone();
             let w_tracks = weak.clone();
             let pop_search = self.playlist_popover_search.clone();
             let playlist_files = j.playlist_files.clone();
+            let unavailable_tracks = j.unavailable_tracks.clone();
             let job_thumb = j.thumbnail.clone();
             let tracks_trigger = MenuTrigger::new(
                 div()
@@ -2379,8 +2582,8 @@ impl Screen {
                                 .w_full()
                                 .gap(px(2.))
                                 .children(filtered.into_iter().map(|item| {
-                                    let exists =
-                                        !item.file.as_os_str().is_empty() && item.file.exists();
+                                    let exists = !item.file.as_os_str().is_empty()
+                                        && !unavailable_tracks.contains(&item.index);
                                     let file_path = item.file.clone();
                                     let item_idx = item.index;
                                     let title_disp = item.title.clone();
@@ -2516,7 +2719,7 @@ impl Screen {
         let selected = self.selected.contains(&id);
         let done = j.state == State::Completed;
         let failed = j.state == State::Failed;
-        let (badge_icon, badge_tip) = j.media_badge();
+        let deleted = j.availability == Availability::Deleted;
         let ts = j.meta.completed_at.or(j.meta.created_at).unwrap_or(0);
         let local_ts = clipx_platform::utc_to_local_secs(ts);
         let sod = local_ts.rem_euclid(86_400);
@@ -2554,8 +2757,8 @@ impl Screen {
                     populate_stopped_menu(menu, &menu_data)
                 }))
         };
-        let multi_ctx =
-            (self.selected.len() > 1 && selected).then(|| self.multi_menu_data(true, p, cx));
+        let multi_ctx = (!j.missing() && self.selected.len() > 1 && selected)
+            .then(|| self.multi_menu_data(true, p, cx));
         let ctx_completed = done.then(|| self.completed_menu_data(j, true, p, cx));
         let ctx_stopped = (!done).then(|| self.stopped_menu_data(j, true, p, cx));
         row()
@@ -2602,51 +2805,32 @@ impl Screen {
                     .flex_shrink_0()
                     .text_color(p.dim),
             )
-            .child(thumbnail(&j.thumbnail, 64., 36., p))
+            .child(job_thumbnail(j, 64., 36., p, self.prefs.reduce))
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
+                    .child(job_title(j, p, "hist-badge"))
                     .child(
                         row()
-                            .w_full()
-                            .min_w_0()
                             .gap(px(6.))
                             .items_center()
                             .child(
-                                div()
-                                    .id(("hist-badge", id as usize))
-                                    .flex_shrink_0()
-                                    .text_color(if j.playlist { p.accent } else { p.dim })
-                                    .tooltip(move |w, cx| {
-                                        gpui_component::tooltip::Tooltip::new(badge_tip.clone())
-                                            .build(w, cx)
-                                    })
-                                    .child(icon(badge_icon).size(px(14.))),
+                                caption(details.join(" · "), p).when(deleted, |d| d.opacity(0.86)),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(j.name.clone()),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(caption(details.join(" · "), p))
-                            .when(!details.is_empty(), |d| d.child(caption("·", p)))
-                            .child(caption(state_label(j.state), p).text_color(if done {
-                                p.ok
-                            } else if failed {
-                                p.bad
-                            } else {
-                                p.dim
-                            })),
+                            .when(!deleted, |d| {
+                                d.when(!details.is_empty(), |d| d.child(caption("·", p)))
+                                    .child(caption(job_status(j), p).text_color(
+                                        if done && !j.missing() {
+                                            p.ok
+                                        } else if failed {
+                                            p.bad
+                                        } else {
+                                            p.dim
+                                        },
+                                    ))
+                            }),
                     ),
             )
             .child(actions)
@@ -2702,7 +2886,10 @@ impl Screen {
             .jobs
             .iter()
             .any(|j| matches!(j.state, State::Failed | State::Cancelled));
-        let has_completed = self.jobs.iter().any(|j| j.state == State::Completed);
+        let has_completed = self
+            .jobs
+            .iter()
+            .any(|j| j.state == State::Completed && !j.missing());
         let root_folder = if self.prefs.folder.as_os_str().is_empty() {
             clipx_platform::directories().1
         } else {
