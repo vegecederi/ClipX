@@ -108,6 +108,40 @@ fn default_terminal_font_size() -> u32 {
     12
 }
 
+fn default_max_conv() -> usize {
+    1
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccelMode {
+    #[default]
+    Auto,
+    Hardware,
+    Software,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConverterPrefs {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub output_dir: PathBuf,
+    pub accel_mode: AccelMode,
+    #[serde(default = "default_max_conv")]
+    pub max_concurrent: usize,
+}
+
+impl Default for ConverterPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            output_dir: PathBuf::new(),
+            accel_mode: AccelMode::Auto,
+            max_concurrent: default_max_conv(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalPrefs {
@@ -260,6 +294,7 @@ pub struct Settings {
     pub metadata: MetadataPrefs,
     pub status_bar: StatusBarLayout,
     pub terminal: TerminalPrefs,
+    pub converter: ConverterPrefs,
     pub sections: SettingsSections,
 
     // Advanced · Network
@@ -337,6 +372,7 @@ impl Default for Settings {
             metadata: MetadataPrefs::default(),
             status_bar: StatusBarLayout::default(),
             terminal: TerminalPrefs::default(),
+            converter: ConverterPrefs::default(),
             sections: SettingsSections::default(),
             limit_speed: false,
             speed_limit: 0,

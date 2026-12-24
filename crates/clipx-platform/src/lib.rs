@@ -177,6 +177,11 @@ pub fn default_downloads_dir() -> PathBuf {
         .join("ClipX")
 }
 
+/// Resolves the default converted media folder (`Documents/ClipX/Converted`) without I/O.
+pub fn default_converted_dir() -> PathBuf {
+    default_downloads_dir().join("Converted")
+}
+
 pub fn directories() -> (PathBuf, PathBuf) {
     static INIT_DOCS: std::sync::Once = std::sync::Once::new();
     let home = dirs::home_dir().unwrap_or_default();

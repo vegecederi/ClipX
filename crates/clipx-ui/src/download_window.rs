@@ -272,15 +272,19 @@ impl NewDownloadView {
         w.remove_window();
     }
 
-    fn pick_folder(&self, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(i18n::t("tip-choose-folder").into()),
-        });
+    fn pick_folder(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let picker = crate::prompt_for_paths_native(
+            w,
+            PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(i18n::t("tip-choose-folder").into()),
+            },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
-            let result = picker.await;
+            let result = picker.recv().await;
             let _ = this.update(cx, |v, cx| {
                 if let Ok(Ok(Some(mut paths))) = result
                     && let Some(path) = paths.pop()
@@ -1228,7 +1232,7 @@ impl NewDownloadView {
                             .flex_shrink_0()
                             .icon(icon("folder-open").small())
                             .tooltip(i18n::t("tip-choose-folder"))
-                            .on_click(cx.listener(|v, _, _, cx| v.pick_folder(cx))),
+                            .on_click(cx.listener(|v, _, w, cx| v.pick_folder(w, cx))),
                     ),
                 p,
             ))

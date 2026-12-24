@@ -21,7 +21,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let tx = session.client.tx.clone();
-    clipx_ui::run(session.client);
+    let converter = clipx_converter::start(
+        &rt,
+        session.client.settings.clone(),
+        clipx_platform::directories().0,
+    );
+    let conv_tx = converter.tx.clone();
+    clipx_ui::run(session.client, converter);
+    let _ = conv_tx.try_send(clipx_converter::ConverterRequest::Quit);
     let _ = tx.try_send(clipx_downloader::Request::Quit);
     rt.block_on(session.worker)?;
     rt.shutdown_timeout(std::time::Duration::from_secs(1));

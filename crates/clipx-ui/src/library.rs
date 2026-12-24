@@ -224,6 +224,20 @@ fn populate_completed_menu(
                     let _ = w_term.update(cx, |s, cx| s.view_in_terminal(id, w, cx));
                 }),
         )
+        .when(!data.is_playlist, |menu| {
+            let w_conv = data.weak.clone();
+            let fp_conv = PathBuf::from(data.file_path.clone());
+            menu.item(
+                PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-convert-media"), "", p))
+                    .icon(icon("arrow-left-right").small())
+                    .accessibility_label(i18n::t("ctx-convert-media"))
+                    .on_click(move |_, w, cx| {
+                        let _ = w_conv.update(cx, |s, cx| {
+                            s.add_files_to_converter(vec![fp_conv.clone()], true, w, cx);
+                        });
+                    }),
+            )
+        })
         .item(
             PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-download-again"), "", p))
                 .icon(icon("download").small())
@@ -534,7 +548,7 @@ fn populate_multi_menu(
     m
 }
 
-fn menu_row(
+pub(crate) fn menu_row(
     label: impl Into<SharedString>,
     shortcut: &'static str,
     p: Palette,
@@ -640,7 +654,7 @@ impl Screen {
             Page::Audio => j.media_kind() == MediaKind::Audio,
             Page::Playlists => j.playlist,
             Page::Other => j.media_kind() == MediaKind::Other,
-            Page::Terminal | Page::Settings => false,
+            Page::Converter | Page::Terminal | Page::Settings => false,
         }
     }
     pub fn visible(&self, cx: &App) -> Vec<usize> {
@@ -1997,7 +2011,9 @@ impl Screen {
                         i18n::t("empty-other-title"),
                         i18n::t("empty-other-desc"),
                     ),
-                    Page::Terminal | Page::Settings => ("settings", String::new(), String::new()),
+                    Page::Converter | Page::Terminal | Page::Settings => {
+                        ("settings", String::new(), String::new())
+                    }
                 }
             };
             let empty_view = col()

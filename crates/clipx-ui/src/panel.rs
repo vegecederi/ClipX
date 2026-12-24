@@ -41,15 +41,19 @@ impl Screen {
         self.send(Request::Settings(Box::new(self.prefs.clone())));
         cx.notify()
     }
-    fn folder_picker(&self, kind: usize, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Select folder".into()),
-        });
+    fn folder_picker(&self, kind: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let picker = crate::prompt_for_paths_native(
+            w,
+            PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(i18n::t("tip-choose-folder").into()),
+            },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
-            let result = picker.await;
+            let result = picker.recv().await;
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(Some(mut paths))) => {
@@ -89,18 +93,22 @@ impl Screen {
                 "folder-open",
                 i18n::t("tip-choose-folder"),
             )
-            .on_click(cx.listener(move |s, _, _, cx| s.folder_picker(kind, cx))),
+            .on_click(cx.listener(move |s, _, w, cx| s.folder_picker(kind, w, cx))),
         )
     }
-    fn file_picker(&self, kind: usize, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Select executable".into()),
-        });
+    fn file_picker(&self, kind: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let picker = crate::prompt_for_paths_native(
+            w,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Select executable".into()),
+            },
+            cx,
+        );
         cx.spawn(async move |this, cx| {
-            let result = picker.await;
+            let result = picker.recv().await;
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(Some(mut paths))) => {
@@ -144,7 +152,7 @@ impl Screen {
                     "folder-open",
                     i18n::t("tip-choose-executable"),
                 )
-                .on_click(cx.listener(move |s, _, _, cx| s.file_picker(kind, cx))),
+                .on_click(cx.listener(move |s, _, w, cx| s.file_picker(kind, w, cx))),
             )
     }
     #[allow(clippy::too_many_arguments)]

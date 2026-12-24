@@ -1,3 +1,4 @@
+mod converter;
 mod design;
 mod download_window;
 mod library;
@@ -5,6 +6,7 @@ mod panel;
 mod settings;
 mod settings_window;
 mod terminal;
+use clipx_converter::{ConverterClient, ConverterRequest};
 use clipx_core::*;
 use clipx_downloader::{Client, Event, Request, ToolDiagnostics, media::SmartPlan};
 use clipx_platform::TrayEvent;
@@ -22,7 +24,9 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use terminal::TerminalBuffer;
+use terminal::{TerminalBuffer, TerminalSourceFilter};
+
+const SIDEBAR_AUTO_COLLAPSE_PX: f32 = 820.;
 
 actions!(
     clipx,
@@ -103,6 +107,7 @@ impl NotificationItem {
 
 struct AppController {
     tx: async_channel::Sender<Request>,
+    converter_tx: async_channel::Sender<ConverterRequest>,
     prefs: Settings,
     jobs: Vec<Job>,
     versions: String,
@@ -461,7 +466,97 @@ fn dispatch_app_event(event: Event, cx: &mut App) {
     }
 }
 
-pub fn run(client: Client) {
+/// Opens a native file or folder picker using `ashpd 0.14` on Linux so that
+/// `org.freedesktop.portal.Request` uses `CacheProperties::No` (fixing the
+/// upstream `ashpd 0.13` / `gpui_platform_linux` `zbus::proxy` `GetAll` warning
+/// without silencing `zbus` logs globally). Falls back to GPUI's built-in
+/// prompt on Windows and macOS.
+pub(crate) fn prompt_for_paths_native(
+    w: &Window,
+    options: PathPromptOptions,
+    cx: &App,
+) -> async_channel::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    let (tx, rx) = async_channel::bounded(1);
+    #[cfg(target_os = "linux")]
+    {
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+        let win_handle = HasWindowHandle::window_handle(w).ok().map(|h| h.as_raw());
+        let disp_handle = HasDisplayHandle::display_handle(w).ok().map(|h| h.as_raw());
+        cx.foreground_executor()
+            .spawn(async move {
+                let identifier = match win_handle {
+                    Some(wh) => {
+                        ashpd::WindowIdentifier::from_raw_handle(&wh, disp_handle.as_ref()).await
+                    }
+                    None => None,
+                };
+                let title = if options.directories {
+                    "Open Folder"
+                } else {
+                    "Open File"
+                };
+                let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+                    .identifier(identifier)
+                    .modal(true)
+                    .title(title)
+                    .accept_label(options.prompt.as_ref().map(|s| s.as_str()))
+                    .multiple(options.multiple)
+                    .directory(options.directories)
+                    .send()
+                    .await
+                {
+                    Ok(req) => req,
+                    Err(e) => {
+                        let _ = tx.send(Err(anyhow::Error::from(e))).await;
+                        return;
+                    }
+                };
+                let result = match request.response() {
+                    Ok(resp) => Ok(Some(
+                        resp.uris()
+                            .iter()
+                            .filter_map(|u| url::Url::parse(u.as_str()).ok())
+                            .filter_map(|u| u.to_file_path().ok())
+                            .collect::<Vec<_>>(),
+                    )),
+                    Err(ashpd::Error::Response(_)) => Ok(None),
+                    Err(e) => Err(anyhow::Error::from(e)),
+                };
+                let _ = tx.send(result).await;
+            })
+            .detach();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = w;
+        let picker = cx.prompt_for_paths(options);
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = match picker.await {
+                    Ok(Ok(paths)) => Ok(paths),
+                    Ok(Err(e)) => Err(e),
+                    Err(e) => Err(anyhow::Error::from(e)),
+                };
+                let _ = tx.send(res).await;
+            })
+            .detach();
+    }
+    rx
+}
+
+fn finish_converter_event(cx: &mut App, ev: clipx_converter::ConverterEvent) {
+    let (win_handle, screen_weak) = {
+        let c = cx.global::<AppController>();
+        (c.window, c.screen.clone())
+    };
+    if let (Some(handle), Some(screen)) = (win_handle, screen_weak) {
+        let _ = handle.update(cx, |_, w, cx| {
+            let _ = screen.update(cx, |s, cx| s.receive_converter(ev, w, cx));
+        });
+    }
+}
+
+pub fn run(client: Client, converter: ConverterClient) {
     gpui_platform::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit)
@@ -499,9 +594,11 @@ pub fn run(client: Client) {
             let locale = i18n::set_language_pref(&client.settings.language);
             gpui_component::set_locale(locale.code());
             let rx = client.rx;
+            let conv_rx = converter.rx;
             cx.set_global(AccentOverride(parse_hex_color(&client.settings.accent)));
             cx.set_global(AppController {
                 tx: client.tx,
+                converter_tx: converter.tx,
                 prefs: client.settings,
                 jobs: client.jobs,
                 versions: i18n::t("tool-checking"),
@@ -525,6 +622,12 @@ pub fn run(client: Client) {
                 }
             })
             .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(ev) = conv_rx.recv().await {
+                    cx.update(|cx| finish_converter_event(cx, ev));
+                }
+            })
+            .detach();
         });
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -537,11 +640,12 @@ pub(crate) enum Page {
     Audio,
     Playlists,
     Other,
+    Converter,
     Terminal,
     Settings,
 }
 impl Page {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Downloads,
         Self::Queue,
         Self::Completed,
@@ -550,12 +654,13 @@ impl Page {
         Self::Audio,
         Self::Playlists,
         Self::Other,
+        Self::Converter,
         Self::Terminal,
         Self::Settings,
     ];
     pub const LIBRARY: [Self; 4] = [Self::Downloads, Self::Queue, Self::Completed, Self::History];
     pub const TYPES: [Self; 4] = [Self::Video, Self::Audio, Self::Playlists, Self::Other];
-    pub const TOOLS: [Self; 1] = [Self::Terminal];
+    pub const TOOLS: [Self; 2] = [Self::Converter, Self::Terminal];
     pub fn label(self) -> String {
         match self {
             Self::Downloads => i18n::t("nav-downloads"),
@@ -566,6 +671,7 @@ impl Page {
             Self::Audio => i18n::t("nav-audio"),
             Self::Playlists => i18n::t("nav-playlists"),
             Self::Other => i18n::t("nav-other"),
+            Self::Converter => i18n::t("nav-converter"),
             Self::Terminal => i18n::t("nav-terminal"),
             Self::Settings => i18n::t("nav-settings"),
         }
@@ -580,6 +686,7 @@ impl Page {
             Self::Audio => "search-audio",
             Self::Playlists => "search-playlists",
             Self::Other => "search-other",
+            Self::Converter => "search-converter",
             Self::Terminal => "search-terminal",
         }
     }
@@ -596,6 +703,7 @@ impl Page {
             Self::Audio => "music",
             Self::Playlists => "list-video",
             Self::Other => "file",
+            Self::Converter => "arrow-left-right",
             Self::Terminal => "terminal",
             Self::Settings => "settings",
         }
@@ -603,19 +711,41 @@ impl Page {
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&p| p == self).unwrap_or(0)
     }
+    #[allow(dead_code)]
     pub fn next_visible(self, terminal_enabled: bool) -> Self {
-        let mut p = Self::ALL[(self.index() + 1) % Self::ALL.len()];
-        if p == Self::Terminal && !terminal_enabled {
-            p = Self::ALL[(p.index() + 1) % Self::ALL.len()];
-        }
-        p
+        self.next_visible_tools(false, terminal_enabled)
     }
-    pub fn prev_visible(self, terminal_enabled: bool) -> Self {
-        let mut p = Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()];
-        if p == Self::Terminal && !terminal_enabled {
-            p = Self::ALL[(p.index() + Self::ALL.len() - 1) % Self::ALL.len()];
+    pub fn next_visible_tools(self, converter_enabled: bool, terminal_enabled: bool) -> Self {
+        let mut idx = self.index();
+        for _ in 0..Self::ALL.len() {
+            idx = (idx + 1) % Self::ALL.len();
+            let p = Self::ALL[idx];
+            if (p == Self::Converter && !converter_enabled)
+                || (p == Self::Terminal && !terminal_enabled)
+            {
+                continue;
+            }
+            return p;
         }
-        p
+        Self::Downloads
+    }
+    #[allow(dead_code)]
+    pub fn prev_visible(self, terminal_enabled: bool) -> Self {
+        self.prev_visible_tools(false, terminal_enabled)
+    }
+    pub fn prev_visible_tools(self, converter_enabled: bool, terminal_enabled: bool) -> Self {
+        let mut idx = self.index();
+        for _ in 0..Self::ALL.len() {
+            idx = (idx + Self::ALL.len() - 1) % Self::ALL.len();
+            let p = Self::ALL[idx];
+            if (p == Self::Converter && !converter_enabled)
+                || (p == Self::Terminal && !terminal_enabled)
+            {
+                continue;
+            }
+            return p;
+        }
+        Self::Downloads
     }
 }
 
@@ -741,7 +871,7 @@ fn count_badge_for_jobs(
             .iter()
             .filter(|j| j.state.running() && j.media_kind() == MediaKind::Other)
             .count(),
-        Page::Terminal | Page::Settings => 0,
+        Page::Converter | Page::Terminal | Page::Settings => 0,
     }
 }
 
@@ -756,9 +886,11 @@ struct Screen {
     terminal_scroll: UniformListScrollHandle,
     terminal: TerminalBuffer,
     terminal_session: Option<i64>,
+    terminal_source: TerminalSourceFilter,
     terminal_selected: HashSet<u64>,
     terminal_auto_paused: bool,
     terminal_unread: bool,
+    converter: converter::ConverterUi,
     focus: FocusHandle,
     inspect_focus: FocusHandle,
     url: Field,
@@ -774,6 +906,7 @@ struct Screen {
     selection_anchor: Option<i64>,
     page: Page,
     collapsed: bool,
+    auto_collapsed: bool,
     hovered_nav: Option<Page>,
     hovered_section: Option<usize>,
     hovered_new_main: bool,
@@ -818,10 +951,11 @@ fn focus(field: &Field, w: &mut Window, cx: &mut App) {
 }
 impl Screen {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (tx, prefs, jobs, versions, tools, alerts, seen_history) = {
+        let (tx, converter_tx, prefs, jobs, versions, tools, alerts, seen_history) = {
             let c = cx.global::<AppController>();
             (
                 c.tx.clone(),
+                c.converter_tx.clone(),
                 c.prefs.clone(),
                 c.jobs.clone(),
                 c.versions.clone(),
@@ -830,6 +964,7 @@ impl Screen {
                 c.seen_history.clone(),
             )
         };
+        let converter = converter::ConverterUi::new(converter_tx, &prefs);
         let mut field = |s: String| cx.new(|cx| InputState::new(w, cx).placeholder(s));
         let url = field(i18n::t("action-paste-url-placeholder"));
         let search = field(Page::Downloads.search_placeholder());
@@ -991,9 +1126,11 @@ impl Screen {
             terminal_scroll: UniformListScrollHandle::new(),
             terminal: TerminalBuffer::default(),
             terminal_session: None,
+            terminal_source: TerminalSourceFilter::All,
             terminal_selected: HashSet::new(),
             terminal_auto_paused: false,
             terminal_unread: false,
+            converter,
             focus: handle,
             inspect_focus: cx.focus_handle(),
             url,
@@ -1009,6 +1146,7 @@ impl Screen {
             selection_anchor: None,
             page: Page::Downloads,
             collapsed,
+            auto_collapsed: false,
             hovered_nav: None,
             hovered_section: None,
             hovered_new_main: false,
@@ -1139,7 +1277,10 @@ impl Screen {
         count_badge_for_jobs(&self.jobs, self.recent_completed, &self.seen_history, page)
     }
     fn toggle_sidebar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if w.has_active_dialog(cx) || self.new_menu_open {
+        if w.has_active_dialog(cx)
+            || self.new_menu_open
+            || w.viewport_size().width < px(SIDEBAR_AUTO_COLLAPSE_PX)
+        {
             return;
         }
         self.collapsed = !self.collapsed;
@@ -2027,9 +2168,9 @@ impl Screen {
         let header = row()
             .id(("section-header", id))
             .w_full()
+            .flex_shrink_0()
             .h(px(28.))
             .px(px(10.))
-            .mt_3()
             .mb(px(2.))
             .rounded(px(5.))
             .cursor_pointer()
@@ -2060,10 +2201,14 @@ impl Screen {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .truncate()
                     .whitespace_nowrap()
                     .font_family(META_FONT)
                     .text_size(px(11.))
+                    .line_height(px(14.))
                     .font_weight(FontWeight::BOLD)
                     .child(title),
             )
@@ -2087,6 +2232,7 @@ impl Screen {
 
         let body = div()
             .w_full()
+            .flex_shrink_0()
             .overflow_hidden()
             .relative()
             .child(col().gap(px(3.)).children(items))
@@ -2102,10 +2248,25 @@ impl Screen {
                 },
             );
 
-        col().w_full().child(header).child(body).into_any_element()
+        col()
+            .w_full()
+            .flex_shrink_0()
+            .pt_3()
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
     fn sidebar(&self, small: bool, p: Palette, cx: &Context<Self>) -> Div {
-        let term_enabled = self.prefs.terminal.enabled;
+        let tools_pages: Vec<Page> = Page::TOOLS
+            .iter()
+            .copied()
+            .filter(|&pg| match pg {
+                Page::Converter => self.prefs.converter.enabled,
+                Page::Terminal => self.prefs.terminal.enabled,
+                _ => true,
+            })
+            .collect();
+        let has_tools = !tools_pages.is_empty();
         let scroll_content = if small {
             col()
                 .w_full()
@@ -2123,10 +2284,10 @@ impl Screen {
                         .iter()
                         .map(|&pg| self.nav_item(pg, true, true, p, cx)),
                 )
-                .when(term_enabled, |d| {
+                .when(has_tools, |d| {
                     d.child(div().h(px(1.)).mx_2().my(px(6.)).bg(p.line))
                         .children(
-                            Page::TOOLS
+                            tools_pages
                                 .iter()
                                 .map(|&pg| self.nav_item(pg, true, true, p, cx)),
                         )
@@ -2152,11 +2313,11 @@ impl Screen {
                     p,
                     cx,
                 ))
-                .when(term_enabled, |d| {
+                .when(has_tools, |d| {
                     d.child(self.nav_section(
                         2,
                         i18n::t("nav-section-tools").to_uppercase(),
-                        &Page::TOOLS,
+                        &tools_pages,
                         self.prefs.tools_expanded,
                         p,
                         cx,
@@ -2185,17 +2346,21 @@ impl Screen {
                 scroll_content
                     .flex_1()
                     .min_h_0()
+                    .w_full()
                     .pb_3()
                     .overflow_y_scrollbar()
                     .id("sidebar-nav-scroll"),
             )
     }
-    fn main_area(&self, p: Palette, cx: &Context<Self>) -> Div {
+    fn main_area(&self, main_w: f32, p: Palette, cx: &Context<Self>) -> Div {
         let weak = cx.weak_entity();
         let active_filter = self.filter.clone();
         let active_count = active_filter.active_count();
         let current_page = self.page;
-        let is_listing_page = !matches!(current_page, Page::Settings | Page::Terminal);
+        let is_listing_page = !matches!(
+            current_page,
+            Page::Settings | Page::Terminal | Page::Converter
+        );
         let mut header = row().h(px(61.)).flex_shrink_0().px_5().child(
             div()
                 .flex_1()
@@ -2660,6 +2825,9 @@ impl Screen {
         }
         if self.page == Page::Settings {
             return area.child(self.settings(p, cx));
+        }
+        if self.page == Page::Converter {
+            return area.child(self.converter_view(main_w, p, cx));
         }
         if self.page == Page::Terminal {
             return area.child(self.terminal_view(p, cx));
@@ -3480,7 +3648,11 @@ impl Screen {
         let mut left_items: Vec<AnyElement> = Vec::new();
         let mut right_items: Vec<AnyElement> = Vec::new();
         for (visible, dock, el) in [
-            (layout.show_sidebar, layout.sidebar, sidebar_el),
+            (
+                layout.show_sidebar && !self.auto_collapsed,
+                layout.sidebar,
+                sidebar_el,
+            ),
             (layout.show_status, layout.status, status_el),
             (layout.show_speed, layout.speed, speed_el),
         ] {
@@ -3532,7 +3704,9 @@ impl Render for Screen {
         } else {
             gpui_component::window_corner_radii(w, cx)
         };
-        let small = self.collapsed || w.viewport_size().width < px(820.);
+        let auto_collapsed = w.viewport_size().width < px(SIDEBAR_AUTO_COLLAPSE_PX);
+        self.auto_collapsed = auto_collapsed;
+        let small = self.collapsed || auto_collapsed;
         let editing = [
             &self.url,
             &self.name,
@@ -3567,7 +3741,9 @@ impl Render for Screen {
                 |d, width| d.w(px(width.clamp(RAIL_SMALL, RAIL_W))).overflow_hidden(),
             )
             .into_any_element();
-        let main = self.main_area(p, cx);
+        let rail_w = if small { RAIL_SMALL } else { RAIL_W };
+        let main_w = (f32::from(w.viewport_size().width) - rail_w).max(280.);
+        let main = self.main_area(main_w, p, cx);
         let main = if self.prefs.reduce {
             main.into_any_element()
         } else {
@@ -3610,11 +3786,17 @@ impl Render for Screen {
                         settings_window::open_settings_window(cx)
                     }))
                     .on_action(cx.listener(|s, _: &NextPage, w, cx| {
-                        let next = s.page.next_visible(s.prefs.terminal.enabled);
+                        let next = s.page.next_visible_tools(
+                            s.prefs.converter.enabled,
+                            s.prefs.terminal.enabled,
+                        );
                         s.page(next, w, cx)
                     }))
                     .on_action(cx.listener(|s, _: &PreviousPage, w, cx| {
-                        let prev = s.page.prev_visible(s.prefs.terminal.enabled);
+                        let prev = s.page.prev_visible_tools(
+                            s.prefs.converter.enabled,
+                            s.prefs.terminal.enabled,
+                        );
                         s.page(prev, w, cx)
                     }))
             })
@@ -3819,6 +4001,15 @@ mod tests {
         assert_eq!(Page::Other.next_visible(false), Page::Settings);
         assert_eq!(Page::Other.next_visible(true), Page::Terminal);
         assert_eq!(Page::Terminal.next_visible(true), Page::Settings);
+        assert_eq!(Page::Other.next_visible_tools(true, true), Page::Converter);
+        assert_eq!(
+            Page::Converter.next_visible_tools(true, true),
+            Page::Terminal
+        );
+        assert_eq!(
+            Page::Converter.next_visible_tools(true, false),
+            Page::Settings
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -3851,6 +4042,7 @@ mod tests {
         assert_eq!(Page::Playlists.search_placeholder(), "Search playlists");
         assert_eq!(Page::Other.search_placeholder(), "Search files");
         assert_eq!(Page::Terminal.search_placeholder(), "Search terminal");
+        assert_eq!(Page::Converter.search_placeholder(), "Search conversions");
 
         i18n::set_locale(i18n::Locale::PtBr);
         assert_eq!(Page::Downloads.search_placeholder(), "Pesquisar downloads");
@@ -3862,5 +4054,6 @@ mod tests {
         assert_eq!(Page::Playlists.search_placeholder(), "Pesquisar playlists");
         assert_eq!(Page::Other.search_placeholder(), "Pesquisar arquivos");
         assert_eq!(Page::Terminal.search_placeholder(), "Pesquisar no terminal");
+        assert_eq!(Page::Converter.search_placeholder(), "Pesquisar conversões");
     }
 }

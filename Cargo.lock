@@ -330,9 +330,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
 dependencies = [
  "bitflags 2.13.2",
+ "futures-channel",
  "futures-util",
  "getrandom 0.4.4",
+ "raw-window-handle",
  "serde",
+ "serde_repr",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 6.8.0",
 ]
 
@@ -1011,6 +1017,7 @@ dependencies = [
 name = "clipx-app"
 version = "26.2.0"
 dependencies = [
+ "clipx-converter",
  "clipx-core",
  "clipx-downloader",
  "clipx-platform",
@@ -1018,6 +1025,19 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "winresource",
+]
+
+[[package]]
+name = "clipx-converter"
+version = "26.2.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "clipx-core",
+ "clipx-platform",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1088,7 +1108,9 @@ name = "clipx-ui"
 version = "26.2.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.14.3",
  "async-channel",
+ "clipx-converter",
  "clipx-core",
  "clipx-downloader",
  "clipx-platform",
@@ -1097,6 +1119,8 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "raw-window-handle",
+ "url",
 ]
 
 [[package]]

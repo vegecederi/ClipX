@@ -11,6 +11,7 @@ impl Screen {
             SettingsPage::Downloads,
             SettingsPage::Network,
             SettingsPage::Advanced,
+            SettingsPage::Tools,
             SettingsPage::Terminal,
             SettingsPage::About,
         ] {
@@ -873,6 +874,233 @@ impl Screen {
                             d.child(caption(msg, p).text_color(if ok { p.ok } else { p.bad }))
                         })),
                 ]
+            }
+
+            SettingsPage::Tools => {
+                let conv_lbl = i18n::t("settings-tools-converter-enabled");
+                let term_lbl = i18n::t("settings-tools-terminal-enabled");
+                let cur_out = if prefs.converter.output_dir.as_os_str().is_empty() {
+                    clipx_platform::default_converted_dir()
+                        .display()
+                        .to_string()
+                } else {
+                    prefs.converter.output_dir.display().to_string()
+                };
+                let cur_accel = prefs.converter.accel_mode;
+                let accel_lbl = match cur_accel {
+                    AccelMode::Auto => i18n::t("conv-accel-auto"),
+                    AccelMode::Hardware => i18n::t("conv-accel-hw"),
+                    AccelMode::Software => i18n::t("conv-accel-sw"),
+                };
+                let weak_s = cx.weak_entity();
+                let cur_max = prefs.converter.max_concurrent.clamp(1, 8);
+                let accel_dd = Button::new("settings-conv-accel")
+                    .outline()
+                    .small()
+                    .label(accel_lbl)
+                    .icon(icon("chevron-down").size(px(12.)))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, {
+                        let w = weak_s.clone();
+                        move |mut menu, _, _| {
+                            for mode in [AccelMode::Auto, AccelMode::Hardware, AccelMode::Software] {
+                                let label = match mode {
+                                    AccelMode::Auto => i18n::t("conv-accel-auto"),
+                                    AccelMode::Hardware => i18n::t("conv-accel-hw"),
+                                    AccelMode::Software => i18n::t("conv-accel-sw"),
+                                };
+                                let w = w.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(label)
+                                        .checked(cur_accel == mode)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = w.update(cx, |s, cx| {
+                                                s.prefs.converter.accel_mode = mode;
+                                                s.converter.config.accel_mode = mode;
+                                                s.converter.send(
+                                                    clipx_converter::ConverterRequest::UpdateSettings(
+                                                        Box::new(s.prefs.clone()),
+                                                    ),
+                                                );
+                                                s.save(cx);
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }
+                    });
+                let max_dd = Button::new("settings-conv-max")
+                    .outline()
+                    .small()
+                    .label(cur_max.to_string())
+                    .icon(icon("chevron-down").size(px(12.)))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, {
+                        let w = weak_s.clone();
+                        move |mut menu, _, _| {
+                            for n in 1..=8usize {
+                                let w = w.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(n.to_string())
+                                        .checked(cur_max == n)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = w.update(cx, |s, cx| {
+                                                s.prefs.converter.max_concurrent = n;
+                                                s.converter.send(
+                                                    clipx_converter::ConverterRequest::UpdateSettings(
+                                                        Box::new(s.prefs.clone()),
+                                                    ),
+                                                );
+                                                s.save(cx);
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }
+                    });
+
+                vec![flat_group!(i18n::t("settings-cat-tools"), |d: Div| {
+                    d
+                    .child(Self::preference(
+                        "tools-converter-enabled",
+                        conv_lbl.clone(),
+                        Some(i18n::t("settings-tools-converter-enabled-desc")),
+                        prefs.converter.enabled != defaults.converter.enabled,
+                        gpui_component::switch::Switch::new("switch-tools-converter")
+                            .checked(prefs.converter.enabled)
+                            .color(p.accent)
+                            .accessibility_label(conv_lbl)
+                            .tab_stop(true)
+                            .on_change(cx.listener(|s, v: &bool, w, cx| {
+                                s.prefs.converter.enabled = *v;
+                                if !*v && s.page == Page::Converter {
+                                    s.page(Page::Downloads, w, cx);
+                                }
+                                s.save(cx);
+                            })),
+                        p,
+                        cx,
+                        |s, _, _| s.prefs.converter.enabled = true,
+                    ))
+                    .child(Self::preference(
+                        "tools-terminal-enabled",
+                        term_lbl.clone(),
+                        Some(i18n::t("settings-tools-terminal-enabled-desc")),
+                        prefs.terminal.enabled != defaults.terminal.enabled,
+                        gpui_component::switch::Switch::new("switch-tools-terminal")
+                            .checked(prefs.terminal.enabled)
+                            .color(p.accent)
+                            .accessibility_label(term_lbl)
+                            .tab_stop(true)
+                            .on_change(cx.listener(|s, v: &bool, w, cx| {
+                                if *v {
+                                    s.confirm_enable_terminal(None, w, cx);
+                                } else {
+                                    s.prefs.terminal.enabled = false;
+                                    if !s.prefs.terminal.preserve_session_logs {
+                                        s.terminal.clear(None);
+                                    }
+                                    if s.page == Page::Terminal {
+                                        s.page(Page::Downloads, w, cx);
+                                    }
+                                    s.save(cx);
+                                }
+                            })),
+                        p,
+                        cx,
+                        |s, _, _| s.prefs.terminal.enabled = false,
+                    ))
+                    .child(Self::preference(
+                        "tools-output-dir",
+                        i18n::t("settings-tools-output-dir"),
+                        Some(i18n::t("settings-tools-output-dir-desc")),
+                        !prefs.converter.output_dir.as_os_str().is_empty(),
+                        row()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .max_w(px(220.))
+                                    .px(px(8.))
+                                    .h(px(28.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(p.line)
+                                    .bg(p.bg)
+                                    .flex()
+                                    .items_center()
+                                    .child(caption(cur_out, p).truncate()),
+                            )
+                            .child(
+                                Button::new("tools-browse-out")
+                                    .outline()
+                                    .small()
+                                    .label(i18n::t("conv-browse"))
+                                    .on_click(cx.listener(|_, _, w, cx| {
+                                        let prompt = crate::prompt_for_paths_native(
+                                            w,
+                                            PathPromptOptions {
+                                                files: false,
+                                                directories: true,
+                                                multiple: false,
+                                                prompt: Some(i18n::t("settings-tools-output-dir").into()),
+                                            },
+                                            cx,
+                                        );
+                                        cx.spawn_in(w, async move |this, cx| {
+                                            if let Ok(Ok(Some(paths))) = prompt.recv().await
+                                                && let Some(dir) = paths.into_iter().next()
+                                            {
+                                                let _ = this.update(cx, |s, cx| {
+                                                    s.prefs.converter.output_dir = dir.clone();
+                                                    s.converter.config.output_dir = dir;
+                                                    s.converter.send(
+                                                        clipx_converter::ConverterRequest::UpdateSettings(
+                                                            Box::new(s.prefs.clone()),
+                                                        ),
+                                                    );
+                                                    s.save(cx);
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    })),
+                            ),
+                        p,
+                        cx,
+                        |s, _, _| {
+                            s.prefs.converter.output_dir = PathBuf::new();
+                            s.converter.config.output_dir = clipx_platform::default_converted_dir();
+                            s.converter.send(
+                                clipx_converter::ConverterRequest::UpdateSettings(Box::new(
+                                    s.prefs.clone(),
+                                )),
+                            );
+                        },
+                    ))
+                    .child(Self::preference(
+                        "tools-accel",
+                        i18n::t("settings-tools-accel"),
+                        Some(i18n::t("settings-tools-accel-desc")),
+                        prefs.converter.accel_mode != defaults.converter.accel_mode,
+                        accel_dd,
+                        p,
+                        cx,
+                        |s, _, _| {
+                            s.prefs.converter.accel_mode = AccelMode::Auto;
+                            s.converter.config.accel_mode = AccelMode::Auto;
+                        },
+                    ))
+                    .child(Self::preference(
+                        "tools-max-concurrent",
+                        i18n::t("settings-tools-max-concurrent"),
+                        Some(i18n::t("settings-tools-max-concurrent-desc")),
+                        prefs.converter.max_concurrent != defaults.converter.max_concurrent,
+                        max_dd,
+                        p,
+                        cx,
+                        |s, _, _| s.prefs.converter.max_concurrent = 1,
+                    ))
+                })]
             }
 
             SettingsPage::Terminal => {

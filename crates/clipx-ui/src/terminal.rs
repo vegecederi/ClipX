@@ -7,6 +7,14 @@ const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const LIST_OVERDRAW_PX: f32 = 240.;
 const MAX_PENDING_LIST_OPS: usize = 256;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TerminalSourceFilter {
+    #[default]
+    All,
+    YtDlp,
+    Ffmpeg,
+}
+
 #[derive(Clone, Debug)]
 pub struct TerminalSession {
     pub id: i64,
@@ -99,7 +107,9 @@ impl TerminalBuffer {
                 self.sessions.remove(0);
             }
         }
-        let session_label = if chunk.session_id == 0 {
+        let session_label = if chunk.session_id < 0 {
+            format!("ffmpeg #{}", chunk.session_id.abs())
+        } else if chunk.session_id == 0 {
             "lookup".into()
         } else {
             format!("#{}", chunk.session_id)
@@ -177,13 +187,29 @@ impl TerminalBuffer {
         self.record_op(ListOp::Reset);
     }
 
+    #[cfg(test)]
     pub fn filtered_indices(&self, session: Option<i64>, query: &str) -> Vec<usize> {
+        self.filtered_indices_with_source(session, TerminalSourceFilter::All, query)
+    }
+
+    pub fn filtered_indices_with_source(
+        &self,
+        session: Option<i64>,
+        source: TerminalSourceFilter,
+        query: &str,
+    ) -> Vec<usize> {
         let q = query.trim().to_lowercase();
         self.lines
             .iter()
             .enumerate()
             .filter(|(_, l)| {
-                session.is_none_or(|id| l.session_id == id)
+                let source_ok = match source {
+                    TerminalSourceFilter::All => true,
+                    TerminalSourceFilter::YtDlp => l.session_id >= 0,
+                    TerminalSourceFilter::Ffmpeg => l.session_id < 0,
+                };
+                source_ok
+                    && session.is_none_or(|id| l.session_id == id)
                     && (q.is_empty() || l.text.to_lowercase().contains(&q))
             })
             .map(|(i, _)| i)
@@ -488,9 +514,11 @@ impl Screen {
         } else {
             String::new()
         };
-        let indices = self
-            .terminal
-            .filtered_indices(self.terminal_session, &query);
+        let indices = self.terminal.filtered_indices_with_source(
+            self.terminal_session,
+            self.terminal_source,
+            &query,
+        );
         let chosen: Vec<usize> = if self.terminal_selected.is_empty() {
             indices
         } else {
@@ -520,9 +548,11 @@ impl Screen {
         } else {
             String::new()
         };
-        let indices = self
-            .terminal
-            .filtered_indices(self.terminal_session, &query);
+        let indices = self.terminal.filtered_indices_with_source(
+            self.terminal_session,
+            self.terminal_source,
+            &query,
+        );
         self.terminal_selected = indices
             .into_iter()
             .filter_map(|i| self.terminal.lines.get(i).map(|l| l.seq))
@@ -536,9 +566,11 @@ impl Screen {
         } else {
             String::new()
         };
-        let indices = self
-            .terminal
-            .filtered_indices(self.terminal_session, &query);
+        let indices = self.terminal.filtered_indices_with_source(
+            self.terminal_session,
+            self.terminal_source,
+            &query,
+        );
         let content = self
             .terminal
             .format_lines(&indices, self.terminal_session.is_none());
@@ -586,9 +618,11 @@ impl Screen {
         } else {
             String::new()
         };
-        let indices = self
-            .terminal
-            .filtered_indices(self.terminal_session, &query);
+        let indices = self.terminal.filtered_indices_with_source(
+            self.terminal_session,
+            self.terminal_source,
+            &query,
+        );
         let current_label = match self.terminal_session {
             None => i18n::t("terminal-all-processes"),
             Some(id) => self
@@ -622,6 +656,52 @@ impl Screen {
             .pb_2()
             .gap_2()
             .flex_shrink_0()
+            .child(
+                row()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(6.))
+                    .bg(p.rail)
+                    .border_1()
+                    .border_color(p.line)
+                    .children(
+                        [
+                            (TerminalSourceFilter::All, "terminal-source-all"),
+                            (TerminalSourceFilter::YtDlp, "terminal-source-ytdlp"),
+                            (TerminalSourceFilter::Ffmpeg, "terminal-source-ffmpeg"),
+                        ]
+                        .into_iter()
+                        .map(|(src, key)| {
+                            let active = self.terminal_source == src;
+                            div()
+                                .id(key)
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .bg(if active {
+                                    p.selected
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if active { p.text } else { p.dim })
+                                .hover(|d| d.text_color(p.text))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.terminal_source = src;
+                                    s.terminal_session = None;
+                                    s.terminal_selected.clear();
+                                    cx.notify();
+                                }))
+                                .child(i18n::t(key))
+                        }),
+                    ),
+            )
             .child(
                 Button::new("term-process")
                     .small()

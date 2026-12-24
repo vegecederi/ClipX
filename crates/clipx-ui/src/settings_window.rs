@@ -13,6 +13,7 @@ pub(crate) enum SettingsCategory {
     BehaviorSub,
     PostProcSub,
     ToolsSub,
+    Tools,
     Terminal,
     About,
 }
@@ -24,6 +25,7 @@ pub(crate) enum SettingsPage {
     Downloads,
     Network,
     Advanced,
+    Tools,
     Terminal,
     About,
 }
@@ -40,6 +42,7 @@ impl SettingsCategory {
             Self::Advanced | Self::BehaviorSub | Self::PostProcSub | Self::ToolsSub => {
                 SettingsPage::Advanced
             }
+            Self::Tools => SettingsPage::Tools,
             Self::Terminal => SettingsPage::Terminal,
             Self::About => SettingsPage::About,
         }
@@ -69,6 +72,7 @@ impl SettingsCategory {
             (SettingsPage::General, _) => Self::General,
             (SettingsPage::Downloads, _) => Self::Downloads,
             (SettingsPage::Network, _) => Self::Network,
+            (SettingsPage::Tools, _) => Self::Tools,
             (SettingsPage::Terminal, _) => Self::Terminal,
             (SettingsPage::About, _) => Self::About,
         }
@@ -87,6 +91,7 @@ impl SettingsCategory {
             Self::BehaviorSub => i18n::t("settings-sub-behavior"),
             Self::PostProcSub => i18n::t("settings-sub-postprocessing"),
             Self::ToolsSub => i18n::t("settings-sub-tools"),
+            Self::Tools => i18n::t("settings-cat-tools"),
             Self::Terminal => i18n::t("settings-cat-terminal"),
             Self::About => i18n::t("settings-cat-about"),
         }
@@ -100,6 +105,7 @@ impl SettingsCategory {
             Self::Downloads => Some("download"),
             Self::Network => Some("globe"),
             Self::Advanced => Some("sliders-horizontal"),
+            Self::Tools => Some("wrench"),
             Self::Terminal => Some("terminal"),
             Self::About => Some("info"),
             _ => None,
@@ -464,6 +470,9 @@ impl Render for SettingsView {
                     cx,
                 ));
             }
+        }
+        if show(SettingsCategory::Tools) {
+            tree = tree.child(self.nav_row(SettingsCategory::Tools, false, None, p, reduce, cx));
         }
         if show(SettingsCategory::Terminal) {
             tree = tree.child(self.nav_row(SettingsCategory::Terminal, false, None, p, reduce, cx));

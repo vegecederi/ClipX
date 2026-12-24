@@ -7,6 +7,7 @@ repository="https://github.com/vegecederi/ClipX"
 
 [dependencies]
 clipx-core={path="../clipx-core"}
+clipx-converter={path="../clipx-converter"}
 clipx-downloader={path="../clipx-downloader"}
 clipx-platform={path="../clipx-platform"}
 gpui="0.3"
@@ -16,3 +17,8 @@ gpui_platform={version="0.3", features=['wayland', 'x11', 'font-kit']}
 async-channel="2"
 anyhow="1"
 gpui-base={version="1.1",default-features=false,features=["gpui-pre"]}
+
+[target.'cfg(target_os="linux")'.dependencies]
+ashpd={version="0.14",default-features=false,features=["async-io","file_chooser","raw_handle","wayland"]}
+raw-window-handle="0.6"
+url="2"
