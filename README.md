@@ -38,6 +38,7 @@ See the [installer integrity and provenance verification, SBOM and secure distri
 - Integrated diagnostic Terminal displaying live `yt-dlp` and `FFmpeg` output with credential redaction
 - Technical media metadata inspection via `FFprobe`, custom accent colors, light/dark themes, and configurable status bar
 - Background execution with system tray integration and single-instance protection
+- Media converter with FFprobe for metadata fetching and FFmpeg for processing.
 - Internationalization powered by Project Fluent (`en-US` and `pt-BR`)
 
 ## Built With

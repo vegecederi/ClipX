@@ -27,6 +27,10 @@ pub enum ConverterState {
 }
 
 impl ConverterState {
+    pub fn is_startable(self) -> bool {
+        matches!(self, Self::Pending | Self::Failed | Self::Cancelled)
+    }
+
     pub fn is_active(self) -> bool {
         matches!(self, Self::Queued | Self::Converting)
     }
@@ -53,6 +57,7 @@ pub enum ConverterRequest {
     AddFiles(Vec<PathBuf>, ConversionConfig),
     RemoveJob(i64),
     StartAll(ConversionConfig),
+    StartBatch(Vec<(i64, ConversionConfig)>),
     StartOne(i64, ConversionConfig),
     Cancel(i64),
     CancelAll,
@@ -527,6 +532,37 @@ impl WorkerState {
         self.settings.converter.max_concurrent.clamp(1, 8)
     }
 
+    fn enqueue(
+        &mut self,
+        mut configs: HashMap<i64, ConversionConfig>,
+        allow_completed: bool,
+        join_set: &mut JoinSet<JobOutcome>,
+    ) {
+        for job in &mut self.jobs {
+            if !(job.state.is_startable()
+                || allow_completed && job.state == ConverterState::Completed)
+            {
+                continue;
+            }
+            let Some(mut cfg) = configs.remove(&job.id) else {
+                continue;
+            };
+            cfg.output_dir = default_output_dir(&self.settings, &cfg.output_dir);
+            if !job.source.has_video && cfg.output_format.category() != MediaCategory::Audio {
+                cfg.sanitize_for_format(OutputFormat::Mp3);
+            }
+            job.config = cfg;
+            job.state = ConverterState::Queued;
+            job.error = None;
+            job.progress = 0.0;
+            job.output_path = None;
+            let _ = self
+                .tx
+                .try_send(ConverterEvent::JobUpdated(Box::new(job.clone())));
+        }
+        self.start_ready_jobs(join_set);
+    }
+
     fn start_ready_jobs(&mut self, join_set: &mut JoinSet<JobOutcome>) {
         let cap = self.max_concurrent();
         while self.running.len() < cap {
@@ -925,34 +961,14 @@ pub fn start(
                             let _ = ev_tx.try_send(ConverterEvent::JobRemoved(id));
                         }
                         ConverterRequest::StartAll(cfg) => {
-                            let out_dir = default_output_dir(&state.settings, &cfg.output_dir);
-                            for job in &mut state.jobs {
-                                if matches!(job.state, ConverterState::Pending | ConverterState::Failed | ConverterState::Cancelled) {
-                                    let mut jcfg = cfg.clone();
-                                    jcfg.output_dir = out_dir.clone();
-                                    if !job.source.has_video && jcfg.output_format.category() != MediaCategory::Audio {
-                                        jcfg.sanitize_for_format(OutputFormat::Mp3);
-                                    }
-                                    job.config = jcfg;
-                                    job.state = ConverterState::Queued;
-                                    job.error = None;
-                                    job.progress = 0.0;
-                                    let _ = ev_tx.try_send(ConverterEvent::JobUpdated(Box::new(job.clone())));
-                                }
-                            }
-                            state.start_ready_jobs(&mut join_set);
+                            let batch = state.jobs.iter().map(|job| (job.id, cfg.clone())).collect();
+                            state.enqueue(batch, false, &mut join_set);
                         }
                         ConverterRequest::StartOne(id, cfg) => {
-                            let out_dir = default_output_dir(&state.settings, &cfg.output_dir);
-                            if let Some(job) = state.jobs.iter_mut().find(|j| j.id == id) {
-                                let mut jcfg = cfg;
-                                jcfg.output_dir = out_dir;
-                                job.config = jcfg;
-                                job.state = ConverterState::Queued;
-                                job.error = None;
-                            }
-                            state.emit_job(id);
-                            state.start_ready_jobs(&mut join_set);
+                            state.enqueue(HashMap::from([(id, cfg)]), true, &mut join_set);
+                        }
+                        ConverterRequest::StartBatch(batch) => {
+                            state.enqueue(batch.into_iter().collect(), false, &mut join_set);
                         }
                         ConverterRequest::Cancel(id) => {
                             if let Some(cancel) = state.running.get(&id) {

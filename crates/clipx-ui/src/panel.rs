@@ -274,13 +274,14 @@ impl Screen {
                     .in_focus(|d| d.border_color(if invalid { p.bad } else { p.accent }))
                     .bg(p.rail)
                     .font_family(META_FONT)
-                    .child(
+                    .child(clipboard::input(
+                        &self.accent_input,
                         Input::new(&self.accent_input)
                             .small()
                             .appearance(false)
                             .bordered(false)
                             .focus_bordered(false),
-                    ),
+                    )),
             )
     }
     pub(crate) fn system_info_report(&self) -> String {

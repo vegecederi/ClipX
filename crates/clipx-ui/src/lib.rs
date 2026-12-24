@@ -1,3 +1,4 @@
+mod clipboard;
 mod converter;
 mod design;
 mod download_window;
@@ -969,6 +970,8 @@ struct Screen {
     folder: PathBuf,
     alerts: Vec<NotificationItem>,
     last_clip: String,
+    last_auto_read: Option<std::time::Instant>,
+    auto_paste: Option<Task<()>>,
 }
 fn set(field: &Field, value: String, w: &mut Window, cx: &mut App) {
     field.update(cx, |s, cx| s.set_value(value, w, cx))
@@ -1134,6 +1137,8 @@ impl Screen {
             theme(&s.prefs, w, cx);
             if w.is_window_active() && s.prefs.clipboard {
                 s.paste(true, w, cx)
+            } else {
+                s.auto_paste = None;
             }
             cx.notify();
         })
@@ -1209,6 +1214,8 @@ impl Screen {
             folder: PathBuf::new(),
             alerts,
             last_clip: String::new(),
+            last_auto_read: None,
+            auto_paste: None,
         }
     }
     fn send(&self, r: Request) {
@@ -1677,15 +1684,12 @@ impl Screen {
         cx.notify();
     }
     fn launch_from_clipboard(&mut self, mode: InspectMode, w: &mut Window, cx: &mut Context<Self>) {
-        let read = cx.read_from_clipboard_async();
+        let Some(read) = clipboard::read(cx, false) else {
+            return;
+        };
         cx.spawn_in(w, async move |this, cx| {
-            let text = read
-                .await
-                .ok()
-                .flatten()
-                .and_then(|item| item.text())
-                .map(|t| t.trim().to_owned())
-                .unwrap_or_default();
+            let Some(text) = read.await else { return };
+            let text = text.trim().to_owned();
             let _ = this.update_in(cx, |s, w, cx| {
                 if text.is_empty() || !clipx_downloader::valid(&text) {
                     if s.page != Page::Downloads {
@@ -1721,14 +1725,24 @@ impl Screen {
         self.launch_from_clipboard(InspectMode::Manual, w, cx);
     }
     fn paste(&mut self, automatic: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let read = cx.read_from_clipboard_async();
-        cx.spawn_in(w, async move |this, cx| {
-            if let Ok(Some(item)) = read.await
-                && let Some(raw_text) = item.text()
+        if automatic {
+            if self
+                .last_auto_read
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(500))
             {
-                let text = raw_text.trim().to_owned();
+                return;
+            }
+            self.last_auto_read = Some(std::time::Instant::now());
+        }
+        let Some(read) = clipboard::read(cx, automatic) else {
+            return;
+        };
+        let task = cx.spawn_in(w, async move |this, cx| {
+            let Some(text) = read.await else { return };
+            let text = text.trim().to_owned();
+            if !text.is_empty() {
                 let _ = this.update_in(cx, |s, w, cx| {
-                    if text.is_empty() {
+                    if automatic && (!w.is_window_active() || !s.prefs.clipboard) {
                         return;
                     }
                     if automatic
@@ -1749,8 +1763,12 @@ impl Screen {
                     cx.notify()
                 });
             }
-        })
-        .detach()
+        });
+        if automatic {
+            self.auto_paste = Some(task);
+        } else {
+            task.detach();
+        }
     }
     fn inspect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let url = self.url.read(cx).value().trim().to_owned();
@@ -2040,18 +2058,7 @@ impl Screen {
                 }))
             })
             .child(icon(glyph).flex_shrink_0())
-            .when(selected, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(9.))
-                        .h(px(22.))
-                        .w(px(3.))
-                        .rounded(px(2.))
-                        .bg(p.accent),
-                )
-            })
+            .when(selected, |d| d.child(selection_indicator(p)))
             .when_else(
                 small,
                 |d| {
@@ -2395,7 +2402,10 @@ impl Screen {
                     div()
                         .w(px(190.))
                         .flex_shrink_0()
-                        .child(Input::new(&self.search).small())
+                        .child(clipboard::input(
+                            &self.search,
+                            Input::new(&self.search).small(),
+                        ))
                         .into_any_element(),
                 );
                 header_actions.push(
@@ -2900,12 +2910,13 @@ impl Screen {
                 .border_color(p.line)
                 .child(url_leading_icon)
                 .child(
-                    div().flex_1().min_w_0().child(
+                    div().flex_1().min_w_0().child(clipboard::input(
+                        &self.url,
                         Input::new(&self.url)
                             .appearance(false)
                             .bordered(false)
                             .focus_bordered(false),
-                    ),
+                    )),
                 )
                 .child(
                     tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))

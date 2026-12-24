@@ -344,6 +344,17 @@ impl RenderOnce for MenuTrigger {
         self.inner
     }
 }
+pub fn selection_indicator(p: Palette) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .child(div().h(px(22.)).w(px(3.)).rounded(px(2.)).bg(p.accent))
+}
+
 pub fn row() -> Div {
     div().flex().items_center().gap(px(8.))
 }

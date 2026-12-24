@@ -539,13 +539,14 @@ impl Screen {
                                 .border_color(if speed_invalid { p.bad } else { p.line })
                                 .bg(p.rail)
                                 .font_family(META_FONT)
-                                .child(
+                                .child(clipboard::input(
+                                    &self.speed_limit_input,
                                     Input::new(&self.speed_limit_input)
                                         .small()
                                         .appearance(false)
                                         .bordered(false)
                                         .focus_bordered(false),
-                                ),
+                                )),
                         )
                         .child(choices(
                             "speed-unit",
@@ -590,13 +591,14 @@ impl Screen {
                                 .border_color(if proxy_invalid { p.bad } else { p.line })
                                 .bg(p.rail)
                                 .font_family(META_FONT)
-                                .child(
+                                .child(clipboard::input(
+                                    &self.proxy_input,
                                     Input::new(&self.proxy_input)
                                         .small()
                                         .appearance(false)
                                         .bordered(false)
                                         .focus_bordered(false),
-                                ),
+                                )),
                         ),
                     p,
                     cx,
@@ -916,7 +918,7 @@ impl Screen {
                                         .on_click(move |_, _, cx| {
                                             let _ = w.update(cx, |s, cx| {
                                                 s.prefs.converter.accel_mode = mode;
-                                                s.converter.config.accel_mode = mode;
+                                                s.converter.defaults.accel_mode = mode;
                                                 s.converter.send(
                                                     clipx_converter::ConverterRequest::UpdateSettings(
                                                         Box::new(s.prefs.clone()),
@@ -1053,7 +1055,7 @@ impl Screen {
                                             {
                                                 let _ = this.update(cx, |s, cx| {
                                                     s.prefs.converter.output_dir = dir.clone();
-                                                    s.converter.config.output_dir = dir;
+                                                    s.converter.defaults.output_dir = dir;
                                                     s.converter.send(
                                                         clipx_converter::ConverterRequest::UpdateSettings(
                                                             Box::new(s.prefs.clone()),
@@ -1070,7 +1072,7 @@ impl Screen {
                         cx,
                         |s, _, _| {
                             s.prefs.converter.output_dir = PathBuf::new();
-                            s.converter.config.output_dir = clipx_platform::default_converted_dir();
+                            s.converter.defaults.output_dir = clipx_platform::default_converted_dir();
                             s.converter.send(
                                 clipx_converter::ConverterRequest::UpdateSettings(Box::new(
                                     s.prefs.clone(),
@@ -1088,7 +1090,7 @@ impl Screen {
                         cx,
                         |s, _, _| {
                             s.prefs.converter.accel_mode = AccelMode::Auto;
-                            s.converter.config.accel_mode = AccelMode::Auto;
+                            s.converter.defaults.accel_mode = AccelMode::Auto;
                         },
                     ))
                     .child(Self::preference(

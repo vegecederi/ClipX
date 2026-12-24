@@ -10,7 +10,8 @@ pub(crate) struct ConverterUi {
     pub tx: async_channel::Sender<ConverterRequest>,
     pub caps: FfmpegCapabilities,
     pub jobs: Vec<ConverterJob>,
-    pub config: ConversionConfig,
+    pub defaults: ConversionConfig,
+    selected: Option<i64>,
     pub drag_active: bool,
     pub progress_visible: bool,
     pub progress_fading: bool,
@@ -34,7 +35,8 @@ impl ConverterUi {
             tx,
             caps: FfmpegCapabilities::default(),
             jobs: Vec::new(),
-            config,
+            defaults: config,
+            selected: None,
             drag_active: false,
             progress_visible: false,
             progress_fading: false,
@@ -45,6 +47,22 @@ impl ConverterUi {
 
     pub fn send(&self, req: ConverterRequest) {
         let _ = self.tx.try_send(req);
+    }
+
+    fn start_one(&self, id: i64) {
+        if let Some(job) = self
+            .jobs
+            .iter()
+            .find(|j| j.id == id && !j.state.is_active())
+        {
+            self.send(ConverterRequest::StartOne(id, job.config.clone()));
+        }
+    }
+
+    fn edit(&mut self, id: i64, change: impl FnOnce(&mut ConversionConfig)) {
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
+            change(&mut job.config);
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -259,7 +277,7 @@ fn populate_converter_menu(
                 .icon(icon("rotate-cw").small())
                 .accessibility_label(i18n::t("conv-retry"))
                 .on_click(move |_, _, cx| {
-                    let _ = w.update(cx, |s, _| s.converter.send(ConverterRequest::Retry(id)));
+                    let _ = w.update(cx, |s, _| s.converter.start_one(id));
                 }),
         );
     }
@@ -375,8 +393,11 @@ impl Screen {
                     if job.source.thumbnail_path.is_none() && old.source.thumbnail_path.is_some() {
                         job.source.thumbnail_path = old.source.thumbnail_path.clone();
                     }
+                    // Backend events describe a running snapshot, not the editable draft.
+                    job.config = old.config.clone();
                     *old = *job;
                 } else {
+                    self.converter.selected.get_or_insert(job.id);
                     self.converter.jobs.push(*job);
                 }
                 self.sync_converter_progress_visibility(w, cx);
@@ -405,6 +426,9 @@ impl Screen {
             }
             ConverterEvent::JobRemoved(id) => {
                 self.converter.jobs.retain(|j| j.id != id);
+                if self.converter.selected == Some(id) {
+                    self.converter.selected = self.converter.jobs.first().map(|j| j.id);
+                }
                 if self.converter.jobs.is_empty() {
                     self.converter.progress_visible = false;
                     self.converter.progress_fading = false;
@@ -499,7 +523,7 @@ impl Screen {
             }
             self.page(Page::Converter, w, cx);
         }
-        let cfg = self.converter.config.clone();
+        let cfg = self.converter.defaults.clone();
         self.converter.send(ConverterRequest::AddFiles(valid, cfg));
     }
 
@@ -525,6 +549,9 @@ impl Screen {
     }
 
     pub(crate) fn pick_converter_output_dir(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.converter.selected else {
+            return;
+        };
         let prompt = crate::prompt_for_paths_native(
             w,
             PathPromptOptions {
@@ -540,7 +567,7 @@ impl Screen {
                 && let Some(dir) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |s, cx| {
-                    s.converter.config.output_dir = dir;
+                    s.converter.edit(id, |cfg| cfg.output_dir = dir);
                     cx.notify();
                 });
             }
@@ -550,8 +577,7 @@ impl Screen {
 
     pub(crate) fn converter_view(&self, main_w: f32, p: Palette, cx: &Context<Self>) -> AnyElement {
         let conv = &self.converter;
-        let cfg = &conv.config;
-        let fmt = cfg.output_format;
+
         let caps = &conv.caps;
         let reduce = self.prefs.reduce;
         let two_cols = main_w >= 640.;
@@ -571,24 +597,13 @@ impl Screen {
             })
             .collect();
 
+        let selected = visible_jobs
+            .iter()
+            .copied()
+            .find(|j| Some(j.id) == conv.selected);
         let total_jobs = conv.jobs.len();
-        let done_jobs = conv
-            .jobs
-            .iter()
-            .filter(|j| j.state == ConverterState::Completed)
-            .count();
         let active_jobs = conv.active_count();
-        let ready_jobs = conv
-            .jobs
-            .iter()
-            .filter(|j| {
-                matches!(
-                    j.state,
-                    ConverterState::Pending | ConverterState::Failed | ConverterState::Cancelled
-                )
-            })
-            .count();
-        let has_startable = ready_jobs > 0;
+        let has_startable = conv.jobs.iter().any(|j| j.state.is_startable());
         let has_completed = conv.jobs.iter().any(|j| {
             matches!(
                 j.state,
@@ -615,13 +630,12 @@ impl Screen {
         } else {
             p.rail
         };
+        let expansion = if total_jobs == 0 { 1. } else { 0. };
         let drop_zone = col()
             .id("conv-drop-zone")
             .w_full()
             .flex_shrink_0()
             .px_5()
-            .py(px(if total_jobs == 0 { 30. } else { 18. }))
-            .gap(px(if total_jobs == 0 { 10. } else { 6. }))
             .justify_center()
             .items_center()
             .rounded(px(10.))
@@ -643,16 +657,19 @@ impl Screen {
             }))
             .child(
                 row()
-                    .size(px(if total_jobs == 0 { 44. } else { 34. }))
                     .justify_center()
                     .rounded(px(9.))
                     .bg(p.hover)
                     .text_color(if conv.drag_active { p.accent } else { p.dim })
-                    .child(icon("arrow-left-right").size(px(if total_jobs == 0 {
-                        20.
-                    } else {
-                        16.
-                    }))),
+                    .with_spring(
+                        "converter-drop-icon",
+                        section_spring(expansion, self.prefs.reduce),
+                        |d, t| {
+                            let t = t.clamp(0., 1.);
+                            d.size(px(34. + 10. * t))
+                                .child(icon("arrow-left-right").size(px(16. + 4. * t)))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -711,6 +728,7 @@ impl Screen {
         // 2. Added media list
         let queue_section: Option<AnyElement> = (total_jobs > 0).then(|| {
             let header = row()
+                .flex_wrap()
                 .w_full()
                 .items_center()
                 .justify_between()
@@ -768,18 +786,13 @@ impl Screen {
                     .child(caption(i18n::t("empty-search-desc"), p))
                     .into_any_element()
             } else {
-                let last_idx = visible_jobs.len().saturating_sub(1);
                 let rows: Vec<AnyElement> = visible_jobs
                     .into_iter()
-                    .enumerate()
-                    .map(|(i, job)| self.converter_job_row(job, i == last_idx, p, reduce, cx))
+                    .map(|job| self.converter_job_row(job, p, main_w, cx))
                     .collect();
                 col()
                     .w_full()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(p.line)
-                    .overflow_hidden()
+                    .gap(px(6.))
                     .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, cx| {
                         s.converter.drag_active = false;
                         let files = paths.paths().to_vec();
@@ -799,7 +812,151 @@ impl Screen {
                 .into_any_element()
         });
 
-        // 3. Output settings (responsive 2-column / 1-column grid)
+        let settings_cards = selected.map(|job| self.converter_settings(job, two_cols, p, cx));
+
+        // 5. Fixed footer with transient progress and conversion actions.
+        let show_overall_bar = active_jobs > 0 || conv.progress_visible;
+        let progress_bar_el: Option<AnyElement> = show_overall_bar.then(|| {
+            let bar = div()
+                .w_full()
+                .max_w(px(360.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(p.line)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(p.accent)
+                        .w(relative(overall_progress)),
+                );
+            if conv.progress_fading && !reduce {
+                bar.with_animation(
+                    "conv-overall-fade",
+                    Animation::new(Duration::from_millis(240)).with_easing(gpui::ease_in_out),
+                    |d, t| d.opacity(1.0 - t),
+                )
+                .into_any_element()
+            } else {
+                bar.into_any_element()
+            }
+        });
+
+        let convert_selected = Button::new("conv-start-selected")
+            .outline()
+            .h(px(34.))
+            .px_3()
+            .rounded(px(7.))
+            .disabled(!caps.available || !selected.is_some_and(|j| !j.state.is_active()))
+            .label(i18n::t("conv-convert-selected"))
+            .on_click(cx.listener(|s, _, _, _| {
+                if let Some(id) = s.converter.selected {
+                    s.converter.start_one(id);
+                }
+            }));
+        let convert_btn = Button::new("conv-start-all")
+            .primary()
+            .h(px(34.))
+            .px_3()
+            .rounded(px(7.))
+            .disabled(!has_startable || !caps.available)
+            .label(i18n::t("conv-convert-all"))
+            .on_click(cx.listener(|s, _, _, _| {
+                let batch = s
+                    .converter
+                    .jobs
+                    .iter()
+                    .filter(|j| j.state.is_startable())
+                    .map(|j| (j.id, j.config.clone()))
+                    .collect();
+                s.converter.send(ConverterRequest::StartBatch(batch));
+            }));
+
+        let footer = row()
+            .w_full()
+            .flex_shrink_0()
+            .flex_wrap()
+            .justify_end()
+            .px_3()
+            .py_3()
+            .gap_2()
+            .border_t_1()
+            .border_color(p.line)
+            .bg(p.rail)
+            .when_some(progress_bar_el, |d, bar| {
+                d.child(div().flex_1().min_w(px(70.)).child(bar))
+            })
+            .when(active_jobs > 0, |d| {
+                d.child(
+                    Button::new("conv-cancel-all")
+                        .ghost()
+                        .h(px(34.))
+                        .px_3()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(p.line)
+                        .bg(p.bg)
+                        .icon(icon("circle-stop").size(px(14.)))
+                        .label(i18n::t("conv-cancel-all"))
+                        .on_click(cx.listener(|s, _, _, _| {
+                            s.converter.send(ConverterRequest::CancelAll);
+                        })),
+                )
+            })
+            .child(convert_selected)
+            .child(convert_btn);
+
+        let body_scroll = col()
+            .id("conv-page-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px_5()
+            .pt_4()
+            .pb_5()
+            .gap_4()
+            .child(drop_zone.with_spring(
+                "converter-drop-height",
+                section_spring(expansion, self.prefs.reduce),
+                |d, expansion| {
+                    let t = expansion.clamp(0., 1.);
+                    d.min_h(relative(t))
+                        .py(px(18. + 12. * t))
+                        .gap(px(6. + 4. * t))
+                },
+            ))
+            .when_some(queue_section, |d, q| d.child(q))
+            .when_some(settings_cards, |d, (output, destination)| {
+                d.child(output).child(destination)
+            })
+            .overflow_y_scrollbar();
+
+        col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .when_some(ffmpeg_banner, |d, banner| {
+                d.child(div().flex_shrink_0().px_5().pt_4().child(banner))
+            })
+            .child(body_scroll)
+            .when(total_jobs > 0, |d| d.child(footer))
+            .into_any_element()
+    }
+
+    fn converter_settings(
+        &self,
+        job: &ConverterJob,
+        two_cols: bool,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> (Div, Div) {
+        let caps = &self.converter.caps;
+        let id = job.id;
+        let cfg = &job.config;
+        let fmt = cfg.output_format;
+        let job_has_video = job.source.has_video;
+        let job_has_audio = job.source.has_audio;
         let weak = cx.weak_entity();
         let field_cell = |label: String, control: AnyElement, note: Option<String>| -> AnyElement {
             col()
@@ -828,56 +985,47 @@ impl Screen {
                 fmt.label().into(),
                 p,
                 move |mut menu, _, _| {
-                    menu = menu
-                        .scrollable(true)
-                        .max_h(px(320.))
-                        .label(i18n::t("conv-format-video"));
-                    for f in OutputFormat::VIDEO {
-                        let avail = !caps_fmt.available || caps_fmt.supports_format(f);
-                        let w = weak_fmt.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(f.label())
-                                .checked(fmt == f)
-                                .disabled(!avail)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |s, cx| {
-                                        s.converter.config.sanitize_for_format(f);
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                    menu = menu.separator().label(i18n::t("conv-format-audio"));
-                    for f in OutputFormat::AUDIO {
-                        let avail = !caps_fmt.available || caps_fmt.supports_format(f);
-                        let w = weak_fmt.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(f.label())
-                                .checked(fmt == f)
-                                .disabled(!avail)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |s, cx| {
-                                        s.converter.config.sanitize_for_format(f);
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                    menu = menu.separator().label(i18n::t("conv-format-animated"));
-                    for f in OutputFormat::ANIMATED {
-                        let avail = !caps_fmt.available || caps_fmt.supports_format(f);
-                        let w = weak_fmt.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(f.label())
-                                .checked(fmt == f)
-                                .disabled(!avail)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |s, cx| {
-                                        s.converter.config.sanitize_for_format(f);
-                                        cx.notify();
-                                    });
-                                }),
-                        );
+                    menu = menu.scrollable(true).max_h(px(320.));
+                    let mut first = true;
+                    for (label, formats, supported) in [
+                        (
+                            "conv-format-video",
+                            OutputFormat::VIDEO.as_slice(),
+                            job_has_video,
+                        ),
+                        (
+                            "conv-format-audio",
+                            OutputFormat::AUDIO.as_slice(),
+                            job_has_audio,
+                        ),
+                        (
+                            "conv-format-animated",
+                            OutputFormat::ANIMATED.as_slice(),
+                            job_has_video,
+                        ),
+                    ] {
+                        if !supported {
+                            continue;
+                        }
+                        if !first {
+                            menu = menu.separator();
+                        }
+                        first = false;
+                        menu = menu.label(i18n::t(label));
+                        for &f in formats {
+                            let w = weak_fmt.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(f.label())
+                                    .checked(fmt == f)
+                                    .disabled(caps_fmt.available && !caps_fmt.supports_format(f))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = w.update(cx, |s, cx| {
+                                            s.converter.edit(id, |cfg| cfg.sanitize_for_format(f));
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                        }
                     }
                     menu
                 },
@@ -907,7 +1055,7 @@ impl Screen {
                         menu = menu.item(PopupMenuItem::new(lbl).checked(cur_res == opt).on_click(
                             move |_, _, cx| {
                                 let _ = w.update(cx, |s, cx| {
-                                    s.converter.config.resolution = opt.into();
+                                    s.converter.edit(id, |cfg| cfg.resolution = opt.into());
                                     cx.notify();
                                 });
                             },
@@ -936,7 +1084,7 @@ impl Screen {
                         menu = menu.item(PopupMenuItem::new(lbl).checked(cur_fps == opt).on_click(
                             move |_, _, cx| {
                                 let _ = w.update(cx, |s, cx| {
-                                    s.converter.config.fps = opt.into();
+                                    s.converter.edit(id, |cfg| cfg.fps = opt.into());
                                     cx.notify();
                                 });
                             },
@@ -968,7 +1116,7 @@ impl Screen {
                                 menu.item(PopupMenuItem::new(lbl).checked(cur_vc == vc).on_click(
                                     move |_, _, cx| {
                                         let _ = w.update(cx, |s, cx| {
-                                            s.converter.config.video_codec = vc.into();
+                                            s.converter.edit(id, |cfg| cfg.video_codec = vc.into());
                                             cx.notify();
                                         });
                                     },
@@ -994,8 +1142,10 @@ impl Screen {
                                     .checked(cur_crf == crf)
                                     .on_click(move |_, _, cx| {
                                         let _ = w.update(cx, |s, cx| {
-                                            s.converter.config.quality_crf = Some(crf);
-                                            s.converter.config.video_bitrate = "original".into();
+                                            s.converter.edit(id, |cfg| {
+                                                cfg.quality_crf = Some(crf);
+                                                cfg.video_bitrate = "original".into();
+                                            });
                                             cx.notify();
                                         });
                                     }),
@@ -1026,7 +1176,8 @@ impl Screen {
                                 menu.item(PopupMenuItem::new(lbl).checked(cur_vb == br).on_click(
                                     move |_, _, cx| {
                                         let _ = w.update(cx, |s, cx| {
-                                            s.converter.config.video_bitrate = br.into();
+                                            s.converter
+                                                .edit(id, |cfg| cfg.video_bitrate = br.into());
                                             cx.notify();
                                         });
                                     },
@@ -1038,7 +1189,7 @@ impl Screen {
             }
         }
 
-        if fmt.supports_audio() && !remux_active {
+        if job.source.has_audio && fmt.supports_audio() && !remux_active {
             let acodecs = fmt.audio_codecs();
             if acodecs.len() > 1 {
                 let ac_label = if cfg.audio_codec == "auto" {
@@ -1061,7 +1212,7 @@ impl Screen {
                                 menu.item(PopupMenuItem::new(lbl).checked(cur_ac == ac).on_click(
                                     move |_, _, cx| {
                                         let _ = w.update(cx, |s, cx| {
-                                            s.converter.config.audio_codec = ac.into();
+                                            s.converter.edit(id, |cfg| cfg.audio_codec = ac.into());
                                             cx.notify();
                                         });
                                     },
@@ -1093,7 +1244,8 @@ impl Screen {
                                 menu.item(PopupMenuItem::new(lbl).checked(cur_ab == br).on_click(
                                     move |_, _, cx| {
                                         let _ = w.update(cx, |s, cx| {
-                                            s.converter.config.audio_bitrate = br.into();
+                                            s.converter
+                                                .edit(id, |cfg| cfg.audio_bitrate = br.into());
                                             cx.notify();
                                         });
                                     },
@@ -1120,7 +1272,7 @@ impl Screen {
                                 .checked(cur_accel == mode)
                                 .on_click(move |_, _, cx| {
                                     let _ = w.update(cx, |s, cx| {
-                                        s.converter.config.accel_mode = mode;
+                                        s.converter.edit(id, |cfg| cfg.accel_mode = mode);
                                         cx.notify();
                                     });
                                 }),
@@ -1207,22 +1359,24 @@ impl Screen {
                 "conv-remux-sw",
                 i18n::t("conv-remux"),
                 cfg.remux_only,
-                Box::new(|s, v, _| {
-                    s.converter.config.remux_only = v;
-                    if v {
-                        s.converter.config.extract_audio = false;
-                        s.converter.config.resolution = "original".into();
-                        s.converter.config.fps = "original".into();
-                    }
+                Box::new(move |s, v, _| {
+                    s.converter.edit(id, |cfg| {
+                        cfg.remux_only = v;
+                        if v {
+                            cfg.extract_audio = false;
+                            cfg.resolution = "original".into();
+                            cfg.fps = "original".into();
+                        }
+                    })
                 }),
             ));
         }
-        if fmt.category() == MediaCategory::Video && !cfg.remux_only {
+        if job.source.has_audio && fmt.category() == MediaCategory::Video && !cfg.remux_only {
             toggle_cells.push(toggle_cell(
                 "conv-extract-audio-sw",
                 i18n::t("conv-extract-audio"),
                 cfg.extract_audio,
-                Box::new(|s, v, _| s.converter.config.extract_audio = v),
+                Box::new(move |s, v, _| s.converter.edit(id, |cfg| cfg.extract_audio = v)),
             ));
         }
         if fmt.supports_metadata() {
@@ -1230,15 +1384,15 @@ impl Screen {
                 "conv-meta-sw",
                 i18n::t("conv-preserve-metadata"),
                 cfg.preserve_metadata,
-                Box::new(|s, v, _| s.converter.config.preserve_metadata = v),
+                Box::new(move |s, v, _| s.converter.edit(id, |cfg| cfg.preserve_metadata = v)),
             ));
         }
-        if fmt.supports_subtitles() && !cfg.extract_audio {
+        if job.source.has_subtitles && fmt.supports_subtitles() && !cfg.extract_audio {
             toggle_cells.push(toggle_cell(
                 "conv-subs-sw",
                 i18n::t("conv-preserve-subtitles"),
                 cfg.preserve_subtitles,
-                Box::new(|s, v, _| s.converter.config.preserve_subtitles = v),
+                Box::new(move |s, v, _| s.converter.edit(id, |cfg| cfg.preserve_subtitles = v)),
             ));
         }
 
@@ -1368,141 +1522,17 @@ impl Screen {
                     ),
             );
 
-        // 5. Fixed footer with queue summary, transient progress bar, and Convert media CTA
-        let show_overall_bar = active_jobs > 0 || conv.progress_visible;
-        let summary_text = if total_jobs == 0 {
-            i18n::t("conv-empty-title")
-        } else if active_jobs > 0 {
-            i18n::t_args(
-                "conv-queue-converting",
-                &[("done", done_jobs.into()), ("total", total_jobs.into())],
-            )
-        } else if done_jobs == total_jobs {
-            i18n::t_args(
-                "conv-overall-progress",
-                &[("done", done_jobs.into()), ("total", total_jobs.into())],
-            )
-        } else if ready_jobs == 1 {
-            i18n::t("conv-queue-count-one")
-        } else {
-            i18n::t_args("conv-queue-count-many", &[("count", ready_jobs.into())])
-        };
-
-        let progress_bar_el: Option<AnyElement> = show_overall_bar.then(|| {
-            let bar = div()
-                .w_full()
-                .max_w(px(360.))
-                .h(px(4.))
-                .rounded_full()
-                .bg(p.line)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(p.accent)
-                        .w(relative(overall_progress)),
-                );
-            if conv.progress_fading && !reduce {
-                bar.with_animation(
-                    "conv-overall-fade",
-                    Animation::new(Duration::from_millis(240)).with_easing(gpui::ease_in_out),
-                    |d, t| d.opacity(1.0 - t),
-                )
-                .into_any_element()
-            } else {
-                bar.into_any_element()
-            }
-        });
-
-        let convert_enabled = has_startable && caps.available;
-        let convert_btn = Button::new("conv-start-all")
-            .primary()
-            .h(px(34.))
-            .px_4()
-            .rounded(px(7.))
-            .disabled(!convert_enabled)
-            .icon(icon("arrow-left-right").size(px(14.)))
-            .label(i18n::t(if total_jobs > 1 {
-                "conv-convert-all"
-            } else {
-                "conv-convert"
-            }))
-            .on_click(cx.listener(|s, _, _, _| {
-                let cfg = s.converter.config.clone();
-                s.converter.send(ConverterRequest::StartAll(cfg));
-            }));
-
-        let footer = row()
-            .w_full()
-            .flex_shrink_0()
-            .px_5()
-            .py_3()
-            .gap_3()
-            .border_t_1()
-            .border_color(p.line)
-            .bg(p.rail)
-            .items_center()
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(5.))
-                    .child(caption(summary_text, p).text_size(px(12.)).truncate())
-                    .when_some(progress_bar_el, |d, b| d.child(b)),
-            )
-            .when(active_jobs > 0, |d| {
-                d.child(
-                    Button::new("conv-cancel-all")
-                        .ghost()
-                        .h(px(34.))
-                        .px_3()
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(p.line)
-                        .bg(p.bg)
-                        .icon(icon("circle-stop").size(px(14.)))
-                        .label(i18n::t("conv-cancel-all"))
-                        .on_click(cx.listener(|s, _, _, _| {
-                            s.converter.send(ConverterRequest::CancelAll);
-                        })),
-                )
-            })
-            .child(convert_btn);
-
-        let body_scroll = col()
-            .id("conv-page-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .px_5()
-            .pt_4()
-            .pb_5()
-            .gap_4()
-            .child(drop_zone)
-            .when_some(ffmpeg_banner, |d, b| d.child(b))
-            .when_some(queue_section, |d, q| d.child(q))
-            .child(output_settings_card)
-            .child(destination_card)
-            .overflow_y_scrollbar();
-
-        col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(body_scroll)
-            .child(footer)
-            .into_any_element()
+        (output_settings_card, destination_card)
     }
 
     fn converter_job_row(
         &self,
         job: &ConverterJob,
-        is_last: bool,
         p: Palette,
-        reduce: bool,
+        main_w: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let reduce = self.prefs.reduce;
         let id = job.id;
         let state = job.state;
         let weak = cx.weak_entity();
@@ -1537,11 +1567,16 @@ impl Screen {
             .as_deref()
             .filter(|tp| tp.is_file())
             .unwrap_or_else(|| std::path::Path::new(""));
+        let (thumb_w, thumb_h) = if main_w < 420. {
+            (56., 32.)
+        } else {
+            (94., 54.)
+        };
         let thumb: AnyElement = if thumb_path.as_os_str().is_empty() {
             row()
                 .justify_center()
-                .w(px(94.))
-                .h(px(54.))
+                .w(px(thumb_w))
+                .h(px(thumb_h))
                 .flex_shrink_0()
                 .rounded(px(5.))
                 .bg(p.hover)
@@ -1549,7 +1584,7 @@ impl Screen {
                 .child(icon(source_media_glyph(job)).size(px(18.)))
                 .into_any_element()
         } else {
-            library::thumbnail(thumb_path, 94., 54., p).into_any_element()
+            library::thumbnail(thumb_path, thumb_w, thumb_h, p).into_any_element()
         };
 
         let mut status_parts = vec![conv_state_label(state)];
@@ -1632,7 +1667,7 @@ impl Screen {
                     .icon(icon("rotate-cw").size(px(15.)))
                     .tooltip(i18n::t("conv-retry"))
                     .on_click(cx.listener(move |s, _, _, _| {
-                        s.converter.send(ConverterRequest::Retry(id));
+                        s.converter.start_one(id);
                     })),
             );
         } else if state.is_active() {
@@ -1690,11 +1725,11 @@ impl Screen {
             )
             .child(caption(format_source_meta(job), p).truncate())
             .child(
-                row()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(status_icon)
-                    .child(caption(status_parts.join(" · "), p).text_color(status_color)),
+                row().gap(px(6.)).items_center().child(status_icon).child(
+                    caption(status_parts.join(" · "), p)
+                        .text_color(status_color)
+                        .truncate(),
+                ),
             )
             .when(state == ConverterState::Converting, |d| {
                 d.child(
@@ -1717,17 +1752,32 @@ impl Screen {
                 d.child(caption(err, p).text_color(p.bad).truncate())
             });
 
+        let selected = self.converter.selected == Some(id);
         row()
             .id(("conv-job", id as usize))
+            .relative()
             .w_full()
+            .rounded(px(10.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(p.line)
+            .cursor_pointer()
+            .when_else(
+                selected,
+                |d| d.bg(p.selected).child(selection_indicator(p)),
+                |d| d.bg(p.rail).hover(|d| d.bg(p.hover)),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.converter.selected = Some(id);
+                cx.notify();
+            }))
             .min_h(px(90.))
-            .px_3()
+            .pl(px(15.))
+            .pr_3()
             .py_3()
             .gap_3()
             .items_center()
-            .when(!is_last, |d| d.border_b_1().border_color(p.line))
-            .hover(|d| d.bg(p.hover))
-            .child(thumb)
+            .when(main_w >= 320., |d| d.child(thumb))
             .child(info)
             .child(actions)
             .context_menu(move |menu, _, _| populate_converter_menu(menu, &more_data_ctx))

@@ -1394,7 +1394,10 @@ impl Screen {
         let file = j.file.clone();
         let mut info = col().flex_1().gap(px(3.));
         if editing {
-            info = info.child(Input::new(&self.rename).small())
+            info = info.child(clipboard::input(
+                &self.rename,
+                Input::new(&self.rename).small(),
+            ))
         } else {
             let (badge_icon, badge_tip) = j.media_badge();
             info = info.child(
@@ -2340,13 +2343,14 @@ impl Screen {
                                         .text_color(p.dim),
                                 )
                                 .child(
-                                    div().flex_1().min_w_0().child(
+                                    div().flex_1().min_w_0().child(clipboard::input(
+                                        &pop_search,
                                         Input::new(&pop_search)
                                             .small()
                                             .appearance(false)
                                             .bordered(false)
                                             .focus_bordered(false),
-                                    ),
+                                    )),
                                 ),
                         )
                         // Track list sized to content up to max_h(300px)
@@ -2741,14 +2745,10 @@ impl Screen {
                     })
                     .icon(icon("clipboard").small())
                     .on_click(move |_, w, cx| {
-                        if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                            let _ = w3.update(cx, |s, cx| {
-                                set(&s.url, clip.trim().to_string(), w, cx);
-                                focus(&s.url, w, cx);
-                            });
-                        } else {
-                            let _ = w3.update(cx, |s, cx| focus(&s.url, w, cx));
-                        }
+                        let _ = w3.update(cx, |s, cx| {
+                            focus(&s.url, w, cx);
+                            s.paste(false, w, cx);
+                        });
                     }),
                 )
                 .separator()

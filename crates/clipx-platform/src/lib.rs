@@ -1,3 +1,5 @@
+mod clipboard;
+pub use clipboard::read_clipboard_text;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,

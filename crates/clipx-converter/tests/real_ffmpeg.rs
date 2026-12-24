@@ -213,7 +213,7 @@ fn real_ffmpeg_video_audio_remux_batch_and_cancel() {
             "mp3"
         );
 
-        // 3. Batch conversion (2 items -> WebM / scaled MKV)
+        // 3. Batch conversion with independent formats and destinations
         client
             .tx
             .send(ConverterRequest::ClearCompleted)
@@ -235,10 +235,37 @@ fn real_ffmpeg_video_audio_remux_batch_and_cancel() {
             ))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        let mut batch = Vec::new();
+        while batch.len() < 2 {
+            let event = tokio::time::timeout(Duration::from_secs(10), client.rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let ConverterEvent::JobUpdated(job) = event
+                && job.state == ConverterState::Pending
+            {
+                let mut config = job.config.clone();
+                if job.source.path == long_input {
+                    config.sanitize_for_format(OutputFormat::Mp3);
+                    config.output_dir = root.join("audio");
+                    config.audio_bitrate = "128k".into();
+                }
+                batch.push((job.id, config));
+            }
+        }
+        let duplicate = batch
+            .iter()
+            .map(|(id, _)| (*id, batch_cfg.clone()))
+            .collect();
         client
             .tx
-            .send(ConverterRequest::StartAll(batch_cfg))
+            .send(ConverterRequest::StartBatch(batch))
+            .await
+            .unwrap();
+        // A second submission cannot overwrite a queued or running snapshot.
+        client
+            .tx
+            .send(ConverterRequest::StartBatch(duplicate))
             .await
             .unwrap();
         let batch_jobs = wait_for_states(&client.rx, 2, Duration::from_secs(40)).await;
@@ -249,6 +276,19 @@ fn real_ffmpeg_video_audio_remux_batch_and_cancel() {
             "batch failed: {:?}",
             batch_jobs
         );
+
+        for job in &batch_jobs {
+            let path = job.output_path.as_ref().unwrap();
+            if job.source.path == long_input {
+                assert_eq!(path.parent(), Some(root.join("audio").as_path()));
+                assert_eq!(path.extension().unwrap(), "mp3");
+                assert_eq!(job.config.audio_bitrate, "128k");
+            } else {
+                assert_eq!(path.parent(), Some(out_dir.as_path()));
+                assert_eq!(path.extension().unwrap(), "mkv");
+                assert_eq!(job.config.resolution, "240");
+            }
+        }
 
         // 4. Cancellation removes temporary files cleanly
         client

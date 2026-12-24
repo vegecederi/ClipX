@@ -1195,13 +1195,14 @@ impl NewDownloadView {
                     .border_1()
                     .border_color(p.line)
                     .bg(p.rail)
-                    .child(
+                    .child(clipboard::input(
+                        &self.name,
                         Input::new(&self.name)
                             .small()
                             .appearance(false)
                             .bordered(false)
                             .focus_bordered(false),
-                    ),
+                    )),
                 p,
             ))
             .child(field_box(

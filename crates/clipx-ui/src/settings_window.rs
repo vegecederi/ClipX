@@ -511,13 +511,14 @@ impl Render for SettingsView {
                             .text_color(p.dim),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().flex_1().min_w_0().child(clipboard::input(
+                            &self.search,
                             Input::new(&self.search)
                                 .small()
                                 .appearance(false)
                                 .bordered(false)
                                 .focus_bordered(false),
-                        ),
+                        )),
                     )
                     .when(has_query, |d| {
                         d.child(

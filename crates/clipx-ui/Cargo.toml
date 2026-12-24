@@ -6,6 +6,7 @@ license="MIT"
 repository="https://github.com/vegecederi/ClipX"
 
 [dependencies]
+futures-lite = "2"
 clipx-core={path="../clipx-core"}
 clipx-converter={path="../clipx-converter"}
 clipx-downloader={path="../clipx-downloader"}
