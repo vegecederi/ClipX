@@ -29,7 +29,7 @@ jobs:
 
   check-linux:
     name: Linux (x86_64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -55,6 +55,21 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test workspace
         run: cargo test --workspace --locked
+      - name: Smoke test headless CLI flags and glibc baseline
+        run: |
+          cargo build --bin clipx-app --locked
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app --version
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app -V
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app --help
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app -h
+          python3 - << 'PY'
+          import re, subprocess, sys
+          out = subprocess.check_output(["readelf", "-V", "target/debug/clipx-app"], text=True, errors="replace")
+          vers = sorted({m.group(0)[6:] for m in re.finditer(r"GLIBC_\d+(?:\.\d+)*", out)}, key=lambda v: tuple(int(x) for x in v.split(".")))
+          print("Max GLIBC required:", vers[-1] if vers else "none")
+          if vers and tuple(int(x) for x in vers[-1].split(".")) > (2, 39):
+              sys.exit(f"clipx-app requires GLIBC_{vers[-1]} (> 2.39)")
+          PY
 
   check-windows:
     name: Windows (x86_64)
@@ -74,3 +89,18 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test workspace
         run: cargo test --workspace --locked
+      - name: Smoke test headless CLI flags and glibc baseline
+        run: |
+          cargo build --bin clipx-app --locked
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app --version
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app -V
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app --help
+          env -i PATH="/usr/local/bin:/usr/bin:/bin" timeout 15 ./target/debug/clipx-app -h
+          python3 - << 'PY'
+          import re, subprocess, sys
+          out = subprocess.check_output(["readelf", "-V", "target/debug/clipx-app"], text=True, errors="replace")
+          vers = sorted({m.group(0)[6:] for m in re.finditer(r"GLIBC_\d+(?:\.\d+)*", out)}, key=lambda v: tuple(int(x) for x in v.split(".")))
+          print("Max GLIBC required:", vers[-1] if vers else "none")
+          if vers and tuple(int(x) for x in vers[-1].split(".")) > (2, 39):
+              sys.exit(f"clipx-app requires GLIBC_{vers[-1]} (> 2.39)")
+          PY

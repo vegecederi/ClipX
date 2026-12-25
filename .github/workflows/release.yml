@@ -16,7 +16,7 @@ jobs:
     name: Build Linux AppImage (x86_64)
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -57,16 +57,17 @@ jobs:
       - name: Build AppImage
         run: |
           chmod +x packaging/linux/build-appimage.sh
-          ./packaging/linux/build-appimage.sh target/tools ClipX-26.3-linux-x86_64.AppImage
+          ./packaging/linux/build-appimage.sh target/tools ClipX-26.4-linux-x86_64.AppImage
+          test -x dist/ClipX-26.4-linux-x86_64.AppImage
       - name: Generate Linux CycloneDX SBOM
-        run: python3 scripts/generate-sbom.py linux dist/ClipX-26.3-linux-x86_64.AppImage target/ClipX.AppDir/usr/bin/bin dist/ClipX-26.3-linux-x86_64.cdx.json
+        run: python3 scripts/generate-sbom.py linux dist/ClipX-26.4-linux-x86_64.AppImage target/ClipX.AppDir/usr/bin/bin dist/ClipX-26.4-linux-x86_64.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-appimage
           if-no-files-found: error
           path: |
-            dist/ClipX-26.3-linux-x86_64.AppImage
-            dist/ClipX-26.3-linux-x86_64.cdx.json
+            dist/ClipX-26.4-linux-x86_64.AppImage
+            dist/ClipX-26.4-linux-x86_64.cdx.json
 
   build-windows:
     name: Build Windows Installer (x64)
@@ -116,22 +117,53 @@ jobs:
         shell: pwsh
         run: |
           iscc packaging/windows/clipx.iss
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist/ClipX-26.3-windows-x64-setup.exe)) {
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist/ClipX-26.4-windows-x64-setup.exe)) {
             throw "Installer build failed"
           }
       - name: Generate Windows CycloneDX SBOM
-        run: python scripts/generate-sbom.py windows dist/ClipX-26.3-windows-x64-setup.exe dist/win-stage/bin dist/ClipX-26.3-windows-x64.cdx.json
+        run: python scripts/generate-sbom.py windows dist/ClipX-26.4-windows-x64-setup.exe dist/win-stage/bin dist/ClipX-26.4-windows-x64.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
           if-no-files-found: error
           path: |
-            dist/ClipX-26.3-windows-x64-setup.exe
-            dist/ClipX-26.3-windows-x64.cdx.json
+            dist/ClipX-26.4-windows-x64-setup.exe
+            dist/ClipX-26.4-windows-x64.cdx.json
+
+  test-linux-appimage:
+    name: Test Linux AppImage compatibility (Ubuntu 24.04)
+    needs: build-linux
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install desktop runtime libraries (mirroring Rustyard)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libfuse2t64 libgtk-3-0t64 libwebkit2gtk-4.1-0 \
+            libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
+            libwayland-egl1 libvulkan1 libgl1 libegl1 libasound2t64 \
+            libxcursor1 libxi6 libxrandr2 binutils python3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-appimage
+          path: dist
+      - name: Run headless AppImage compatibility smoke test
+        run: |
+          chmod +x dist/ClipX-26.4-linux-x86_64.AppImage scripts/smoke-appimage.sh
+          ./scripts/smoke-appimage.sh dist/ClipX-26.4-linux-x86_64.AppImage \
+            --expected-glibc 2.39 \
+            --expected-version "ClipX v26.4" \
+            --allow-no-fuse
 
   checksums:
     name: Generate release checksums
-    needs: [build-linux, build-windows]
+    needs: [build-linux, test-linux-appimage, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -141,8 +173,8 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum ClipX-26.3-windows-x64-setup.exe ClipX-26.3-linux-x86_64.AppImage \
-            ClipX-26.3-windows-x64.cdx.json ClipX-26.3-linux-x86_64.cdx.json > SHA256SUMS.txt
+          sha256sum ClipX-26.4-windows-x64-setup.exe ClipX-26.4-linux-x86_64.AppImage \
+            ClipX-26.4-windows-x64.cdx.json ClipX-26.4-linux-x86_64.cdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -166,17 +198,17 @@ jobs:
       - name: Verify release checksums before attesting
         working-directory: release-assets
         run: |
-          sha256sum ClipX-26.3-windows-x64-setup.exe ClipX-26.3-linux-x86_64.AppImage \
-            ClipX-26.3-windows-x64.cdx.json ClipX-26.3-linux-x86_64.cdx.json | diff - SHA256SUMS.txt
+          sha256sum ClipX-26.4-windows-x64-setup.exe ClipX-26.4-linux-x86_64.AppImage \
+            ClipX-26.4-windows-x64.cdx.json ClipX-26.4-linux-x86_64.cdx.json | diff - SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
       - name: Generate build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            release-assets/ClipX-26.3-windows-x64-setup.exe
-            release-assets/ClipX-26.3-linux-x86_64.AppImage
-            release-assets/ClipX-26.3-windows-x64.cdx.json
-            release-assets/ClipX-26.3-linux-x86_64.cdx.json
+            release-assets/ClipX-26.4-windows-x64-setup.exe
+            release-assets/ClipX-26.4-linux-x86_64.AppImage
+            release-assets/ClipX-26.4-windows-x64.cdx.json
+            release-assets/ClipX-26.4-linux-x86_64.cdx.json
             release-assets/SHA256SUMS.txt
 
   publish:
@@ -210,13 +242,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" --verify-tag --repo "$GITHUB_REPOSITORY" \
-            release-assets/ClipX-26.3-windows-x64-setup.exe \
-            release-assets/ClipX-26.3-linux-x86_64.AppImage \
-            release-assets/ClipX-26.3-windows-x64.cdx.json \
-            release-assets/ClipX-26.3-linux-x86_64.cdx.json \
+            release-assets/ClipX-26.4-windows-x64-setup.exe \
+            release-assets/ClipX-26.4-linux-x86_64.AppImage \
+            release-assets/ClipX-26.4-windows-x64.cdx.json \
+            release-assets/ClipX-26.4-linux-x86_64.cdx.json \
             release-assets/SHA256SUMS.txt \
-            --title "ClipX 26.3" \
-            --notes "ClipX 26.3 stable release.
+            --title "ClipX 26.4" \
+            --notes "ClipX 26.4 stable release.
 
           ### Highlights since v26.2
           - Integrated Media Converter (\`clipx-converter\`) supporting MP4, MKV, WebM, MOV, AVI, MP3, WAV, FLAC, AAC, OGG, Opus, GIF, and WebP
@@ -234,8 +266,8 @@ jobs:
           - Remediated dependency advisories and refreshed SQLite dependencies; cargo-deny passes without policy exceptions
 
           ### Downloads
-          - **Windows (x64 Installer):** \`ClipX-26.3-windows-x64-setup.exe\`
-          - **Linux (x86_64 AppImage):** \`ClipX-26.3-linux-x86_64.AppImage\`
+          - **Windows (x64 Installer):** \`ClipX-26.4-windows-x64-setup.exe\`
+          - **Linux (x86_64 AppImage):** \`ClipX-26.4-linux-x86_64.AppImage\`
           - **Checksums:** \`SHA256SUMS.txt\`
           - **SBOM:** CycloneDX JSON for Windows and Linux
           - **Provenance:** GitHub Artifact Attestations (see docs/security/release-security.md)"

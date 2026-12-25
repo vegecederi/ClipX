@@ -6,6 +6,7 @@ mod design;
 mod download_window;
 mod library;
 mod panel;
+mod profiles_window;
 mod settings;
 mod settings_window;
 mod terminal;
@@ -35,24 +36,12 @@ use std::{
 use terminal::{TerminalBuffer, TerminalSourceFilter};
 
 const SIDEBAR_AUTO_COLLAPSE_PX: f32 = 820.;
-const URL_BAR_INLINE_MIN_W: f32 = 540.;
-const URL_BAR_INLINE_SEARCH_MIN_W: f32 = 720.;
-
-fn url_bar_fits_inline(searching: bool, main_w: f32) -> bool {
-    main_w
-        >= if searching {
-            URL_BAR_INLINE_SEARCH_MIN_W
-        } else {
-            URL_BAR_INLINE_MIN_W
-        }
-}
 
 actions!(
     clipx,
     [
         NewDownload,
         ToggleSidebar,
-        ToggleUrlBar,
         Find,
         Preferences,
         Dismiss,
@@ -86,10 +75,9 @@ struct AppController {
     window: Option<WindowHandle<Root>>,
     settings_window: Option<WindowHandle<Root>>,
     settings_ui: settings_window::SettingsUiState,
+    profiles_window: Option<WindowHandle<Root>>,
     download_window: Option<WindowHandle<Root>>,
     download_view: Option<WeakEntity<download_window::NewDownloadView>>,
-    batch_window: Option<WindowHandle<Root>>,
-    batch_view: Option<WeakEntity<batch_window::BatchDownloadView>>,
     notified_batches: HashSet<String>,
     #[cfg(debug_assertions)]
     update_preview_open: bool,
@@ -576,6 +564,10 @@ fn theme(s: &Settings, w: &mut Window, cx: &mut App) {
 }
 
 fn dispatch_tray_download(mode: InspectMode, cx: &mut App) {
+    if mode == InspectMode::Manual {
+        download_window::open_unified_window(download_window::DownloadMode::Custom, None, true, cx);
+        return;
+    }
     let existing = {
         let c = cx.global::<AppController>();
         (c.window, c.screen.clone())
@@ -603,6 +595,10 @@ fn dispatch_url_download(mode: InspectMode, url: String, cx: &mut App) {
         tracing::warn!(%url, "Rejected invalid URL received from native IPC");
         return;
     };
+    if mode == InspectMode::Manual {
+        download_window::open_unified_inspect(clean, download_window::DownloadMode::Custom, cx);
+        return;
+    }
     let existing = {
         let c = cx.global::<AppController>();
         (c.window, c.screen.clone())
@@ -649,7 +645,97 @@ fn dispatch_app_event(event: Event, cx: &mut App) {
         Event::Tray(TrayEvent::Quit) => {
             request_quit(cx);
         }
+        // Route secondary-window events before leasing the main window or `Screen`
+        // so cross-window flows can never trigger reentrant `Entity::update` panics.
+        Event::Media(m) => {
+            match download_window::handle_single_media(*m.clone(), cx) {
+                download_window::SingleMediaOutcome::Handled => return,
+                download_window::SingleMediaOutcome::StartSmart { media, profile } => {
+                    download_window::close_download_window(cx);
+                    let (win_handle, screen_weak) = {
+                        let c = cx.global::<AppController>();
+                        (c.window, c.screen.clone())
+                    };
+                    if let (Some(handle), Some(screen)) = (win_handle, screen_weak) {
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, w, cx| {
+                                let _ = screen.update(cx, |s, cx| {
+                                    s.start_smart_from_media_with_profile(
+                                        *media,
+                                        Some(*profile),
+                                        w,
+                                        cx,
+                                    );
+                                });
+                            });
+                        });
+                    }
+                    return;
+                }
+                download_window::SingleMediaOutcome::NotHandled => {}
+            }
+            let (win_handle, screen_weak) = {
+                let c = cx.global::<AppController>();
+                (c.window, c.screen.clone())
+            };
+            if let (Some(handle), Some(screen)) = (win_handle, screen_weak) {
+                let _ = handle.update(cx, |_, w, cx| {
+                    let _ = screen.update(cx, |s, cx| s.receive(Event::Media(m), w, cx));
+                });
+            }
+        }
+        Event::Error(e) => {
+            if download_window::handle_single_error(e.clone(), cx) {
+                return;
+            }
+            let (win_handle, screen_weak) = {
+                let c = cx.global::<AppController>();
+                (c.window, c.screen.clone())
+            };
+            if let (Some(handle), Some(screen)) = (win_handle, screen_weak) {
+                let _ = handle.update(cx, |_, w, cx| {
+                    let _ = screen.update(cx, |s, cx| s.receive(Event::Error(e), w, cx));
+                });
+            }
+        }
+        Event::EntryImage { url, index, path } => {
+            download_window::update_entry_thumbnail(&url, index, &path, cx);
+            batch_window::on_batch_entry_thumb(&url, index, &path, cx);
+        }
+        Event::BatchMedia {
+            batch_id,
+            url,
+            media,
+        } => {
+            batch_window::on_batch_media(&batch_id, &url, *media, cx);
+        }
+        Event::BatchError {
+            batch_id,
+            url,
+            error,
+        } => {
+            batch_window::on_batch_error(&batch_id, &url, error, cx);
+        }
+        Event::BatchImage {
+            batch_id,
+            url,
+            path,
+        } => {
+            batch_window::on_batch_image(&batch_id, &url, path, cx);
+        }
+        Event::BatchInspectDone { batch_id } => {
+            batch_window::on_batch_inspect_done(&batch_id, cx);
+        }
         other => {
+            match &other {
+                Event::Image(url, path) => {
+                    download_window::update_thumbnail(url, path, cx);
+                }
+                Event::Terminal(chunk) => {
+                    download_window::handle_single_stage(&chunk.line, cx);
+                }
+                _ => {}
+            }
             let (win_handle, screen_weak) = {
                 let c = cx.global_mut::<AppController>();
                 match &other {
@@ -859,18 +945,15 @@ pub fn run(
             }
             cx.bind_keys([
                 KeyBinding::new("ctrl-n", NewDownload, Some("ClipX")),
-                KeyBinding::new("ctrl-l", NewDownload, Some("ClipX")),
-                KeyBinding::new("ctrl-shift-l", ToggleUrlBar, Some("ClipX")),
                 KeyBinding::new("ctrl-b", ToggleSidebar, Some("ClipX")),
                 KeyBinding::new("ctrl-f", Find, Some("ClipX")),
                 KeyBinding::new("ctrl-,", Preferences, Some("ClipX")),
                 KeyBinding::new("escape", Dismiss, Some("ClipX")),
                 KeyBinding::new("escape", Dismiss, Some("ClipXInspectModal")),
-                KeyBinding::new("escape", Dismiss, Some("ClipXNoLinkModal")),
                 KeyBinding::new("escape", Dismiss, Some("ClipXUpdateModal")),
                 KeyBinding::new("escape", Dismiss, Some("ClipXSettingsWindow")),
+                KeyBinding::new("escape", Dismiss, Some("ClipXProfilesWindow")),
                 KeyBinding::new("escape", Dismiss, Some("ClipXDownloadWindow")),
-                KeyBinding::new("escape", Dismiss, Some("ClipXBatchWindow")),
                 KeyBinding::new("f2", Rename, Some("ClipX")),
                 KeyBinding::new("delete", Remove, Some("ClipX")),
                 KeyBinding::new("ctrl-c", CopyUrl, Some("ClipX")),
@@ -923,10 +1006,9 @@ pub fn run(
                 window: None,
                 settings_window: None,
                 settings_ui: settings_window::SettingsUiState::default(),
+                profiles_window: None,
                 download_window: None,
                 download_view: None,
-                batch_window: None,
-                batch_view: None,
                 notified_batches: HashSet::new(),
                 #[cfg(debug_assertions)]
                 update_preview_open: false,
@@ -1236,7 +1318,6 @@ struct Screen {
     compressor: compressor::CompressorUi,
     focus: FocusHandle,
     inspect_focus: FocusHandle,
-    url: Field,
     search: Field,
     playlist_popover_search: Field,
     name: Field,
@@ -1244,6 +1325,8 @@ struct Screen {
     accent_input: Field,
     speed_limit_input: Field,
     proxy_input: Field,
+    profile_filename_input: Field,
+    profile_sub_lang_input: Field,
     editing: Option<i64>,
     selected: HashSet<i64>,
     selection_anchor: Option<i64>,
@@ -1257,12 +1340,9 @@ struct Screen {
     hovered_new_chevron: bool,
     pressed_new_chevron: bool,
     new_menu_open: bool,
-    no_link_dialog_open: bool,
-    no_link_focus: FocusHandle,
     open_playlist_popover: Option<i64>,
     open_more_menu: Option<i64>,
     open_filter_menu: bool,
-    url_bar_expanded: bool,
 
     recent_completed: usize,
     completed_badge_visible: bool,
@@ -1287,9 +1367,6 @@ struct Screen {
     exiting_media: Option<Media>,
     thumb: PathBuf,
     folder: PathBuf,
-    last_clip: String,
-    last_auto_read: Option<std::time::Instant>,
-    auto_paste: Option<Task<()>>,
 }
 fn set(field: &Field, value: String, w: &mut Window, cx: &mut App) {
     field.update(cx, |s, cx| s.set_value(value, w, cx))
@@ -1315,7 +1392,6 @@ impl Screen {
         let converter = converter::ConverterUi::new(converter_tx, &prefs);
         let compressor = compressor::CompressorUi::new(compressor_tx);
         let mut field = |s: String| cx.new(|cx| InputState::new(w, cx).placeholder(s));
-        let url = field(i18n::t("action-paste-url-placeholder"));
         let search = field(Page::Downloads.search_placeholder());
         let playlist_popover_search = field(i18n::t("playlist-popover-search"));
         let name = field(i18n::t("placeholder-filename"));
@@ -1343,12 +1419,17 @@ impl Screen {
                 .placeholder(i18n::t("pref-proxy-placeholder"))
                 .default_value(proxy_init)
         });
-        cx.subscribe_in(&url, w, |s, _, ev: &InputEvent, w, cx| match ev {
-            InputEvent::PressEnter { .. } => s.inspect(w, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        })
-        .detach();
+        let active_prof = prefs.active_profile().clone();
+        let profile_filename_input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("{title}")
+                .default_value(active_prof.filename_template.clone())
+        });
+        let profile_sub_lang_input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("en, pt-BR")
+                .default_value(active_prof.subtitle_lang.clone())
+        });
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         cx.subscribe(&playlist_popover_search, |_, _, _: &InputEvent, cx| {
@@ -1440,6 +1521,36 @@ impl Screen {
             }
         })
         .detach();
+        cx.subscribe_in(
+            &profile_filename_input,
+            w,
+            |s, field, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let val = field.read(cx).value().to_string();
+                    let active = s.prefs.active_profile_mut();
+                    if active.filename_template != val {
+                        active.filename_template = val;
+                        s.save(cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &profile_sub_lang_input,
+            w,
+            |s, field, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let val = field.read(cx).value().to_string();
+                    let active = s.prefs.active_profile_mut();
+                    if active.subtitle_lang != val {
+                        active.subtitle_lang = val;
+                        s.save(cx);
+                    }
+                }
+            },
+        )
+        .detach();
         let handle = cx.focus_handle();
         w.focus(&handle, cx);
         let weak = cx.weak_entity();
@@ -1461,11 +1572,6 @@ impl Screen {
         .detach();
         cx.observe_window_activation(w, |s, w, cx| {
             theme(&s.prefs, w, cx);
-            if w.is_window_active() && s.prefs.clipboard {
-                s.paste(true, w, cx)
-            } else {
-                s.auto_paste = None;
-            }
             cx.notify();
         })
         .detach();
@@ -1492,7 +1598,6 @@ impl Screen {
             compressor,
             focus: handle,
             inspect_focus: cx.focus_handle(),
-            url,
             search,
             playlist_popover_search,
             name,
@@ -1500,6 +1605,8 @@ impl Screen {
             accent_input,
             speed_limit_input,
             proxy_input,
+            profile_filename_input,
+            profile_sub_lang_input,
             editing: None,
             selected: HashSet::new(),
             selection_anchor: None,
@@ -1513,12 +1620,9 @@ impl Screen {
             hovered_new_chevron: false,
             pressed_new_chevron: false,
             new_menu_open: false,
-            no_link_dialog_open: false,
-            no_link_focus: cx.focus_handle(),
             open_playlist_popover: None,
             open_more_menu: None,
             open_filter_menu: false,
-            url_bar_expanded: false,
 
             recent_completed: 0,
             completed_badge_visible: false,
@@ -1543,9 +1647,6 @@ impl Screen {
             exiting_media: None,
             thumb: PathBuf::new(),
             folder: PathBuf::new(),
-            last_clip: String::new(),
-            last_auto_read: None,
-            auto_paste: None,
         }
     }
     fn send(&self, r: Request) {
@@ -1659,9 +1760,182 @@ impl Screen {
         }
         self.save(cx);
     }
+    pub(crate) fn sync_profile_inputs(
+        &self,
+        prof: &profiles::DownloadProfile,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tpl = prof.filename_template.clone();
+        let lang = prof.subtitle_lang.clone();
+        self.profile_filename_input.update(cx, |inp, cx| {
+            if inp.value().as_ref() != tpl {
+                inp.set_value(tpl, w, cx);
+            }
+        });
+        self.profile_sub_lang_input.update(cx, |inp, cx| {
+            if inp.value().as_ref() != lang {
+                inp.set_value(lang, w, cx);
+            }
+        });
+    }
+    pub(crate) fn sync_profile_inputs_if_unfocused(
+        &self,
+        prof: &profiles::DownloadProfile,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tpl = prof.filename_template.clone();
+        let lang = prof.subtitle_lang.clone();
+        if !self
+            .profile_filename_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(w)
+        {
+            self.profile_filename_input.update(cx, |inp, cx| {
+                if inp.value().as_ref() != tpl {
+                    inp.set_value(tpl, w, cx);
+                }
+            });
+        }
+        if !self
+            .profile_sub_lang_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(w)
+        {
+            self.profile_sub_lang_input.update(cx, |inp, cx| {
+                if inp.value().as_ref() != lang {
+                    inp.set_value(lang, w, cx);
+                }
+            });
+        }
+    }
+    pub(crate) fn pick_active_profile_folder(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let picker = prompt_for_paths_native(
+            w,
+            PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(i18n::t("tip-choose-folder").into()),
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let result = picker.recv().await;
+            let _ = this.update(cx, |s, cx| {
+                if let Ok(Ok(Some(mut paths))) = result
+                    && let Some(path) = paths.pop()
+                {
+                    s.prefs.active_profile_mut().custom_folder = path;
+                    s.save(cx);
+                }
+            });
+        })
+        .detach();
+    }
     pub(crate) fn start_smart_from_media(
         &mut self,
         m: Media,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_smart_from_media_with_profile(m, None, w, cx);
+    }
+}
+
+#[derive(Debug)]
+enum SmartJobFailure {
+    Ambiguous { notice: String, media: Box<Media> },
+    Cancelled(&'static str),
+}
+
+/// Resolves a Smart Download `Job` from an explicit `DownloadProfile` snapshot
+/// without touching GPUI window/entity state, keeping job creation atomic,
+/// immutable, and safe to execute outside nested UI updates.
+fn build_smart_job(
+    m: Media,
+    profile: profiles::DownloadProfile,
+    prefs: &Settings,
+    default_root: &std::path::Path,
+    thumbnail: PathBuf,
+) -> Result<Job, SmartJobFailure> {
+    match clipx_downloader::media::smart_plan_with_profile(&m, &profile) {
+        SmartPlan::Ready {
+            format_index,
+            output,
+            name,
+        } => {
+            let Some(format) = m.formats.get(format_index).cloned() else {
+                return Err(SmartJobFailure::Ambiguous {
+                    notice: "No compatible format available".into(),
+                    media: Box::new(m),
+                });
+            };
+            let root = profile.resolve_root_folder(default_root);
+            let meta = job_meta_from_media(&m, &format);
+            let temp_job = Job {
+                format: format.clone(),
+                output: output.clone(),
+                playlist: m.playlist,
+                ..Default::default()
+            };
+            let folder = if profile.organize_by_type {
+                let mut temp_prefs = prefs.clone();
+                temp_prefs.organize_by_type = true;
+                temp_prefs.destination_for(
+                    &root,
+                    temp_job.media_kind(),
+                    m.playlist.then_some(name.as_str()),
+                )
+            } else {
+                root
+            };
+            let playlist_total = m.entries.len();
+            let sub = if profile.download_subtitles && !format.audio {
+                profile.subtitle_lang.trim().to_string()
+            } else {
+                String::new()
+            };
+            Ok(Job {
+                url: m.url,
+                name,
+                folder,
+                thumbnail,
+                format,
+                output,
+                sub,
+                priority: profile.priority,
+                playlist: m.playlist,
+                playlist_total,
+                playlist_selected_count: playlist_total,
+                meta,
+                profile_snapshot: Some(profile),
+                ..Default::default()
+            })
+        }
+        SmartPlan::Ambiguous(reason) => {
+            let notice = if m.playlist {
+                i18n::t("dl-smart-playlist-fallback")
+            } else {
+                reason.to_string()
+            };
+            Err(SmartJobFailure::Ambiguous {
+                notice,
+                media: Box::new(m),
+            })
+        }
+        SmartPlan::Cancelled(reason) => Err(SmartJobFailure::Cancelled(reason)),
+    }
+}
+
+impl Screen {
+    pub(crate) fn start_smart_from_media_with_profile(
+        &mut self,
+        m: Media,
+        explicit_profile: Option<profiles::DownloadProfile>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1670,50 +1944,20 @@ impl Screen {
             cx.notify();
             return;
         }
-        match clipx_downloader::media::smart_plan(&m, &self.prefs) {
-            SmartPlan::Ready {
-                format_index,
-                output,
-                name,
-            } => {
-                let root = if self.prefs.folder.as_os_str().is_empty() {
-                    clipx_platform::directories().1
-                } else {
-                    self.prefs.folder.clone()
-                };
-                let format = m.formats[format_index].clone();
-                let meta = job_meta_from_media(&m, &format);
-                let temp_job = Job {
-                    format: format.clone(),
-                    output: output.clone(),
-                    playlist: m.playlist,
-                    ..Default::default()
-                };
-                let folder = self.prefs.destination_for(
-                    &root,
-                    temp_job.media_kind(),
-                    m.playlist.then_some(name.as_str()),
-                );
-                let _ = std::fs::create_dir_all(&folder);
-                let playlist_total = m.entries.len();
-                self.send(Request::Add(Box::new(Job {
-                    url: m.url,
-                    name: name.clone(),
-                    folder,
-                    thumbnail: self.thumb.clone(),
-                    format,
-                    output,
-                    sub: String::new(),
-                    playlist: m.playlist,
-                    playlist_total,
-                    playlist_selected_count: playlist_total,
-                    meta,
-                    ..Default::default()
-                })));
+        let profile = explicit_profile.unwrap_or_else(|| self.prefs.active_profile().clone());
+        let default_root = if self.prefs.folder.as_os_str().is_empty() {
+            clipx_platform::directories().1
+        } else {
+            self.prefs.folder.clone()
+        };
+        match build_smart_job(m, profile, &self.prefs, &default_root, self.thumb.clone()) {
+            Ok(job) => {
+                let name = job.name.clone();
+                let _ = std::fs::create_dir_all(&job.folder);
+                self.send(Request::Add(Box::new(job)));
                 self.media = None;
                 self.exiting_media = None;
                 self.error.clear();
-                set(&self.url, String::new(), w, cx);
                 self.show_notice(
                     i18n::t_args("download-added-msg", &[("title", name.into())]),
                     w,
@@ -1721,14 +1965,24 @@ impl Screen {
                 );
                 self.page(Page::Downloads, w, cx);
             }
-            SmartPlan::Ambiguous(reason) => {
+            Err(SmartJobFailure::Ambiguous { notice, media }) => {
+                self.show_notice(notice, w, cx);
+                let thumb = self.thumb.clone();
+                let media = *media;
+                cx.defer(move |cx| {
+                    download_window::open_download_window(
+                        media,
+                        thumb,
+                        download_window::WizardStep::Configure,
+                        cx,
+                    );
+                });
+            }
+            Err(SmartJobFailure::Cancelled(reason)) => {
+                self.media = None;
+                self.exiting_media = None;
                 self.show_notice(reason, w, cx);
-                download_window::open_download_window(
-                    m,
-                    self.thumb.clone(),
-                    download_window::WizardStep::Configure,
-                    cx,
-                );
+                cx.notify();
             }
         }
     }
@@ -1876,53 +2130,32 @@ impl Screen {
                     InspectMode::Unified => self.prefs.new_download_behavior,
                 };
                 match effective {
-                    NewDownloadBehavior::Smart if !m.playlist => {
+                    NewDownloadBehavior::Smart => {
                         self.start_smart_from_media(*m, w, cx);
                     }
                     _ => {
-                        download_window::open_download_window(
-                            *m,
-                            PathBuf::new(),
-                            download_window::WizardStep::Configure,
-                            cx,
-                        );
+                        let media = *m;
+                        cx.defer(move |cx| {
+                            download_window::open_download_window(
+                                media,
+                                PathBuf::new(),
+                                download_window::WizardStep::Configure,
+                                cx,
+                            );
+                        });
                     }
                 }
             }
             Event::PlaylistItem { .. }
             | Event::PlaylistFileDone { .. }
             | Event::PlaylistItemMoved { .. }
-            | Event::PlaylistItemFailed(_) => {}
-            Event::EntryImage { url, index, path } => {
-                download_window::update_entry_thumbnail(&url, index, &path, cx);
-                batch_window::on_batch_entry_thumb(&url, index, &path, cx);
-            }
-            Event::BatchMedia {
-                batch_id,
-                url,
-                media,
-            } => {
-                batch_window::on_batch_media(&batch_id, &url, *media, cx);
-            }
-            Event::BatchError {
-                batch_id,
-                url,
-                error,
-            } => {
-                batch_window::on_batch_error(&batch_id, &url, error, cx);
-            }
-            Event::BatchImage {
-                batch_id,
-                url,
-                path,
-            } => {
-                batch_window::on_batch_image(&batch_id, &url, path, cx);
-            }
-            Event::BatchInspectDone { batch_id } => {
-                batch_window::on_batch_inspect_done(&batch_id, cx);
-            }
+            | Event::PlaylistItemFailed(_)
+            | Event::EntryImage { .. }
+            | Event::BatchMedia { .. }
+            | Event::BatchError { .. }
+            | Event::BatchImage { .. }
+            | Event::BatchInspectDone { .. } => {}
             Event::Image(url, path) => {
-                download_window::update_thumbnail(&url, &path, cx);
                 if !path.as_os_str().is_empty() {
                     self.send(Request::SetThumbnail(url, path));
                 }
@@ -2022,7 +2255,6 @@ impl Screen {
             cx.notify();
             return;
         }
-        set(&self.url, text.clone(), w, cx);
         self.error.clear();
         self.inspect_mode = mode;
         self.smart_url = (mode == InspectMode::Smart).then_some(norm);
@@ -2045,13 +2277,6 @@ impl Screen {
         w.focus(&self.inspect_focus, cx);
         cx.notify();
     }
-    fn show_no_link_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.no_link_dialog_open {
-            self.no_link_dialog_open = true;
-            w.focus(&self.no_link_focus, cx);
-            cx.notify();
-        }
-    }
     fn launch_from_clipboard(&mut self, mode: InspectMode, w: &mut Window, cx: &mut Context<Self>) {
         let Some(read) = clipboard::read(cx, false) else {
             return;
@@ -2064,85 +2289,41 @@ impl Screen {
                     s.start_inspect_url(text, mode, w, cx);
                     return;
                 }
-                let bar_url = s.url.read(cx).value().trim().to_owned();
-                if !bar_url.is_empty() && clipx_downloader::valid(&bar_url) {
-                    s.start_inspect_url(bar_url, mode, w, cx);
-                    return;
-                }
-                s.show_no_link_dialog(w, cx);
+                let target_mode = match mode {
+                    InspectMode::Manual => download_window::DownloadMode::Custom,
+                    InspectMode::Smart | InspectMode::Unified => {
+                        download_window::DownloadMode::Smart
+                    }
+                };
+                download_window::open_unified_window(target_mode, None, false, cx);
             });
         })
         .detach();
     }
-    #[allow(dead_code)]
+    fn paste_url_to_unified(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(read) = clipboard::read(cx, false) else {
+            return;
+        };
+        cx.spawn_in(w, async move |this, cx| {
+            let text = read
+                .await
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty());
+            let _ = this.update(cx, |_, cx| {
+                download_window::open_unified_window(
+                    download_window::DownloadMode::Smart,
+                    text,
+                    false,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
     fn smart_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.launch_from_clipboard(InspectMode::Smart, w, cx);
     }
-    #[allow(dead_code)]
-    fn custom_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.launch_from_clipboard(InspectMode::Manual, w, cx);
-    }
-    fn paste(&mut self, automatic: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if automatic {
-            if self
-                .last_auto_read
-                .is_some_and(|last| last.elapsed() < Duration::from_millis(500))
-            {
-                return;
-            }
-            self.last_auto_read = Some(std::time::Instant::now());
-        }
-        let Some(read) = clipboard::read(cx, automatic) else {
-            return;
-        };
-        let task = cx.spawn_in(w, async move |this, cx| {
-            let Some(text) = read.await else { return };
-            let text = text.trim().to_owned();
-            if !text.is_empty() {
-                let _ = this.update_in(cx, |s, w, cx| {
-                    if automatic && (!w.is_window_active() || !s.prefs.clipboard) {
-                        return;
-                    }
-                    if automatic
-                        && (!clipx_downloader::valid(&text)
-                            || s.last_clip == text
-                            || s.loading
-                            || s.media.is_some()
-                            || !s.url.read(cx).value().is_empty())
-                    {
-                        return;
-                    }
-                    s.last_clip = text.clone();
-                    if s.page == Page::Settings {
-                        s.page = Page::Downloads;
-                    }
-                    set(&s.url, text, w, cx);
-                    s.focus_url_bar(w, cx);
-                    cx.notify()
-                });
-            }
-        });
-        if automatic {
-            self.auto_paste = Some(task);
-        } else {
-            task.detach();
-        }
-    }
-    fn inspect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let url = self.url.read(cx).value().trim().to_owned();
-        if url.is_empty() || !clipx_downloader::valid(&url) {
-            self.show_no_link_dialog(w, cx);
-            return;
-        }
-        self.start_inspect_url(url, InspectMode::Unified, w, cx);
-    }
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.no_link_dialog_open {
-            self.no_link_dialog_open = false;
-            w.focus(&self.focus, cx);
-            cx.notify();
-            return;
-        }
         if self.editing.take().is_none() {
             if !self.error.is_empty() {
                 self.error.clear()
@@ -2158,11 +2339,6 @@ impl Screen {
                 self.send(Request::Dismiss)
             } else if self.searching {
                 self.searching = false
-            } else if self.page == Page::Downloads
-                && self.url_bar_expanded
-                && !self.is_url_bar_inline(w)
-            {
-                self.url_bar_expanded = false;
             } else {
                 self.selected.clear();
                 self.selection_anchor = None;
@@ -2172,9 +2348,6 @@ impl Screen {
         cx.notify()
     }
     pub(crate) fn sync_placeholders(&self, w: &mut Window, cx: &mut Context<Self>) {
-        self.url.update(cx, |s, cx| {
-            s.set_placeholder(i18n::t("action-paste-url-placeholder"), w, cx)
-        });
         let search_ph = self.page.search_placeholder();
         self.search
             .update(cx, |s, cx| s.set_placeholder(search_ph, w, cx));
@@ -2206,149 +2379,36 @@ impl Screen {
         w.focus(&self.focus, cx);
         cx.notify()
     }
-    fn main_content_width(&self, w: &Window) -> f32 {
-        let auto_collapsed = w.viewport_size().width < px(SIDEBAR_AUTO_COLLAPSE_PX);
-        let small = self.collapsed || auto_collapsed;
-        let rail_w = if small { RAIL_SMALL } else { RAIL_W };
-        (f32::from(w.viewport_size().width) - rail_w).max(280.)
-    }
-    fn is_url_bar_inline(&self, w: &Window) -> bool {
-        url_bar_fits_inline(self.searching, self.main_content_width(w))
-    }
-    fn focus_url_bar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_url_bar_inline(w) {
-            self.url_bar_expanded = true;
-        }
-        focus(&self.url, w, cx);
-        cx.notify();
-    }
-    fn url_bar_element(
-        &self,
-        inline: bool,
-        main_w: f32,
-        p: Palette,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let detected_url_platform = detect_platform(&self.url.read(cx).value());
-        let url_leading_icon = match detected_url_platform {
-            Some(info) => Icon::default()
-                .path(info.icon_path)
-                .size(px(18.))
-                .text_color(p.accent),
-            None => icon("link").size(px(16.)).text_color(p.dim),
-        };
-        let inline_w = if self.searching {
-            (main_w - 450.).clamp(220., 360.)
-        } else {
-            (main_w - 260.).clamp(220., 360.)
-        };
-        row()
-            .id("url-bar")
-            .hover(|d| d.border_color(p.dim))
-            .in_focus(|d| d.border_color(p.accent))
-            .when(inline, |d| {
-                d.w(px(inline_w)).flex_shrink_0().h(px(34.)).mr_1().bg(p.bg)
-            })
-            .when(!inline, |d| {
-                d.mx_5().my_2().h(px(38.)).flex_shrink_0().bg(p.rail)
-            })
-            .px_2()
-            .gap_1()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(p.line)
-            .child(url_leading_icon)
-            .child(
-                div().flex_1().min_w_0().child(clipboard::input(
-                    &self.url,
-                    Input::new(&self.url)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false),
-                )),
-            )
-            .child(crate::widgets::with_tooltip(
-                "tip-paste",
-                i18n::t("tip-paste-url"),
-                tool_plain("paste", "clipboard-paste")
-                    .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
-            ))
-            .child(div().h(px(18.)).w(px(1.)).bg(p.line))
-            .when_else(
-                self.loading,
-                |d| {
-                    d.child(crate::widgets::with_tooltip(
-                        "tip-stop",
-                        i18n::t("tip-cancel-lookup"),
-                        tool_plain("stop", "x")
-                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    ))
-                },
-                |d| {
-                    let weak = cx.weak_entity();
-                    d.child(crate::widgets::with_tooltip(
-                        "tip-go",
-                        i18n::t("tip-download-options"),
-                        tool_plain("go", "chevron-down")
-                            .text_color(p.dim)
-                            .dropdown_menu(move |menu, _, _| {
-                                let w_smart = weak.clone();
-                                let w_custom = weak.clone();
-                                menu.min_w(px(200.))
-                                    .item(
-                                        PopupMenuItem::new(i18n::t("action-smart-download"))
-                                            .icon(icon("zap").small())
-                                            .on_click(move |_, w, cx| {
-                                                let _ = w_smart.update(cx, |s, cx| {
-                                                    let raw = s.url.read(cx).value().to_string();
-                                                    let trimmed = raw.trim().to_owned();
-                                                    if trimmed.is_empty()
-                                                        || !clipx_downloader::valid(&trimmed)
-                                                    {
-                                                        s.show_no_link_dialog(w, cx);
-                                                    } else {
-                                                        s.start_inspect_url(
-                                                            trimmed,
-                                                            InspectMode::Smart,
-                                                            w,
-                                                            cx,
-                                                        );
-                                                    }
-                                                });
-                                            }),
-                                    )
-                                    .item(
-                                        PopupMenuItem::new(i18n::t("action-custom-download"))
-                                            .icon(icon("sliders-horizontal").small())
-                                            .on_click(move |_, w, cx| {
-                                                let _ = w_custom.update(cx, |s, cx| {
-                                                    let raw = s.url.read(cx).value().to_string();
-                                                    let trimmed = raw.trim().to_owned();
-                                                    if trimmed.is_empty()
-                                                        || !clipx_downloader::valid(&trimmed)
-                                                    {
-                                                        s.show_no_link_dialog(w, cx);
-                                                    } else {
-                                                        s.start_inspect_url(
-                                                            trimmed,
-                                                            InspectMode::Manual,
-                                                            w,
-                                                            cx,
-                                                        );
-                                                    }
-                                                });
-                                            }),
-                                    )
-                            }),
-                    ))
-                },
-            )
-    }
     fn new_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Downloads {
-            self.page(Page::Downloads, w, cx);
+        match self.prefs.new_download_behavior {
+            NewDownloadBehavior::Ask => {
+                download_window::open_unified_window(
+                    download_window::DownloadMode::Smart,
+                    None,
+                    false,
+                    cx,
+                );
+            }
+            NewDownloadBehavior::Smart => {
+                self.smart_download(w, cx);
+            }
+            NewDownloadBehavior::Custom => {
+                download_window::open_unified_window(
+                    download_window::DownloadMode::Custom,
+                    None,
+                    true,
+                    cx,
+                );
+            }
+            NewDownloadBehavior::Batch => {
+                download_window::open_unified_window(
+                    download_window::DownloadMode::Batch,
+                    None,
+                    true,
+                    cx,
+                );
+            }
         }
-        self.focus_url_bar(w, cx);
     }
     fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Settings {
@@ -2395,7 +2455,6 @@ impl Screen {
                   _: &mut Window,
                   _: &mut Context<gpui_component::menu::PopupMenu>| {
                 let w_smart = weak_menu.clone();
-                let w_custom = weak_menu.clone();
                 let batch_label = i18n::t("action-batch-download");
                 menu.min_w(px(210.))
                     .item(
@@ -2408,16 +2467,25 @@ impl Screen {
                     .item(
                         PopupMenuItem::new(i18n::t("action-custom-download"))
                             .icon(icon("sliders-horizontal").small())
-                            .on_click(move |_, w, cx| {
-                                let _ = w_custom.update(cx, |s, cx| s.custom_download(w, cx));
+                            .on_click(move |_, _, cx| {
+                                download_window::open_unified_window(
+                                    download_window::DownloadMode::Custom,
+                                    None,
+                                    false,
+                                    cx,
+                                );
                             }),
                     )
-                    .separator()
                     .item(
                         PopupMenuItem::new(batch_label.clone())
                             .icon(icon("layers").small())
                             .on_click(move |_, _, cx| {
-                                batch_window::open_batch_window(cx);
+                                download_window::open_unified_window(
+                                    download_window::DownloadMode::Batch,
+                                    None,
+                                    false,
+                                    cx,
+                                );
                             }),
                     )
             };
@@ -2442,8 +2510,12 @@ impl Screen {
                 .tab_stop(true)
                 .focus(|d| d.border_1().border_color(p.text))
                 .tooltip(|w, cx| {
-                    crate::widgets::ClipxTooltip::new(i18n::t("action-custom-download"))
-                        .build(w, cx)
+                    crate::widgets::ClipxTooltip::with_action(
+                        i18n::t("dl-new-download-tip"),
+                        std::rc::Rc::new(Box::new(NewDownload)),
+                        Some("ClipX".into()),
+                    )
+                    .build(w, cx)
                 })
                 .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
                     s.hovered_new_main = *hovered;
@@ -2470,10 +2542,10 @@ impl Screen {
                         cx.notify()
                     }),
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.custom_download(w, cx)))
+                .on_click(cx.listener(|s, _, w, cx| s.new_download(w, cx)))
                 .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        s.custom_download(w, cx);
+                        s.new_download(w, cx);
                     }
                 }))
                 .child(icon("plus").small());
@@ -2659,8 +2731,12 @@ impl Screen {
                         gpui::transparent_black()
                     })
                     .tooltip(|w, cx| {
-                        crate::widgets::ClipxTooltip::new(i18n::t("action-custom-download"))
-                            .build(w, cx)
+                        crate::widgets::ClipxTooltip::with_action(
+                            i18n::t("dl-new-download-tip"),
+                            std::rc::Rc::new(Box::new(NewDownload)),
+                            Some("ClipX".into()),
+                        )
+                        .build(w, cx)
                     })
                     .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
                         s.hovered_new_main = *hovered;
@@ -2687,10 +2763,10 @@ impl Screen {
                             cx.notify();
                         }),
                     )
-                    .on_click(cx.listener(|s, _, w, cx| s.custom_download(w, cx)))
+                    .on_click(cx.listener(|s, _, w, cx| s.new_download(w, cx)))
                     .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            s.custom_download(w, cx);
+                            s.new_download(w, cx);
                         }
                     }))
                     .child(icon("plus").small().flex_shrink_0())
@@ -3095,10 +3171,7 @@ impl Screen {
             current_page,
             Page::Settings | Page::Terminal | Page::Converter | Page::Compressor
         );
-        let url_bar_inline =
-            current_page == Page::Downloads && url_bar_fits_inline(self.searching, main_w);
-        let header_leading =
-            url_bar_inline.then(|| self.url_bar_element(true, main_w, p, cx).into_any_element());
+        let header_leading: Option<AnyElement> = None;
         let mut header_actions: Vec<AnyElement> = Vec::new();
         if self.page != Page::Settings {
             if self.searching {
@@ -3468,33 +3541,6 @@ impl Screen {
                         )
                     });
                 header_actions.push(filter_btn.into_any_element());
-                if current_page == Page::Downloads && !url_bar_fits_inline(self.searching, main_w) {
-                    let expanded = self.url_bar_expanded;
-                    header_actions.push(
-                        crate::widgets::with_action_tooltip(
-                            "tip-toggle-url-bar",
-                            i18n::t(if expanded {
-                                "tip-hide-link-bar"
-                            } else {
-                                "tip-show-link-bar"
-                            }),
-                            &ToggleUrlBar,
-                            Some("ClipX"),
-                            tool_plain("toggle-url-bar", "link")
-                                .when(expanded, |b| b.bg(p.selected).text_color(p.accent))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.url_bar_expanded = !s.url_bar_expanded;
-                                    if s.url_bar_expanded {
-                                        focus(&s.url, w, cx);
-                                    } else {
-                                        w.focus(&s.focus, cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                    );
-                }
                 if current_page == Page::History {
                     let has_history = !page_jobs.is_empty();
                     header_actions.push(
@@ -3512,32 +3558,6 @@ impl Screen {
         }
         let header = page_header_with_leading(self.page.label(), header_leading, p, header_actions);
         let mut area = col().flex_1().min_h_0().w_full().overflow_hidden();
-        if current_page == Page::Downloads && !url_bar_inline {
-            let expanded = self.url_bar_expanded;
-            let drawer = self.url_bar_element(false, main_w, p, cx);
-            area = area.child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .relative()
-                    .bg(p.bg)
-                    .child(drawer)
-                    .when(!expanded, |d| {
-                        d.child(div().absolute().size_full().block_mouse_except_scroll())
-                    })
-                    .with_spring(
-                        ("url-bar-vis", 0usize),
-                        link_bar_spring(if expanded { 1. } else { 0. }, self.prefs.reduce),
-                        move |d, t| {
-                            let t = t.clamp(0., 1.);
-                            d.h(px(54. * t))
-                                .opacity(t)
-                                .when(t > 0.05, |d| d.border_b_1().border_color(p.line))
-                        },
-                    ),
-            );
-        }
         if !self.error.is_empty() {
             area = area.child(
                 row()
@@ -3696,20 +3716,12 @@ impl Screen {
                         row()
                             .gap(px(8.))
                             .items_center()
-                            .child(if let Some(info) = platform_info {
-                                Icon::default()
-                                    .path(info.icon_path)
-                                    .size(px(20.))
-                                    .flex_shrink_0()
-                                    .text_color(p.accent)
-                                    .into_any_element()
-                            } else {
-                                icon("link")
-                                    .size(px(18.))
-                                    .flex_shrink_0()
-                                    .text_color(p.accent)
-                                    .into_any_element()
-                            })
+                            .child(platform_logo_badge(
+                                platform_info.map(|i| i.icon_path),
+                                36.,
+                                20.,
+                                p,
+                            ))
                             .child(
                                 div()
                                     .text_size(px(14.))
@@ -3830,114 +3842,6 @@ impl Screen {
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(card)
-            .into_any_element()
-    }
-    fn no_link_overlay(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
-        let reduce = self.prefs.reduce;
-        let card = col()
-            .w(px(380.))
-            .max_w(px(420.))
-            .p_5()
-            .gap_4()
-            .rounded(px(12.))
-            .bg(p.rail)
-            .border_1()
-            .border_color(p.line)
-            .shadow_lg()
-            .child(
-                row()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        row()
-                            .gap_2()
-                            .items_center()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .size(px(28.))
-                                    .rounded(px(7.))
-                                    .bg(p.warn.opacity(0.14))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .child(icon("link-2-off").size(px(15.)).text_color(p.warn)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .truncate()
-                                    .child(i18n::t("no-link-title")),
-                            ),
-                    )
-                    .child(crate::widgets::with_tooltip(
-                        "tip-close-no-link",
-                        i18n::t("action-close"),
-                        tool_plain("close-no-link", "x")
-                            .xsmall()
-                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(19.))
-                    .text_color(p.dim)
-                    .whitespace_normal()
-                    .child(i18n::t("no-link-message")),
-            )
-            .child(
-                row().justify_end().pt_1().child(
-                    Button::new("ok-no-link")
-                        .primary()
-                        .min_w(px(88.))
-                        .h(px(32.))
-                        .label(i18n::t("action-ok"))
-                        .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                ),
-            );
-
-        let card = if !reduce {
-            card.with_animation(
-                "no-link-overlay-enter",
-                Animation::new(Duration::from_millis(160)).with_easing(gpui::ease_out_quint()),
-                |el, t| el.opacity(t).mt(px(8. * (1.0 - t))),
-            )
-            .into_any_element()
-        } else {
-            card.into_any_element()
-        };
-
-        div()
-            .id("no-link-modal-backdrop")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .occlude()
-            .track_focus(&self.no_link_focus)
-            .key_context("ClipXNoLinkModal")
-            .on_action(cx.listener(|s, _: &Dismiss, w, cx| s.dismiss(w, cx)))
-            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
-                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                    s.dismiss(w, cx);
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .bg(p.scrim)
-            .flex()
-            .items_center()
-            .justify_center()
             .child(card)
             .into_any_element()
     }
@@ -4201,7 +4105,6 @@ impl Render for Screen {
         self.auto_collapsed = auto_collapsed;
         let small = self.collapsed || auto_collapsed;
         let editing = [
-            &self.url,
             &self.name,
             &self.rename,
             &self.search,
@@ -4222,7 +4125,7 @@ impl Render for Screen {
                 c.update_dialog_open
             }
         });
-        let modal_open = self.loading || self.no_link_dialog_open || update_modal_open;
+        let modal_open = self.loading || update_modal_open;
         let can_open_with_enter = list_focused
             && !editing
             && !modal_open
@@ -4274,21 +4177,6 @@ impl Render for Screen {
             .when(!modal_open, |d| {
                 d.on_action(cx.listener(|s, _: &NewDownload, w, cx| s.new_download(w, cx)))
                     .on_action(cx.listener(|s, _: &ToggleSidebar, w, cx| s.toggle_sidebar(w, cx)))
-                    .on_action(cx.listener(|s, _: &ToggleUrlBar, w, cx| {
-                        if s.page == Page::Downloads {
-                            if s.is_url_bar_inline(w) {
-                                focus(&s.url, w, cx);
-                            } else {
-                                s.url_bar_expanded = !s.url_bar_expanded;
-                                if s.url_bar_expanded {
-                                    focus(&s.url, w, cx);
-                                } else {
-                                    w.focus(&s.focus, cx);
-                                }
-                            }
-                            cx.notify();
-                        }
-                    }))
                     .on_action(cx.listener(|s, _: &Find, w, cx| s.search(w, cx)))
                     .on_action(cx.listener(|_, _: &Preferences, _, cx| {
                         settings_window::open_settings_window(cx)
@@ -4367,9 +4255,6 @@ impl Render for Screen {
                 d.child(self.status(p, radii, cx))
             })
             .when(self.loading, |d| d.child(self.metadata_overlay(p, cx)))
-            .when(!self.loading && self.no_link_dialog_open, |d| {
-                d.child(self.no_link_overlay(p, cx))
-            })
             .when(update_modal_open, |d| {
                 d.child(self.update_dialog_overlay(p, cx))
             })
@@ -4583,6 +4468,229 @@ mod tests {
         assert_eq!(
             Page::Compressor.search_placeholder(),
             "Pesquisar compressões"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn build_smart_job_supports_all_builtin_and_custom_profiles_safely() {
+        use clipx_core::profiles::{
+            DownloadProfile, PROFILE_ID_BALANCED, PROFILE_ID_BEST, PROFILE_ID_DATA_SAVER,
+            PROFILE_ID_HIGH, PROFILE_ID_LOSSLESS, PROFILE_ID_MUSIC, PlaylistBehavior,
+            ProfileMediaType, builtin_profiles, find_builtin_default,
+        };
+
+        let sample_media = || Media {
+            url: "https://example.com/watch?v=123".into(),
+            title: "Sample Track".into(),
+            author: "Artist".into(),
+            formats: vec![
+                Format {
+                    selector: "313".into(),
+                    ext: "webm".into(),
+                    height: 2160,
+                    quality: "2160p".into(),
+                    ..Default::default()
+                },
+                Format {
+                    selector: "137".into(),
+                    ext: "mp4".into(),
+                    height: 1080,
+                    quality: "1080p".into(),
+                    ..Default::default()
+                },
+                Format {
+                    selector: "135".into(),
+                    ext: "mp4".into(),
+                    height: 480,
+                    quality: "480p".into(),
+                    ..Default::default()
+                },
+                Format {
+                    selector: "140".into(),
+                    ext: "m4a".into(),
+                    audio: true,
+                    acodec: "mp4a.40.2".into(),
+                    bitrate_kbps: Some(128),
+                    quality: "128 kbps".into(),
+                    ..Default::default()
+                },
+                Format {
+                    selector: "251".into(),
+                    ext: "webm".into(),
+                    audio: true,
+                    acodec: "opus".into(),
+                    bitrate_kbps: Some(160),
+                    quality: "160 kbps".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut prefs = Settings {
+            folder: PathBuf::from("/tmp/clipx-dl"),
+            ..Default::default()
+        };
+        prefs.ensure_valid_profiles();
+        let original_active = prefs.active_profile_id.clone();
+
+        // All 6 built-in presets produce valid jobs with immutable snapshots
+        for profile in builtin_profiles() {
+            let pid = profile.id.clone();
+            let job = build_smart_job(
+                sample_media(),
+                profile,
+                &prefs,
+                &prefs.folder,
+                PathBuf::new(),
+            )
+            .unwrap_or_else(|_| panic!("preset {pid} must build a smart job"));
+            assert_eq!(job.profile_snapshot.as_ref().unwrap().id, pid);
+            match pid.as_str() {
+                PROFILE_ID_BEST => {
+                    assert_eq!(job.format.height, 2160);
+                    assert!(!job.format.audio);
+                }
+                PROFILE_ID_HIGH => {
+                    assert_eq!(job.output, "mp4");
+                    assert!(job.format.height <= 2160);
+                }
+                PROFILE_ID_BALANCED => {
+                    assert_eq!(job.output, "mp4");
+                    assert_eq!(job.format.height, 1080);
+                }
+                PROFILE_ID_DATA_SAVER => {
+                    assert_eq!(job.output, "mp4");
+                    assert_eq!(job.format.height, 480);
+                }
+                PROFILE_ID_MUSIC => {
+                    assert!(job.format.audio);
+                    assert_eq!(job.output, "mp3");
+                    assert_eq!(job.folder, PathBuf::from("/tmp/clipx-dl/Audio"));
+                    assert!(job.sub.is_empty());
+                    let args = clipx_media::ytdlp_advanced_args(&job, &prefs);
+                    assert!(args.iter().any(|a| a == "--embed-metadata"));
+                    assert!(args.iter().any(|a| a == "--embed-thumbnail"));
+                    assert!(args.windows(2).any(|w| w == ["--audio-quality", "320K"]));
+                }
+                PROFILE_ID_LOSSLESS => {
+                    assert!(job.format.audio);
+                    assert_eq!(job.output, "flac");
+                    assert_eq!(job.folder, PathBuf::from("/tmp/clipx-dl/Audio"));
+                    let args = clipx_media::ytdlp_advanced_args(&job, &prefs);
+                    assert!(args.iter().any(|a| a == "--embed-metadata"));
+                    assert!(!args.iter().any(|a| a == "--audio-quality"));
+                }
+                other => panic!("unexpected builtin id {other}"),
+            }
+        }
+
+        // Temporary profile selection must not mutate the global active profile ID
+        assert_eq!(prefs.active_profile_id, original_active);
+
+        // Custom profile respects custom destination, template, priority, and subtitles
+        let custom = DownloadProfile {
+            id: "custom-test".into(),
+            name: "Lecture".into(),
+            media_type: ProfileMediaType::Video,
+            output_format: "mkv".into(),
+            max_resolution: 1080,
+            use_default_folder: false,
+            custom_folder: PathBuf::from("/tmp/clipx-custom"),
+            organize_by_type: false,
+            filename_template: "{uploader} - {title}".into(),
+            priority: DownloadPriority::High,
+            download_subtitles: true,
+            embed_subtitles: true,
+            subtitle_lang: "en".into(),
+            ..Default::default()
+        };
+        let custom_job = build_smart_job(
+            sample_media(),
+            custom,
+            &prefs,
+            &prefs.folder,
+            PathBuf::new(),
+        )
+        .unwrap();
+        assert_eq!(custom_job.name, "Artist - Sample Track");
+        assert_eq!(custom_job.folder, PathBuf::from("/tmp/clipx-custom"));
+        assert_eq!(custom_job.priority, DownloadPriority::High);
+        assert_eq!(custom_job.sub, "en");
+        let custom_args = clipx_media::ytdlp_advanced_args(&custom_job, &prefs);
+        assert!(custom_args.iter().any(|a| a == "--embed-subs"));
+
+        // Simultaneous consecutive Music + Balanced jobs retain independent snapshots
+        let music = find_builtin_default(PROFILE_ID_MUSIC).unwrap();
+        let balanced = find_builtin_default(PROFILE_ID_BALANCED).unwrap();
+        let job1 =
+            build_smart_job(sample_media(), music, &prefs, &prefs.folder, PathBuf::new()).unwrap();
+        let job2 = build_smart_job(
+            sample_media(),
+            balanced,
+            &prefs,
+            &prefs.folder,
+            PathBuf::new(),
+        )
+        .unwrap();
+        assert_eq!(job1.output, "mp3");
+        assert_eq!(job2.output, "mp4");
+
+        // Playlist cancel vs route-to-custom
+        let mut pl = sample_media();
+        pl.playlist = true;
+        let cancel_pl = DownloadProfile {
+            playlist_behavior: PlaylistBehavior::Cancel,
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_smart_job(pl.clone(), cancel_pl, &prefs, &prefs.folder, PathBuf::new()),
+            Err(SmartJobFailure::Cancelled(_))
+        ));
+        let custom_pl = DownloadProfile {
+            playlist_behavior: PlaylistBehavior::OpenCustom,
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_smart_job(pl, custom_pl, &prefs, &prefs.folder, PathBuf::new()),
+            Err(SmartJobFailure::Ambiguous { .. })
+        ));
+    }
+
+    #[::core::prelude::v1::test]
+    fn smart_download_flow_prevents_reentrant_screen_updates() {
+        // Guard against reintroducing nested `Screen::update` calls inside
+        // `Screen::receive` or `NewDownloadView::handle_media_arrived`.
+        let lib_src = include_str!("lib.rs");
+        let receive_start = lib_src
+            .find("fn receive(&mut self, e: Event")
+            .expect("Screen::receive must exist");
+        let receive_body = &lib_src[receive_start..lib_src.len().min(receive_start + 9_500)];
+        for forbidden in [
+            "download_window::handle_single_media(",
+            "download_window::handle_single_error(",
+            "download_window::handle_single_stage(",
+            "download_window::update_thumbnail(",
+            "download_window::update_entry_thumbnail(",
+            "batch_window::on_batch_",
+        ] {
+            assert!(
+                !receive_body.contains(forbidden),
+                "Screen::receive must not invoke `{forbidden}` while Screen is leased"
+            );
+        }
+
+        let dl_src = include_str!("download_window.rs");
+        let arrived_start = dl_src
+            .find("fn handle_media_arrived(")
+            .expect("handle_media_arrived must exist");
+        let arrived_end = dl_src[arrived_start..]
+            .find("impl Render for NewDownloadView")
+            .expect("Render impl must follow handle_media_arrived");
+        let arrived_body = &dl_src[arrived_start..arrived_start + arrived_end];
+        assert!(
+            !arrived_body.contains("screen.update("),
+            "handle_media_arrived must return SingleMediaOutcome instead of updating Screen reentrantly"
         );
     }
 }

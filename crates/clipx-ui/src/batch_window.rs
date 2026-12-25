@@ -1,17 +1,17 @@
-//! Independent 3-step Batch Download wizard window (`Links` -> `Configure` -> `Review`).
-//! Reuses ClipX's existing metadata extraction, Download Scheduler, playlist entry
-//! thumbnails, and design tokens without adding a sidebar tab or separate scheduler.
+//! Batch Download configuration and review stages (`Configure` -> `Review`), embedded
+//! inside the unified `New Download` window. Reuses ClipX's existing metadata extraction,
+//! Download Scheduler, playlist entry thumbnails, and design tokens without a separate
+//! window, sidebar tab, or scheduler.
 use super::*;
 use clipx_core::batch::{
-    BatchDownloadConfig, BatchMediaType, BatchUrlReport, MAX_BATCH_URLS,
-    duplicate_playlist_entry_indices, normalize_batch_url_key, parse_batch_urls,
+    BatchDownloadConfig, BatchMediaType, duplicate_playlist_entry_indices, normalize_batch_url_key,
 };
-use gpui_base::input::{Editor as BaseEditor, EditorLineNumberRenderer, InputEditorStyle};
+use gpui_base::input::{EditorLineNumberRenderer, InputEditorStyle};
 use gpui_component::{
     Selectable,
     input::{
-        EditorState, FoldRange, GutterColumn, HighlightStyleResolver, InputEdit, InputHighlighter,
-        LineDecoration, LineDecorationCollection, LineDecorationProvider, Rope,
+        EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
+        LineDecoration, LineDecorationProvider, Rope,
     },
     switch::Switch,
 };
@@ -24,7 +24,6 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BatchStep {
-    Links,
     Configure,
     Review,
 }
@@ -32,9 +31,8 @@ pub(crate) enum BatchStep {
 impl BatchStep {
     fn index(self) -> usize {
         match self {
-            Self::Links => 0,
-            Self::Configure => 1,
-            Self::Review => 2,
+            Self::Configure => 0,
+            Self::Review => 1,
         }
     }
 }
@@ -108,16 +106,17 @@ impl BatchItem {
 
 /// Theme colors shared between the Batch URL highlighter and gutter icon provider.
 #[derive(Clone, Copy)]
-struct BatchUrlThemeColors {
-    accent: Hsla,
-    bad: Hsla,
-    dim: Hsla,
+pub(crate) struct BatchUrlThemeColors {
+    pub accent: Hsla,
+    pub bad: Hsla,
+    pub dim: Hsla,
+    pub text: Hsla,
 }
 
 /// Suppresses all line numbers and reserves zero width so only the inline
 /// platform logo appears next to each valid URL with an 8 px gap.
-struct NoLineNumbers {
-    icons: Rc<RefCell<Vec<Option<SharedString>>>>,
+pub(crate) struct NoLineNumbers {
+    pub icons: Rc<RefCell<Vec<Option<SharedString>>>>,
 }
 
 impl EditorLineNumberRenderer for NoLineNumbers {
@@ -150,9 +149,9 @@ impl EditorLineNumberRenderer for NoLineNumbers {
 
 /// Supplies per-line platform logos (or generic `icons/link.svg`) directly to the left
 /// of valid HTTP(S) URLs without line numbers, gutter chrome, or extra backgrounds.
-struct BatchUrlLineDecorations {
-    icons: Rc<RefCell<Vec<Option<SharedString>>>>,
-    colors: Rc<Cell<BatchUrlThemeColors>>,
+pub(crate) struct BatchUrlLineDecorations {
+    pub icons: Rc<RefCell<Vec<Option<SharedString>>>>,
+    pub colors: Rc<Cell<BatchUrlThemeColors>>,
 }
 
 impl LineDecorationProvider for BatchUrlLineDecorations {
@@ -166,10 +165,19 @@ impl LineDecorationProvider for BatchUrlLineDecorations {
         let mut out = Vec::new();
         for row in rows {
             if let Some(Some(path)) = icons.get(row) {
-                let tint = if path.as_ref() == "icons/link.svg" {
-                    c.dim
-                } else {
-                    c.accent
+                let tint = match path.as_ref() {
+                    "icons/platforms/youtube.svg" | "icons/platforms/youtube-music.svg" => {
+                        rgb(0xFF0000).into()
+                    }
+                    "icons/platforms/instagram.svg" => rgb(0xE1306C).into(),
+                    "icons/platforms/facebook.svg" => rgb(0x1877F2).into(),
+                    "icons/platforms/twitch.svg" => rgb(0x9146FF).into(),
+                    "icons/platforms/reddit.svg" => rgb(0xFF4500).into(),
+                    "icons/platforms/vimeo.svg" => rgb(0x1AB7EA).into(),
+                    "icons/platforms/soundcloud.svg" => rgb(0xFF5500).into(),
+                    "icons/platforms/dailymotion.svg" => rgb(0x00AAFF).into(),
+                    "icons/platforms/x.svg" | "icons/platforms/tiktok.svg" => c.text,
+                    _ => c.dim,
                 };
                 out.push(LineDecoration::new(row).with_gutter_icon(path.clone(), tint));
             }
@@ -180,13 +188,13 @@ impl LineDecorationProvider for BatchUrlLineDecorations {
 
 /// Highlights and underlines valid URL spans directly inside the multiline Editor.
 /// Invalid non-empty lines never receive link highlighting or underlining.
-struct BatchUrlHighlighter {
+pub(crate) struct BatchUrlHighlighter {
     spans: Vec<(Range<usize>, bool)>, // (byte range, is_valid)
     colors: Rc<Cell<BatchUrlThemeColors>>,
 }
 
 impl BatchUrlHighlighter {
-    fn new(colors: Rc<Cell<BatchUrlThemeColors>>) -> Self {
+    pub(crate) fn new(colors: Rc<Cell<BatchUrlThemeColors>>) -> Self {
         Self {
             spans: Vec::new(),
             colors,
@@ -277,7 +285,7 @@ impl InputHighlighter for BatchUrlHighlighter {
     }
 }
 
-fn compute_line_icons(text: &str) -> Vec<Option<SharedString>> {
+pub(crate) fn compute_line_icons(text: &str) -> Vec<Option<SharedString>> {
     text.split('\n')
         .map(|raw| {
             let trimmed = raw.trim();
@@ -296,23 +304,17 @@ pub(crate) struct BatchDownloadView {
     pub batch_id: String,
     step: BatchStep,
     config_mode: ConfigMode,
-    links_input: Entity<EditorState>,
-    url_icons: Rc<RefCell<Vec<Option<SharedString>>>>,
-    url_colors: Rc<Cell<BatchUrlThemeColors>>,
-    _url_line_decs: LineDecorationCollection,
-    url_report: BatchUrlReport,
     items: Vec<BatchItem>,
     selected_idx: Option<usize>,
     global_cfg: BatchDownloadConfig,
     inspecting: bool,
     submitted: bool,
-    scroll: ScrollHandle,
-    focus: FocusHandle,
+    pub scroll: ScrollHandle,
     tx: async_channel::Sender<Request>,
     screen: WeakEntity<Screen>,
 }
 
-fn batch_editor_style(p: Palette) -> InputEditorStyle {
+pub(crate) fn batch_editor_style(p: Palette) -> InputEditorStyle {
     InputEditorStyle {
         foreground: p.text,
         muted_foreground: p.placeholder,
@@ -396,126 +398,36 @@ fn priority_label(prio: DownloadPriority) -> String {
 }
 
 impl BatchDownloadView {
-    pub fn new(screen: WeakEntity<Screen>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new_embedded(screen: WeakEntity<Screen>, cx: &App) -> Self {
         let (tx, prefs) = {
             let c = cx.global::<AppController>();
             (c.tx.clone(), c.prefs.clone())
         };
-        let p = Palette::for_app(cx);
-        let url_icons: Rc<RefCell<Vec<Option<SharedString>>>> = Rc::new(RefCell::new(Vec::new()));
-        let url_colors = Rc::new(Cell::new(BatchUrlThemeColors {
-            accent: p.accent,
-            bad: p.bad,
-            dim: p.dim,
-        }));
-        let hl_colors = url_colors.clone();
-        let dec_icons = url_icons.clone();
-        let dec_colors = url_colors.clone();
-        let links_input = cx.new(|cx| {
-            let mut state = EditorState::new(w, cx)
-                .line_number(true)
-                .gutter_order([GutterColumn::Icons])
-                .placeholder(i18n::t("batch-links-placeholder"));
-            state.set_editor_style(batch_editor_style(p));
-            state
-        });
-        let url_line_decs = links_input.update(cx, |editor, cx| {
-            editor.set_highlighter_factory(
-                Rc::new(move |_| Some(Box::new(BatchUrlHighlighter::new(hl_colors.clone())))),
-                cx,
-            );
-            editor.set_highlighter("clipx-urls", cx);
-            editor.create_line_decorations_collection(
-                Rc::new(BatchUrlLineDecorations {
-                    icons: dec_icons,
-                    colors: dec_colors,
-                }),
-                cx,
-            )
-        });
-        cx.subscribe(&links_input, |v, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let text = v.links_input.read(cx).value().to_string();
-                *v.url_icons.borrow_mut() = compute_line_icons(&text);
-                v.url_report = parse_batch_urls(&text);
-                cx.notify();
-            }
-        })
-        .detach();
-
         Self {
             batch_id: new_batch_id(),
-            step: BatchStep::Links,
+            step: BatchStep::Configure,
             config_mode: ConfigMode::Global,
-            links_input,
-            url_icons,
-            url_colors,
-            _url_line_decs: url_line_decs,
-            url_report: BatchUrlReport::default(),
             items: Vec::new(),
             selected_idx: None,
             global_cfg: BatchDownloadConfig::from_settings(&prefs),
             inspecting: false,
             submitted: false,
             scroll: ScrollHandle::new(),
-            focus: cx.focus_handle(),
             tx,
             screen,
         }
     }
 
-    fn paste_from_clipboard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let existing = self.links_input.read(cx).value().to_string();
-        let weak = cx.weak_entity();
-        let handle = w.window_handle();
-        let (tx, rx) = async_channel::bounded(1);
-        std::thread::spawn(move || {
-            let _ = tx.send_blocking(clipx_platform::read_clipboard_text(|| false));
-        });
-        cx.spawn(async move |_, cx| {
-            let Ok(raw) = rx.recv().await else {
-                return;
-            };
-            let clip = raw.trim().to_owned();
-            if clip.is_empty() {
-                return;
-            }
-            let combined = if existing.trim().is_empty() {
-                clip
-            } else {
-                format!("{}\n{clip}", existing.trim_end())
-            };
-            let _ = handle.update(cx, |_, w, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    v.links_input.update(cx, |input, cx| {
-                        input.set_value(combined.clone(), w, cx);
-                    });
-                    *v.url_icons.borrow_mut() = compute_line_icons(&combined);
-                    v.url_report = parse_batch_urls(&combined);
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
-    }
-
-    fn clear_links(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.links_input.update(cx, |input, cx| {
-            input.set_value(String::new(), w, cx);
-        });
-        self.url_icons.borrow_mut().clear();
-        self.url_report = BatchUrlReport::default();
-        cx.notify();
-    }
-
-    fn start_inspection_if_needed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_from_urls(&mut self, valid_urls: &[String], cx: &mut Context<Self>) {
+        self.step = BatchStep::Configure;
+        self.submitted = false;
         let existing_keys: HashMap<String, BatchItem> = self
             .items
             .drain(..)
             .filter_map(|it| normalize_batch_url_key(&it.url).map(|k| (k, it)))
             .collect();
         let mut to_fetch = Vec::new();
-        for url in &self.url_report.valid_urls {
+        for url in valid_urls {
             let key = normalize_batch_url_key(url).unwrap_or_default();
             if let Some(prev) = existing_keys.get(&key) {
                 self.items.push(prev.clone());
@@ -534,7 +446,69 @@ impl BatchDownloadView {
                 urls: to_fetch,
             });
         }
+        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    pub(crate) fn cancel_active_inspection(&mut self) {
+        if self.inspecting {
+            self.inspecting = false;
+            let _ = self
+                .tx
+                .try_send(Request::CancelBatchInspect(self.batch_id.clone()));
+        }
+    }
+
+    pub(crate) fn embedded_primary(&self) -> (String, &'static str, bool) {
+        let eligible_count = self.items.iter().filter(|it| it.is_eligible()).count();
+        match self.step {
+            BatchStep::Configure => (i18n::t("batch-btn-continue"), "arrow-right", true),
+            BatchStep::Review => (
+                i18n::t("batch-btn-download-all"),
+                "download",
+                eligible_count > 0 && !self.submitted,
+            ),
+        }
+    }
+
+    /// Returns `true` when the caller should transition back to the unified `Entry` stage.
+    pub(crate) fn go_back_embedded(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.step {
+            BatchStep::Configure => {
+                self.cancel_active_inspection();
+                true
+            }
+            BatchStep::Review => {
+                self.step = BatchStep::Configure;
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Returns `true` when all eligible batch items were submitted and the window should close.
+    pub(crate) fn advance_embedded(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.step {
+            BatchStep::Configure => {
+                self.step = BatchStep::Review;
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+                false
+            }
+            BatchStep::Review => self.submit_batch(cx),
+        }
+    }
+
+    pub(crate) fn render_embedded_stepper(&self, p: Palette) -> Div {
+        self.step_indicator(p)
+    }
+
+    pub(crate) fn render_embedded_body(&mut self, p: Palette, cx: &Context<Self>) -> Div {
+        match self.step {
+            BatchStep::Configure => self.render_configure_step(p, cx),
+            BatchStep::Review => self.render_review_step(p),
+        }
     }
 
     fn cancel_inspection(&mut self, cx: &mut Context<Self>) {
@@ -721,13 +695,13 @@ impl BatchDownloadView {
             .collect()
     }
 
-    fn submit_batch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn submit_batch(&mut self, cx: &mut Context<Self>) -> bool {
         if self.submitted {
-            return;
+            return false;
         }
         let eligible: Vec<&BatchItem> = self.items.iter().filter(|it| it.is_eligible()).collect();
         if eligible.is_empty() {
-            return;
+            return false;
         }
         self.submitted = true;
         let standalone = self.standalone_urls();
@@ -834,41 +808,29 @@ impl BatchDownloadView {
         let screen = self.screen.clone();
         let main_win = cx.global::<AppController>().window;
         if let Some(mw) = main_win {
-            let _ = mw.update(cx, |_, mw, cx| {
-                let _ = screen.update(cx, |s, cx| {
-                    if added > 0 {
-                        s.show_notice(
-                            i18n::t_args("batch-added-msg", &[("count", added.into())]),
-                            mw,
-                            cx,
-                        );
-                    }
-                    s.page(Page::Downloads, mw, cx);
+            cx.defer(move |cx| {
+                let _ = mw.update(cx, |_, mw, cx| {
+                    let _ = screen.update(cx, |s, cx| {
+                        if added > 0 {
+                            s.show_notice(
+                                i18n::t_args("batch-added-msg", &[("count", added.into())]),
+                                mw,
+                                cx,
+                            );
+                        }
+                        s.page(Page::Downloads, mw, cx);
+                    });
                 });
             });
         }
-        self.close_window(w, cx);
-    }
-
-    fn close_window(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.inspecting {
-            let _ = self
-                .tx
-                .try_send(Request::CancelBatchInspect(self.batch_id.clone()));
-            self.inspecting = false;
-        }
-        let c = cx.global_mut::<AppController>();
-        c.batch_window = None;
-        c.batch_view = None;
-        w.remove_window();
+        true
     }
 
     fn step_indicator(&self, p: Palette) -> Div {
         let current = self.step.index();
         let steps = [
-            (0usize, i18n::t("batch-step-links")),
-            (1usize, i18n::t("batch-step-configure")),
-            (2usize, i18n::t("batch-step-review")),
+            (0usize, i18n::t("batch-step-configure")),
+            (1usize, i18n::t("batch-step-review")),
         ];
         let mut bar = row()
             .w_full()
@@ -935,7 +897,7 @@ impl BatchDownloadView {
                             .child(label),
                     ),
             );
-            if ix < 2 {
+            if ix < 1 {
                 bar = bar.child(div().flex_1().h(px(1.)).mx(px(4.)).bg(if done {
                     p.ok.opacity(0.45)
                 } else {
@@ -944,182 +906,6 @@ impl BatchDownloadView {
             }
         }
         bar
-    }
-
-    fn render_links_step(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let valid_n = self.url_report.valid_urls.len();
-        let invalid_n = self.url_report.invalid_lines.len();
-        let dup_n = self.url_report.duplicate_lines.len();
-        let trunc_n = self.url_report.truncated_count;
-        let is_empty = self.links_input.read(cx).value().trim().is_empty();
-
-        col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .gap(px(12.))
-            .child(
-                row()
-                    .w_full()
-                    .flex_shrink_0()
-                    .justify_between()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .child(i18n::t("batch-links-label")),
-                            )
-                            .child(
-                                caption(i18n::t("batch-links-placeholder"), p)
-                                    .text_size(px(11.5))
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .flex_shrink_0()
-                            .items_center()
-                            .child(
-                                Button::new("batch-paste")
-                                    .small()
-                                    .outline()
-                                    .h(px(30.))
-                                    .icon(icon("clipboard-paste").size(px(14.)))
-                                    .label(i18n::t("batch-btn-paste"))
-                                    .on_click(
-                                        cx.listener(|v, _, w, cx| v.paste_from_clipboard(w, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("batch-clear")
-                                    .small()
-                                    .ghost()
-                                    .h(px(30.))
-                                    .disabled(is_empty)
-                                    .icon(icon("x").size(px(13.)))
-                                    .label(i18n::t("batch-btn-clear"))
-                                    .on_click(cx.listener(|v, _, w, cx| v.clear_links(w, cx))),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(160.))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.input_bg)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .size_full()
-                            .font_family(primary_font(cx))
-                            .text_size(px(13.))
-                            .line_height(px(26.))
-                            .text_color(p.text)
-                            .child(
-                                BaseEditor::new(&self.links_input).with_line_number_renderer(
-                                    NoLineNumbers {
-                                        icons: self.url_icons.clone(),
-                                    },
-                                ),
-                            ),
-                    ),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .flex_shrink_0()
-                    .gap(px(8.))
-                    .items_center()
-                    .flex_wrap()
-                    .text_size(px(11.5))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .items_center()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .bg(if valid_n > 0 {
-                                p.ok.opacity(0.14)
-                            } else {
-                                p.hover
-                            })
-                            .border_1()
-                            .border_color(if valid_n > 0 {
-                                p.ok.opacity(0.32)
-                            } else {
-                                p.line
-                            })
-                            .text_color(if valid_n > 0 { p.ok } else { p.dim })
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(div().size(px(6.)).rounded_full().bg(if valid_n > 0 {
-                                p.ok
-                            } else {
-                                p.dim
-                            }))
-                            .child(i18n::t_args(
-                                "batch-count-valid",
-                                &[("count", valid_n.into())],
-                            )),
-                    )
-                    .when(invalid_n > 0, |r| {
-                        r.child(
-                            div()
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .bg(p.bad.opacity(0.12))
-                                .text_color(p.bad)
-                                .child(i18n::t_args(
-                                    "batch-count-invalid",
-                                    &[("count", invalid_n.into())],
-                                )),
-                        )
-                    })
-                    .when(dup_n > 0, |r| {
-                        r.child(
-                            div()
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .bg(p.warn.opacity(0.12))
-                                .text_color(p.warn)
-                                .child(i18n::t_args(
-                                    "batch-count-duplicate",
-                                    &[("count", dup_n.into())],
-                                )),
-                        )
-                    })
-                    .when(trunc_n > 0, |r| {
-                        r.child(
-                            div()
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .bg(p.warn.opacity(0.12))
-                                .text_color(p.warn)
-                                .child(i18n::t_args(
-                                    "batch-count-truncated",
-                                    &[("count", trunc_n.into()), ("max", MAX_BATCH_URLS.into())],
-                                )),
-                        )
-                    }),
-            )
     }
 
     fn mutate_cfg(&mut self, is_global: bool, f: impl FnOnce(&mut BatchDownloadConfig)) {
@@ -1382,7 +1168,7 @@ impl BatchDownloadView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .min_h(px(30.))
+                                    .h(px(32.))
                                     .px_2()
                                     .rounded(px(6.))
                                     .border_1()
@@ -1399,7 +1185,10 @@ impl BatchDownloadView {
                                 Button::new(format!("{id_prefix}-pick-dir"))
                                     .small()
                                     .outline()
-                                    .icon(icon("folder-open").small())
+                                    .size(px(32.))
+                                    .flex_shrink_0()
+                                    .rounded(px(6.))
+                                    .icon(icon("folder-open").size(px(15.)))
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         v.pick_folder(is_global, w, cx)
                                     })),
@@ -1446,49 +1235,71 @@ impl BatchDownloadView {
 
         let mut body = vblock().gap(px(12.));
 
-        // Metadata extraction status bar
+        // Metadata extraction status bar (shared flat progress bar across Smart/Custom/Batch)
+        let reduce = cx.global::<AppController>().prefs.reduce;
+        let progress_frac = (total > 0).then_some(done as f32 / total as f32);
         body = body.child(
-            row()
+            col()
                 .w_full()
                 .px_3()
-                .py_2()
+                .py(px(10.))
+                .gap(px(8.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(p.line)
                 .bg(p.rail)
-                .justify_between()
-                .items_center()
                 .child(
                     row()
-                        .gap_2()
+                        .w_full()
+                        .justify_between()
                         .items_center()
+                        .gap_2()
                         .child(
-                            icon(if self.inspecting { "loader" } else { "check" })
-                                .size(px(14.))
-                                .text_color(if self.inspecting { p.accent } else { p.ok }),
+                            row()
+                                .gap_2()
+                                .items_center()
+                                .child(if self.inspecting && !reduce {
+                                    gpui_component::spinner::Spinner::new()
+                                        .small()
+                                        .color(p.accent)
+                                        .into_any_element()
+                                } else {
+                                    icon(if self.inspecting { "loader" } else { "check" })
+                                        .size(px(14.))
+                                        .text_color(if self.inspecting { p.accent } else { p.ok })
+                                        .into_any_element()
+                                })
+                                .child(div().text_size(px(12.)).text_color(p.text).child(
+                                    if self.inspecting {
+                                        i18n::t_args(
+                                            "batch-inspecting-progress",
+                                            &[("done", done.into()), ("total", total.into())],
+                                        )
+                                    } else {
+                                        i18n::t_args(
+                                            "batch-inspect-done",
+                                            &[("ready", ready.into()), ("total", total.into())],
+                                        )
+                                    },
+                                )),
                         )
-                        .child(div().text_size(px(12.)).text_color(p.text).child(
-                            if self.inspecting {
-                                i18n::t_args(
-                                    "batch-inspecting-progress",
-                                    &[("done", done.into()), ("total", total.into())],
-                                )
-                            } else {
-                                i18n::t_args(
-                                    "batch-inspect-done",
-                                    &[("ready", ready.into()), ("total", total.into())],
-                                )
-                            },
-                        )),
+                        .when(self.inspecting, |r| {
+                            r.child(
+                                Button::new("batch-cancel-inspect")
+                                    .xsmall()
+                                    .ghost()
+                                    .label(i18n::t("action-cancel"))
+                                    .on_click(cx.listener(|v, _, _, cx| v.cancel_inspection(cx))),
+                            )
+                        }),
                 )
-                .when(self.inspecting, |r| {
-                    r.child(
-                        Button::new("batch-cancel-inspect")
-                            .xsmall()
-                            .ghost()
-                            .label(i18n::t("action-cancel"))
-                            .on_click(cx.listener(|v, _, _, cx| v.cancel_inspection(cx))),
-                    )
+                .when(self.inspecting, |c| {
+                    c.child(clipx_progress_bar(
+                        "batch-inspect-bar",
+                        progress_frac,
+                        p,
+                        reduce,
+                    ))
                 }),
         );
 
@@ -2027,323 +1838,51 @@ impl BatchDownloadView {
     }
 }
 
-impl Render for BatchDownloadView {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_app(cx);
-        self.url_colors.set(BatchUrlThemeColors {
-            accent: p.accent,
-            bad: p.bad,
-            dim: p.dim,
-        });
-        let editor_style = batch_editor_style(p);
-        self.links_input.update(cx, |editor, _| {
-            editor.set_editor_style(editor_style);
-        });
-        let maximized = w.is_maximized() || w.is_fullscreen();
-        let radii = if maximized {
-            Corners::default()
-        } else {
-            Corners::all(px(9.))
-        };
-        let eligible_count = self.items.iter().filter(|it| it.is_eligible()).count();
-        let scroll = self.scroll.clone();
-
-        let (primary_label, primary_icon, primary_enabled) = match self.step {
-            BatchStep::Links => (
-                i18n::t("batch-btn-continue"),
-                "arrow-right",
-                self.url_report.has_valid(),
-            ),
-            BatchStep::Configure => (i18n::t("batch-btn-continue"), "arrow-right", true),
-            BatchStep::Review => (
-                i18n::t("batch-btn-download-all"),
-                "download",
-                eligible_count > 0 && !self.submitted,
-            ),
-        };
-
-        let content = match self.step {
-            BatchStep::Links => self.render_links_step(p, cx),
-            BatchStep::Configure => self.render_configure_step(p, cx),
-            BatchStep::Review => self.render_review_step(p),
-        };
-
-        col()
-            .relative()
-            .size_full()
-            .rounded(radii.top_left)
-            .border_1()
-            .border_color(if maximized {
-                gpui::transparent_black()
-            } else {
-                p.line
-            })
-            .overflow_hidden()
-            .font_family(primary_font(cx))
-            .text_size(px(BODY))
-            .bg(p.bg)
-            .text_color(p.text)
-            .track_focus(&self.focus)
-            .key_context("ClipXBatchWindow")
-            .on_action(cx.listener(|v, _: &Dismiss, w, cx| v.close_window(w, cx)))
-            .child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .child(minimal_title_with_close(w, p, radii, |w, cx| {
-                        let view_weak = {
-                            let c = cx.global_mut::<AppController>();
-                            c.batch_window = None;
-                            c.batch_view.take()
-                        };
-                        if let Some(weak) = view_weak {
-                            let _ = weak.update(cx, |v, _| {
-                                if v.inspecting {
-                                    let _ = v
-                                        .tx
-                                        .try_send(Request::CancelBatchInspect(v.batch_id.clone()));
-                                }
-                            });
-                        }
-                        w.remove_window();
-                    })),
-            )
-            .child(self.step_indicator(p))
-            .child(if self.step == BatchStep::Links {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .child(content)
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .relative()
-                    .child(
-                        div()
-                            .id("batch-scroll")
-                            .flex()
-                            .flex_col()
-                            .size_full()
-                            .p_5()
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll)
-                            .child(content),
-                    )
-                    .child(gpui_component::scroll::Scrollbar::vertical(&scroll))
-                    .into_any_element()
-            })
-            .child(
-                row()
-                    .w_full()
-                    .flex_shrink_0()
-                    .px_5()
-                    .py_3()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .bg(p.rail)
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        Button::new("batch-cancel")
-                            .ghost()
-                            .label(i18n::t("action-cancel"))
-                            .on_click(cx.listener(|v, _, w, cx| v.close_window(w, cx))),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .when(self.step != BatchStep::Links, |r| {
-                                r.child(
-                                    Button::new("batch-back")
-                                        .outline()
-                                        .label(i18n::t("wizard-back"))
-                                        .on_click(cx.listener(|v, _, _, cx| {
-                                            v.step = match v.step {
-                                                BatchStep::Links => BatchStep::Links,
-                                                BatchStep::Configure => BatchStep::Links,
-                                                BatchStep::Review => BatchStep::Configure,
-                                            };
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("batch-next")
-                                    .primary()
-                                    .disabled(!primary_enabled)
-                                    .icon(icon(primary_icon).small())
-                                    .label(primary_label)
-                                    .on_click(cx.listener(|v, _, w, cx| {
-                                        match v.step {
-                                            BatchStep::Links => {
-                                                if v.url_report.has_valid() {
-                                                    v.start_inspection_if_needed(cx);
-                                                    v.step = BatchStep::Configure;
-                                                }
-                                            }
-                                            BatchStep::Configure => {
-                                                v.step = BatchStep::Review;
-                                            }
-                                            BatchStep::Review => {
-                                                v.submit_batch(w, cx);
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .when_some(
-                theme_reveal::overlay(theme_reveal::RevealWindowKind::Secondary, cx),
-                |d, el| d.child(el),
-            )
-    }
-}
-
-pub(crate) fn open_batch_window(cx: &mut App) {
-    let existing = cx.global::<AppController>().batch_window;
-    if let Some(handle) = existing
-        && handle
-            .update(cx, |_, w, _cx| {
-                #[cfg(not(target_os = "linux"))]
-                _cx.activate(true);
-                w.activate_window();
-            })
-            .is_ok()
-    {
-        return;
-    }
-    let Some(screen_weak) = cx.global::<AppController>().screen.clone() else {
-        return;
-    };
-    let bounds = Bounds::centered(None, size(px(720.), px(620.)), cx);
-    let options = WindowOptions {
-        app_id: Some("clipx".into()),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(600.), px(500.))),
-        window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..TitleBar::window_options()
-    };
-    let task = cx.open_window(options, move |w, cx| {
-        w.set_window_title(&i18n::t("batch-title"));
-        w.on_window_should_close(cx, |w, cx| {
-            let view_weak = {
-                let c = cx.global_mut::<AppController>();
-                c.batch_window = None;
-                c.batch_view.take()
-            };
-            if let Some(view_weak) = view_weak {
-                let _ = view_weak.update(cx, |v, _| {
-                    if v.inspecting {
-                        let _ =
-                            v.tx.try_send(Request::CancelBatchInspect(v.batch_id.clone()));
-                    }
-                });
-            }
-            w.remove_window();
-            false
-        });
-        let view = cx.new(|cx| BatchDownloadView::new(screen_weak.clone(), w, cx));
-        cx.global_mut::<AppController>().batch_view = Some(view.downgrade());
-        cx.new(|cx| Root::new(view, w, cx))
-    });
-    cx.spawn(async move |cx| {
-        if let Ok(handle) = task.await {
-            cx.update(|cx| {
-                cx.global_mut::<AppController>().batch_window = Some(handle);
-                #[cfg(not(target_os = "linux"))]
-                cx.activate(true);
-            });
-        }
-    })
-    .detach();
-}
-
 pub(crate) fn on_batch_media(batch_id: &str, url: &str, media: Media, cx: &mut App) {
-    let (handle, weak) = {
-        let c = cx.global::<AppController>();
-        (c.batch_window, c.batch_view.clone())
-    };
-    if let (Some(handle), Some(weak)) = (handle, weak) {
-        let _ = handle.update(cx, |_, _, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                if v.batch_id == batch_id {
-                    v.on_batch_media(url, media, cx);
-                }
-            });
-        });
-    }
+    let bid = batch_id.to_owned();
+    let url = url.to_owned();
+    download_window::with_embedded_batch(cx, move |v, cx| {
+        if v.batch_id == bid {
+            v.on_batch_media(&url, media, cx);
+        }
+    });
 }
 
 pub(crate) fn on_batch_error(batch_id: &str, url: &str, error: String, cx: &mut App) {
-    let (handle, weak) = {
-        let c = cx.global::<AppController>();
-        (c.batch_window, c.batch_view.clone())
-    };
-    if let (Some(handle), Some(weak)) = (handle, weak) {
-        let _ = handle.update(cx, |_, _, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                if v.batch_id == batch_id {
-                    v.on_batch_error(url, error, cx);
-                }
-            });
-        });
-    }
+    let bid = batch_id.to_owned();
+    let url = url.to_owned();
+    download_window::with_embedded_batch(cx, move |v, cx| {
+        if v.batch_id == bid {
+            v.on_batch_error(&url, error, cx);
+        }
+    });
 }
 
 pub(crate) fn on_batch_image(batch_id: &str, url: &str, path: PathBuf, cx: &mut App) {
-    let (handle, weak) = {
-        let c = cx.global::<AppController>();
-        (c.batch_window, c.batch_view.clone())
-    };
-    if let (Some(handle), Some(weak)) = (handle, weak) {
-        let _ = handle.update(cx, |_, _, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                if v.batch_id == batch_id {
-                    v.on_batch_image(url, path, cx);
-                }
-            });
-        });
-    }
+    let bid = batch_id.to_owned();
+    let url = url.to_owned();
+    download_window::with_embedded_batch(cx, move |v, cx| {
+        if v.batch_id == bid {
+            v.on_batch_image(&url, path, cx);
+        }
+    });
 }
 
 pub(crate) fn on_batch_entry_thumb(url: &str, index: usize, path: &Path, cx: &mut App) {
-    let (handle, weak) = {
-        let c = cx.global::<AppController>();
-        (c.batch_window, c.batch_view.clone())
-    };
-    if let (Some(handle), Some(weak)) = (handle, weak) {
-        let _ = handle.update(cx, |_, _, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                v.on_batch_entry_thumb(url, index, path, cx);
-            });
-        });
-    }
+    let url = url.to_owned();
+    let path = path.to_path_buf();
+    download_window::with_embedded_batch(cx, move |v, cx| {
+        v.on_batch_entry_thumb(&url, index, &path, cx);
+    });
 }
 
 pub(crate) fn on_batch_inspect_done(batch_id: &str, cx: &mut App) {
-    let (handle, weak) = {
-        let c = cx.global::<AppController>();
-        (c.batch_window, c.batch_view.clone())
-    };
-    if let (Some(handle), Some(weak)) = (handle, weak) {
-        let _ = handle.update(cx, |_, _, cx| {
-            let _ = weak.update(cx, |v, cx| {
-                if v.batch_id == batch_id {
-                    v.on_inspect_done(cx);
-                }
-            });
-        });
-    }
+    let bid = batch_id.to_owned();
+    download_window::with_embedded_batch(cx, move |v, cx| {
+        if v.batch_id == bid {
+            v.on_inspect_done(cx);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -2382,6 +1921,7 @@ mod tests {
             accent: rgb(0x355ece).into(),
             bad: rgb(0xcc3333).into(),
             dim: rgb(0x888888).into(),
+            text: rgb(0xffffff).into(),
         }));
         let mut hl = BatchUrlHighlighter::new(colors);
         let text = "  https://youtu.be/abc  \nbad-link\n";

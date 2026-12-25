@@ -1,4 +1,93 @@
 use super::*;
+/// External section heading rendered cleanly above a rounded `settings_group` container.
+pub(crate) fn settings_section_header(
+    title: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+    p: Palette,
+    cx: &App,
+) -> Div {
+    let title: SharedString = title.into();
+    row()
+        .w_full()
+        .min_w_0()
+        .px(px(2.))
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .font_family(secondary_font(cx))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_secondary)
+                .child(title),
+        )
+        .when_some(trailing, |r, el| r.child(el))
+}
+
+/// Grouped rounded container for related Settings rows (`bg(p.rail)`, subtle border,
+/// clipped corners so first/last rows never bleed square edges, and zero trailing divider).
+pub(crate) fn settings_group(
+    title: impl Into<SharedString>,
+    body: Div,
+    trailing: Option<AnyElement>,
+    p: Palette,
+    cx: &App,
+) -> Div {
+    col()
+        .flex_shrink_0()
+        .w_full()
+        .pt_3()
+        .gap(px(7.))
+        .child(settings_section_header(title, trailing, p, cx))
+        .child(
+            div()
+                .w_full()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.line.opacity(0.78))
+                .bg(p.rail)
+                .overflow_hidden()
+                .child(body.w_full().mb(px(-1.))),
+        )
+}
+
+/// Dynamic breadcrumb rendered inside the integrated Settings content header
+/// (e.g. `Settings › Appearance › Theme`).
+pub(crate) fn settings_breadcrumb(trail: Vec<SharedString>, p: Palette, cx: &App) -> Div {
+    let len = trail.len();
+    let mut r = row()
+        .min_w_0()
+        .gap(px(6.))
+        .items_center()
+        .font_family(primary_font(cx))
+        .text_size(px(13.));
+    for (ix, segment) in trail.into_iter().enumerate() {
+        let is_last = ix + 1 == len;
+        if ix > 0 {
+            r = r.child(
+                icon("chevron-right")
+                    .size(px(13.))
+                    .flex_shrink_0()
+                    .text_color(p.dim.opacity(0.65)),
+            );
+        }
+        r = r.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(if is_last {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if is_last { p.text } else { p.dim })
+                .child(segment),
+        );
+    }
+    r
+}
+
 pub(crate) fn choices(
     id: &'static str,
     label: String,
@@ -7,7 +96,7 @@ pub(crate) fn choices(
     apply: impl Fn(&mut Screen, usize, &mut Window, &mut Context<Screen>) + 'static,
 ) -> AnyElement {
     let p = Palette::for_app(cx);
-    crate::widgets::droplist(
+    crate::widgets::droplist_minimal(
         id,
         label,
         options,
@@ -161,8 +250,9 @@ impl Screen {
         row()
             .w_full()
             .min_w_0()
-            .min_h(px(46.))
-            .py(px(8.))
+            .min_h(px(48.))
+            .px_4()
+            .py(px(11.))
             .flex_wrap()
             .gap_x(px(16.))
             .gap_y(px(8.))
@@ -180,6 +270,7 @@ impl Screen {
                             .w_full()
                             .min_w_0()
                             .gap(px(5.))
+                            .items_center()
                             .child(
                                 div()
                                     .min_w_0()
@@ -219,6 +310,7 @@ impl Screen {
                             div()
                                 .w_full()
                                 .min_w_0()
+                                .font_family(secondary_font(cx))
                                 .text_size(px(11.5))
                                 .text_color(p.dim)
                                 .whitespace_normal()
@@ -435,155 +527,111 @@ impl Screen {
             (i18n::t("about-ffprobe-version"), t.ffprobe_version.clone()),
         ];
 
-        let sec_font = secondary_font(cx);
         let mono = mono_font(cx);
-        let sub = |label: String| {
-            div()
-                .mt_3()
-                .mb_1()
-                .font_family(sec_font.clone())
-                .text_size(px(11.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.dim)
-                .child(label.to_uppercase())
-        };
 
-        let built_with_sec = col()
-            .flex_shrink_0()
-            .w_full()
-            .gap_2()
-            .child(sub(i18n::t("about-built-with")))
-            .child(
-                col()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.rail)
-                    .children(built_with.into_iter().enumerate().map(
-                        |(i, (name, purpose, ver))| {
-                            row()
-                                .px_3()
-                                .py(px(7.))
-                                .justify_between()
-                                .gap_2()
-                                .when(i > 0, |d| d.border_t_1().border_color(p.line))
-                                .child(
-                                    row()
-                                        .gap_3()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .w(px(132.))
-                                                .flex_shrink_0()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_size(px(13.))
-                                                .child(name),
-                                        )
-                                        .child(caption(purpose, p)),
-                                )
-                                .child(caption(ver, p).flex_shrink_0())
-                        },
-                    )),
-            );
-
-        let build_info_sec = col()
-            .flex_shrink_0()
-            .w_full()
-            .gap_2()
-            .child(
+        let built_with_rows = col().children(built_with.into_iter().enumerate().map(
+            |(i, (name, purpose, ver))| {
                 row()
+                    .px_4()
+                    .py(px(10.))
                     .justify_between()
-                    .mt_3()
-                    .mb_1()
+                    .gap_2()
+                    .when(i > 0, |d| d.border_t_1().border_color(p.line.opacity(0.45)))
                     .child(
-                        div()
-                            .font_family(sec_font.clone())
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.dim)
-                            .child(i18n::t("about-build-info").to_uppercase()),
-                    )
-                    .child(
-                        Button::new("copy-sysinfo")
-                            .small()
-                            .outline()
-                            .icon(icon("copy").xsmall())
-                            .label(i18n::t("about-copy-sysinfo"))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
-                                s.show_notice(i18n::t("about-sysinfo-copied"), w, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                col()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.rail)
-                    .children(build_info.into_iter().enumerate().map(|(i, (k, v))| {
                         row()
-                            .px_3()
-                            .py(px(6.))
-                            .justify_between()
-                            .gap_2()
-                            .when(i > 0, |d| d.border_t_1().border_color(p.line))
-                            .child(caption(k, p).flex_shrink_0())
+                            .gap_3()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .font_family(mono.clone())
-                                    .text_size(px(12.))
+                                    .w(px(132.))
+                                    .flex_shrink_0()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(13.))
                                     .text_color(p.text)
-                                    .truncate()
-                                    .child(v),
+                                    .child(name),
                             )
-                    })),
-            );
+                            .child(caption(purpose, p)),
+                    )
+                    .child(caption(ver, p).flex_shrink_0())
+            },
+        ));
+        let built_with_sec =
+            settings_group(i18n::t("about-built-with"), built_with_rows, None, p, cx);
 
-        let credits_sec = col()
-            .flex_shrink_0()
-            .w_full()
-            .gap_2()
-            .child(sub(i18n::t("about-project-credits")))
+        let copy_btn = Button::new("copy-sysinfo")
+            .small()
+            .outline()
+            .icon(icon("copy").xsmall())
+            .label(i18n::t("about-copy-sysinfo"))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+                s.show_notice(i18n::t("about-sysinfo-copied"), w, cx);
+                cx.notify();
+            }))
+            .into_any_element();
+        let build_info_rows =
+            col().children(build_info.into_iter().enumerate().map(|(i, (k, v))| {
+                row()
+                    .px_4()
+                    .py(px(9.))
+                    .justify_between()
+                    .gap_2()
+                    .when(i > 0, |d| d.border_t_1().border_color(p.line.opacity(0.45)))
+                    .child(caption(k, p).flex_shrink_0())
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(px(12.))
+                            .text_color(p.text)
+                            .truncate()
+                            .child(v),
+                    )
+            }));
+        let build_info_sec = settings_group(
+            i18n::t("about-build-info"),
+            build_info_rows,
+            Some(copy_btn),
+            p,
+            cx,
+        );
+
+        let credits_rows = col()
+            .gap(px(6.))
+            .p_4()
             .child(
-                col()
-                    .gap(px(5.))
-                    .p_3()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.rail)
-                    .child(
-                        div()
-                            .text_size(px(SECONDARY))
-                            .text_color(p.dim)
-                            .whitespace_normal()
-                            .child("ClipX desktop application · Local single-window workspace in Rust."),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(SECONDARY))
-                            .text_color(p.dim)
-                            .whitespace_normal()
-                            .child("Bundled fonts: JetBrains Mono (SIL OFL 1.1), Adwaita Mono, Noto Sans (SIL OFL 1.1), and Inter (SIL OFL 1.1) — licenses in assets/fonts/."),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(SECONDARY))
-                            .text_color(p.dim)
-                            .whitespace_normal()
-                            .child("Open-source ecosystem: Rust, GPUI, gpui-component, Lucide icons, Tokio, rusqlite, yt-dlp and FFmpeg."),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(SECONDARY))
-                            .text_color(p.dim)
-                            .whitespace_normal()
-                            .child("License: MIT · Repository: https://github.com/vegecederi/ClipX"),
-                    ),
+                div()
+                    .font_family(secondary_font(cx))
+                    .text_size(px(SECONDARY))
+                    .text_color(p.dim)
+                    .whitespace_normal()
+                    .child("ClipX desktop application · Local single-window workspace in Rust."),
             )
             .child(
+                div()
+                    .font_family(secondary_font(cx))
+                    .text_size(px(SECONDARY))
+                    .text_color(p.dim)
+                    .whitespace_normal()
+                    .child("Bundled fonts: JetBrains Mono (SIL OFL 1.1), Adwaita Mono, Noto Sans (SIL OFL 1.1), and Inter (SIL OFL 1.1) — licenses in assets/fonts/."),
+            )
+            .child(
+                div()
+                    .font_family(secondary_font(cx))
+                    .text_size(px(SECONDARY))
+                    .text_color(p.dim)
+                    .whitespace_normal()
+                    .child("Open-source ecosystem: Rust, GPUI, gpui-component, Lucide icons, Tokio, rusqlite, yt-dlp and FFmpeg."),
+            )
+            .child(
+                div()
+                    .font_family(secondary_font(cx))
+                    .text_size(px(SECONDARY))
+                    .text_color(p.dim)
+                    .whitespace_normal()
+                    .child("License: MIT · Repository: https://github.com/vegecederi/ClipX"),
+            );
+        let credits_sec =
+            settings_group(i18n::t("about-project-credits"), credits_rows, None, p, cx).child(
                 row().pt_2().child(
                     Button::new("quit")
                         .small()

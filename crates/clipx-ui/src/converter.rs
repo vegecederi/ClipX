@@ -1726,34 +1726,29 @@ impl Screen {
             .flex_1()
             .min_w_0()
             .gap(px(4.))
-            .child(
-                row()
-                    .gap(px(6.))
-                    .items_center()
+            .child(library::media_title_row(
+                self.prefs.metadata.show_type_icons,
+                icon(source_media_glyph(job))
+                    .size(px(13.))
+                    .flex_shrink_0()
+                    .text_color(p.dim)
+                    .into_any_element(),
+                div()
                     .min_w_0()
-                    .child(
-                        icon(source_media_glyph(job))
-                            .size(px(13.))
-                            .flex_shrink_0()
-                            .text_color(p.dim),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.5))
+                    .when_else(
+                        job.availability == Availability::Deleted,
+                        |d| d.line_through().text_color(p.dim),
+                        |d| d.flex_1().text_color(p.text),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(13.5))
-                            .when_else(
-                                job.availability == Availability::Deleted,
-                                |d| d.line_through().text_color(p.dim),
-                                |d| d.flex_1().text_color(p.text),
-                            )
-                            .child(job.source.file_name.clone()),
-                    )
-                    .when(job.availability == Availability::Deleted, |d| {
-                        d.child(library::deleted_badge(("conv-deleted", id as usize), p))
-                    }),
-            )
+                    .child(job.source.file_name.clone())
+                    .into_any_element(),
+                (job.availability == Availability::Deleted).then(|| {
+                    library::deleted_badge(("conv-deleted", id as usize), p).into_any_element()
+                }),
+            ))
             .child(caption(format_source_meta(job), p).truncate())
             .child(
                 row().gap(px(6.)).items_center().child(status_icon).child(

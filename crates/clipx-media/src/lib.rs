@@ -374,6 +374,156 @@ pub enum SmartPlan {
         name: String,
     },
     Ambiguous(&'static str),
+    Cancelled(&'static str),
+}
+
+fn codec_matches(actual: &str, wanted: &str) -> bool {
+    if wanted == "auto" || wanted.is_empty() {
+        return true;
+    }
+    let a = actual.to_ascii_lowercase();
+    match wanted {
+        "h264" => a.contains("avc") || a.contains("h264"),
+        "hevc" => {
+            a.contains("hev") || a.contains("hvc") || a.contains("h265") || a.contains("hevc")
+        }
+        "vp9" => a.contains("vp9") || a.contains("vp09"),
+        "av1" => a.contains("av01") || a.contains("av1"),
+        "aac" => a.contains("mp4a") || a.contains("aac"),
+        "opus" => a.contains("opus"),
+        "mp3" => a.contains("mp3"),
+        "flac" => a.contains("flac"),
+        _ => a.contains(wanted),
+    }
+}
+
+/// Resolves the best format index matching a `DownloadProfile` without ever
+/// silently exceeding the profile's maximum resolution limit.
+pub fn choose_format_for_profile(
+    media: &Media,
+    profile: &clipx_core::profiles::DownloadProfile,
+) -> Result<usize, (&'static str, bool)> {
+    use clipx_core::profiles::{ProfileMediaType, QualityFallback};
+
+    let want_audio = profile.media_type == ProfileMediaType::Audio;
+    let candidates: Vec<(usize, &Format)> = media
+        .formats
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.audio == want_audio)
+        .collect();
+
+    if candidates.is_empty() {
+        return Err(("No compatible format available", false));
+    }
+
+    if want_audio {
+        let best = candidates
+            .into_iter()
+            .max_by_key(|(i, f)| {
+                (
+                    codec_matches(&f.acodec, &profile.audio_codec),
+                    f.ext == profile.output_format,
+                    f.bitrate_kbps.unwrap_or(0),
+                    std::cmp::Reverse(*i),
+                )
+            })
+            .map(|(i, _)| i)
+            .ok_or(("No compatible audio format available", false))?;
+        return Ok(best);
+    }
+
+    let cap = profile.max_resolution;
+    let within_cap: Vec<(usize, &Format)> = if cap == 0 {
+        candidates.clone()
+    } else {
+        candidates
+            .iter()
+            .copied()
+            .filter(|(_, f)| f.height == 0 || f.height <= cap)
+            .collect()
+    };
+
+    if within_cap.is_empty() {
+        return match profile.quality_fallback {
+            QualityFallback::Cancel => Err((
+                "Download cancelled: requested resolution limit unavailable",
+                true,
+            )),
+            QualityFallback::Ask | QualityFallback::BestWithinLimits => Err((
+                "No video format fits within the profile's resolution limit",
+                false,
+            )),
+        };
+    }
+
+    let fps_cap = profile.fps_limit;
+    let best = within_cap
+        .into_iter()
+        .max_by_key(|(i, f)| {
+            let fps_ok = fps_cap == 0 || f.fps.is_none_or(|v| v <= fps_cap as f32 + 0.5);
+            let ext_ok = profile.output_format == "auto" || f.ext == profile.output_format;
+            (
+                fps_ok,
+                f.height,
+                codec_matches(&f.vcodec, &profile.video_codec),
+                codec_matches(&f.acodec, &profile.audio_codec),
+                ext_ok,
+                f.fps.unwrap_or(0.0) as u32,
+                std::cmp::Reverse(*i),
+            )
+        })
+        .map(|(i, _)| i)
+        .ok_or(("No compatible video format available", false))?;
+    Ok(best)
+}
+
+/// Resolves a Smart Download plan strictly from a `DownloadProfile` snapshot.
+pub fn smart_plan_with_profile(
+    media: &Media,
+    profile: &clipx_core::profiles::DownloadProfile,
+) -> SmartPlan {
+    use clipx_core::profiles::{PlaylistBehavior, ProfileMediaType};
+
+    if media.formats.is_empty() {
+        return SmartPlan::Ambiguous("No downloadable formats found");
+    }
+    if media.playlist {
+        match profile.playlist_behavior {
+            PlaylistBehavior::OpenCustom => {
+                return SmartPlan::Ambiguous("Playlist routed to Custom download");
+            }
+            PlaylistBehavior::Cancel => {
+                return SmartPlan::Cancelled("Playlist cancelled by profile");
+            }
+            PlaylistBehavior::DownloadAll => {}
+        }
+    }
+    let name = profile.render_filename(&media.title, &media.author, "");
+    if name.is_empty() {
+        return SmartPlan::Ambiguous("Title is missing; configure download manually");
+    }
+    let format_index = match choose_format_for_profile(media, profile) {
+        Ok(idx) => idx,
+        Err((msg, true)) => return SmartPlan::Cancelled(msg),
+        Err((msg, false)) => return SmartPlan::Ambiguous(msg),
+    };
+    let f = &media.formats[format_index];
+    let output = match profile.media_type {
+        ProfileMediaType::Audio => profile.output_format.clone(),
+        ProfileMediaType::Video => {
+            if profile.output_format == "auto" {
+                f.ext.clone()
+            } else {
+                profile.output_format.clone()
+            }
+        }
+    };
+    SmartPlan::Ready {
+        format_index,
+        output,
+        name,
+    }
 }
 
 pub fn smart_plan(media: &Media, prefs: &Settings) -> SmartPlan {
@@ -462,22 +612,26 @@ pub fn ytdlp_advanced_args(job: &Job, settings: &Settings) -> Vec<String> {
     if settings.restrict_filenames {
         args.push("--restrict-filenames".into());
     }
-    if settings.embed_metadata {
+    let prof = job.profile_snapshot.as_ref();
+    let embed_metadata = prof.map_or(settings.embed_metadata, |p| p.embed_metadata);
+    let embed_thumbnail = prof.map_or(settings.embed_thumbnail, |p| p.embed_thumbnail);
+    let embed_chapters = prof.is_some_and(|p| p.embed_chapters);
+    let embed_subtitles = prof.map_or(settings.embed_subtitles, |p| p.embed_subtitles);
+    let out = job.output.to_ascii_lowercase();
+
+    if embed_metadata {
         args.push("--embed-metadata".into());
     }
-    let out = job.output.to_ascii_lowercase();
-    if settings.embed_thumbnail
-        && matches!(
-            out.as_str(),
-            "mp4" | "mkv" | "m4a" | "mp3" | "opus" | "flac" | "ogg"
-        )
-    {
+    if embed_thumbnail && clipx_core::profiles::supports_thumbnail(&out) {
         args.push("--embed-thumbnail".into());
     }
-    if settings.embed_subtitles
+    if embed_chapters && clipx_core::profiles::supports_chapters(&out) {
+        args.push("--embed-chapters".into());
+    }
+    if embed_subtitles
         && !job.sub.is_empty()
         && !job.format.audio
-        && matches!(out.as_str(), "mp4" | "mkv" | "webm")
+        && clipx_core::profiles::supports_embed_subtitles(&out)
     {
         args.push("--embed-subs".into());
     }
@@ -491,17 +645,30 @@ pub fn ytdlp_advanced_args(job: &Job, settings: &Settings) -> Vec<String> {
         args.push("-k".into());
     }
     if job.format.audio {
-        let q = settings.audio_quality.trim();
-        if !q.is_empty() {
-            args.push("--audio-quality".into());
-            args.push(q.to_string());
+        if let Some(p) = prof {
+            if !matches!(out.as_str(), "flac" | "wav") {
+                if p.audio_bitrate > 0 {
+                    args.push("--audio-quality".into());
+                    args.push(format!("{}K", p.audio_bitrate));
+                } else if !p.audio_quality.trim().is_empty() {
+                    args.push("--audio-quality".into());
+                    args.push(p.audio_quality.trim().to_string());
+                }
+            }
+        } else {
+            let q = settings.audio_quality.trim();
+            if !q.is_empty() {
+                args.push("--audio-quality".into());
+                args.push(q.to_string());
+            }
         }
     }
     let needs_ffmpeg = job.format.audio
         || job.output != job.format.ext
         || job.format.merge
-        || settings.embed_metadata
-        || settings.embed_thumbnail;
+        || embed_metadata
+        || embed_thumbnail
+        || embed_chapters;
     if settings.ffmpeg_threads > 0 && needs_ffmpeg {
         let threads = settings.ffmpeg_threads.clamp(1, 32);
         args.push("--postprocessor-args".into());
@@ -940,5 +1107,213 @@ mod playlist_tests {
         assert_eq!(ameta.fps, None);
         assert_eq!(ameta.audio_codec, "mp3");
         assert_eq!(ameta.bitrate_kbps, Some(320));
+    }
+
+    #[test]
+    fn smart_plan_with_profile_respects_resolution_cap_and_fallbacks() {
+        use clipx_core::profiles::{DownloadProfile, QualityFallback};
+
+        let media = Media {
+            title: "4K Only".into(),
+            author: "Creator".into(),
+            formats: vec![Format {
+                selector: "313".into(),
+                ext: "webm".into(),
+                height: 2160,
+                quality: "2160p".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut cancel_prof = DownloadProfile {
+            max_resolution: 1080,
+            quality_fallback: QualityFallback::Cancel,
+            ..Default::default()
+        };
+        assert!(matches!(
+            smart_plan_with_profile(&media, &cancel_prof),
+            SmartPlan::Cancelled(_)
+        ));
+
+        cancel_prof.quality_fallback = QualityFallback::Ask;
+        assert!(matches!(
+            smart_plan_with_profile(&media, &cancel_prof),
+            SmartPlan::Ambiguous(_)
+        ));
+
+        // Even BestWithinLimits must NOT silently exceed max_resolution
+        cancel_prof.quality_fallback = QualityFallback::BestWithinLimits;
+        assert!(matches!(
+            smart_plan_with_profile(&media, &cancel_prof),
+            SmartPlan::Ambiguous(_)
+        ));
+
+        let mixed = Media {
+            title: "Mixed Res".into(),
+            author: "Creator".into(),
+            formats: vec![
+                Format {
+                    selector: "313".into(),
+                    ext: "webm".into(),
+                    height: 2160,
+                    quality: "2160p".into(),
+                    ..Default::default()
+                },
+                Format {
+                    selector: "136".into(),
+                    ext: "mp4".into(),
+                    height: 720,
+                    quality: "720p".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            smart_plan_with_profile(&mixed, &cancel_prof),
+            SmartPlan::Ready {
+                format_index: 1,
+                output: "mp4".into(),
+                name: "Mixed Res".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn smart_plan_with_profile_handles_playlist_behaviors() {
+        use clipx_core::profiles::{DownloadProfile, PlaylistBehavior};
+
+        let pl = Media {
+            title: "Album".into(),
+            playlist: true,
+            formats: vec![Format {
+                selector: "18".into(),
+                ext: "mp4".into(),
+                height: 720,
+                quality: "720p".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let open_custom = DownloadProfile {
+            playlist_behavior: PlaylistBehavior::OpenCustom,
+            ..Default::default()
+        };
+        assert!(matches!(
+            smart_plan_with_profile(&pl, &open_custom),
+            SmartPlan::Ambiguous(_)
+        ));
+
+        let cancel_pl = DownloadProfile {
+            playlist_behavior: PlaylistBehavior::Cancel,
+            ..Default::default()
+        };
+        assert!(matches!(
+            smart_plan_with_profile(&pl, &cancel_pl),
+            SmartPlan::Cancelled(_)
+        ));
+
+        let download_all = DownloadProfile {
+            playlist_behavior: PlaylistBehavior::DownloadAll,
+            ..Default::default()
+        };
+        assert!(matches!(
+            smart_plan_with_profile(&pl, &download_all),
+            SmartPlan::Ready { .. }
+        ));
+    }
+
+    #[test]
+    fn smart_plan_with_profile_music_and_lossless_presets() {
+        use clipx_core::profiles::{PROFILE_ID_LOSSLESS, PROFILE_ID_MUSIC, find_builtin_default};
+
+        let media = Media {
+            title: "Track One".into(),
+            formats: vec![
+                Format {
+                    selector: "22".into(),
+                    ext: "mp4".into(),
+                    height: 720,
+                    ..Default::default()
+                },
+                Format {
+                    selector: "140".into(),
+                    ext: "m4a".into(),
+                    audio: true,
+                    quality: "128 kbps".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let music = find_builtin_default(PROFILE_ID_MUSIC).unwrap();
+        assert_eq!(
+            smart_plan_with_profile(&media, &music),
+            SmartPlan::Ready {
+                format_index: 1,
+                output: "mp3".into(),
+                name: "Track One".into(),
+            }
+        );
+
+        let lossless = find_builtin_default(PROFILE_ID_LOSSLESS).unwrap();
+        assert_eq!(
+            smart_plan_with_profile(&media, &lossless),
+            SmartPlan::Ready {
+                format_index: 1,
+                output: "flac".into(),
+                name: "Track One".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn ytdlp_advanced_args_prefers_immutable_profile_snapshot_over_settings() {
+        use clipx_core::profiles::{PROFILE_ID_LOSSLESS, PROFILE_ID_MUSIC, find_builtin_default};
+
+        let mut music = find_builtin_default(PROFILE_ID_MUSIC).unwrap();
+        music.embed_chapters = true;
+
+        // Global settings intentionally disagree with the immutable job snapshot.
+        let modified_settings = Settings {
+            embed_metadata: false,
+            embed_thumbnail: false,
+            audio_quality: "96k".into(),
+            ..Default::default()
+        };
+        let music_job = Job {
+            output: "mp3".into(),
+            format: Format {
+                audio: true,
+                ext: "m4a".into(),
+                ..Default::default()
+            },
+            profile_snapshot: Some(music),
+            ..Default::default()
+        };
+        let args = ytdlp_advanced_args(&music_job, &modified_settings);
+        assert!(args.iter().any(|a| a == "--embed-metadata"));
+        assert!(args.iter().any(|a| a == "--embed-thumbnail"));
+        assert!(args.iter().any(|a| a == "--embed-chapters"));
+        assert!(args.windows(2).any(|w| w == ["--audio-quality", "320K"]));
+
+        // FLAC snapshot must NOT emit lossy --audio-quality flags.
+        let lossless = find_builtin_default(PROFILE_ID_LOSSLESS).unwrap();
+        let flac_job = Job {
+            output: "flac".into(),
+            format: Format {
+                audio: true,
+                ext: "opus".into(),
+                ..Default::default()
+            },
+            profile_snapshot: Some(lossless),
+            ..Default::default()
+        };
+        let flac_args = ytdlp_advanced_args(&flac_job, &modified_settings);
+        assert!(flac_args.iter().any(|a| a == "--embed-metadata"));
+        assert!(!flac_args.iter().any(|a| a == "--audio-quality"));
     }
 }

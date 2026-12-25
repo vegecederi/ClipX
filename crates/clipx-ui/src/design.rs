@@ -703,40 +703,112 @@ pub fn tool_action_bar(p: Palette) -> Div {
         .bg(p.rail)
         .items_center()
 }
-pub fn primary(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    name: &str,
-    p: Palette,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    row()
-        .id(id)
-        .justify_center()
-        .rounded(px(if id == "new" { 20. } else { 6. }))
-        .px_3()
-        .h(px(36.))
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .focus(|d| d.border_1().border_color(p.text))
-        .bg(p.accent)
-        .text_color(p.ink)
-        .font_weight(FontWeight::SEMIBOLD)
-        .when(id != "new", |d| {
-            d.hover(|d| d.bg(p.accent_hover))
-                .active(|d| d.bg(p.accent_pressed))
-        })
-        .child(icon(name))
-        .child(label)
+/// Returns the authentic brand color for known media platforms so logos keep
+/// their original identity instead of being recolored by the theme accent.
+/// Monochrome brands (`X`, `TikTok`) follow `p.text` for contrast across light/dark themes.
+pub fn platform_logo_color(icon_path: &str, p: Palette) -> Hsla {
+    match icon_path {
+        "icons/platforms/youtube.svg" | "icons/platforms/youtube-music.svg" => rgb(0xFF0000).into(),
+        "icons/platforms/instagram.svg" => rgb(0xE1306C).into(),
+        "icons/platforms/facebook.svg" => rgb(0x1877F2).into(),
+        "icons/platforms/twitch.svg" => rgb(0x9146FF).into(),
+        "icons/platforms/reddit.svg" => rgb(0xFF4500).into(),
+        "icons/platforms/vimeo.svg" => rgb(0x1AB7EA).into(),
+        "icons/platforms/soundcloud.svg" => rgb(0xFF5500).into(),
+        "icons/platforms/dailymotion.svg" => rgb(0x00AAFF).into(),
+        "icons/platforms/x.svg" | "icons/platforms/tiktok.svg" => p.text,
+        _ => p.dim,
+    }
 }
+
+/// Renders a discrete rounded container holding a platform's official logo (in its
+/// authentic brand color) or the generic link icon when unrecognized.
+pub fn platform_logo_badge(
+    icon_path: Option<&'static str>,
+    box_size: f32,
+    icon_size: f32,
+    p: Palette,
+) -> Div {
+    let inner = match icon_path {
+        Some(path) => Icon::default()
+            .path(path)
+            .size(px(icon_size))
+            .text_color(platform_logo_color(path, p)),
+        None => icon("link").size(px(icon_size - 2.)).text_color(p.dim),
+    };
+    div()
+        .size(px(box_size))
+        .flex_shrink_0()
+        .rounded(px(9.))
+        .bg(p.rail)
+        .border_1()
+        .border_color(p.line)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(inner)
+}
+
+/// Clean flat progress bar (fully rounded, no gradients or glow) supporting
+/// real determinate progress (`Some(0.0..=1.0)`) or indeterminate motion.
+pub fn clipx_progress_bar(
+    id: impl Into<SharedString>,
+    fraction: Option<f32>,
+    p: Palette,
+    reduce: bool,
+) -> Div {
+    let id = id.into();
+    let fill: AnyElement = match fraction {
+        Some(frac) => div()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .left(px(0.))
+            .w(relative(frac.clamp(0.0, 1.0)))
+            .rounded_full()
+            .bg(p.accent)
+            .into_any_element(),
+        None if !reduce => div()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .w(relative(0.32))
+            .rounded_full()
+            .bg(p.accent)
+            .with_animation(
+                id,
+                Animation::new(Duration::from_millis(1250)).repeat(),
+                |el, t| el.left(relative(-0.32 + 1.32 * t)),
+            )
+            .into_any_element(),
+        None => div()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .left(relative(0.34))
+            .w(relative(0.32))
+            .rounded_full()
+            .bg(p.accent)
+            .into_any_element(),
+    };
+    div()
+        .w_full()
+        .h(px(4.))
+        .rounded_full()
+        .bg(p.line.opacity(0.65))
+        .overflow_hidden()
+        .relative()
+        .child(fill)
+}
+
 /// Unified action button style used across all primary and secondary titlebars.
-/// Every button shares identical dimensions, radius, icon size, and theme-driven
-/// hover/pressed states (including the Close button).
+/// Window controls (`min`, `max`, `close`) are compact `24×24` circles; the
+/// Settings action button is a matching `24×24` rounded square (`6px` radius).
 fn titlebar_action_btn(
     id: &'static str,
     glyph: &str,
     tooltip_key: Option<&'static str>,
+    circular: bool,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -745,9 +817,10 @@ fn titlebar_action_btn(
     let hover_fg: Hsla = p.text;
     div()
         .id(id)
-        .w(px(28.))
-        .h(px(28.))
-        .rounded_full()
+        .w(px(24.))
+        .h(px(24.))
+        .when(circular, |d| d.rounded_full())
+        .when(!circular, |d| d.rounded(px(6.)))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -782,7 +855,7 @@ fn titlebar_action_btn(
             cx.stop_propagation();
             action(w, cx);
         })
-        .child(icon(glyph).size(px(14.)))
+        .child(icon(glyph).size(px(13.)))
 }
 
 fn win_btn(
@@ -791,7 +864,29 @@ fn win_btn(
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    titlebar_action_btn(id, glyph, None, p, action)
+    titlebar_action_btn(id, glyph, None, true, p, action)
+}
+
+/// Shared circular window control cluster (`min`, `max`/`restore`, `close`)
+/// reused across main, secondary, and integrated-header titlebars.
+pub(crate) fn window_controls_row(
+    w: &Window,
+    p: Palette,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let max = w.is_maximized();
+    row()
+        .gap(px(4.))
+        .pr_2()
+        .items_center()
+        .child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
+        .child(win_btn(
+            "max",
+            if max { "copy" } else { "square" },
+            p,
+            |w, _| w.zoom_window(),
+        ))
+        .child(win_btn("close", "x", p, on_close))
 }
 
 #[allow(dead_code)]
@@ -811,36 +906,32 @@ pub fn title_with_actions(
         "tb-settings-btn",
         "settings",
         Some("tip-titlebar-settings"),
+        false,
         p,
         on_settings_click,
     );
 
-    let bar =
-        TitleBar::new()
-            .bg(p.rail)
-            .border_color(p.line)
-            .rounded_tl(radii.top_left)
-            .rounded_tr(radii.top_right)
-            .pl(px(7.))
-            .window_controls(!cfg!(target_os = "linux"))
-            .child(
-                row()
-                    .gap(px(6.))
-                    .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
-                    .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
-                    .child(
-                        caption(app_version_short(), p)
-                            .text_size(px(11.))
-                            .border_1()
-                            .border_color(p.line)
-                            .rounded(px(4.))
-                            .px(px(5.))
-                            .bg(p.rail),
-                    ),
-            )
-            .child(row().gap(px(4.)).pr_2().child(settings_btn).when(
-                cfg!(target_os = "linux"),
-                |r| {
+    let bar = TitleBar::new()
+        .bg(p.rail)
+        .border_color(p.line)
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+        .pl(px(7.))
+        .window_controls(!cfg!(target_os = "linux"))
+        .child(
+            row()
+                .gap(px(6.))
+                .items_center()
+                .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
+                .child(div().font_weight(FontWeight::BOLD).child(APP_NAME)),
+        )
+        .child(
+            row()
+                .gap(px(4.))
+                .pr_2()
+                .items_center()
+                .child(settings_btn)
+                .when(cfg!(target_os = "linux"), |r| {
                     r.child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
                         .child(win_btn(
                             "max",
@@ -849,8 +940,8 @@ pub fn title_with_actions(
                             |w, _| w.zoom_window(),
                         ))
                         .child(win_btn("close", "x", p, close))
-                },
-            ));
+                }),
+        );
     div()
         .w_full()
         .when(cfg!(target_os = "windows"), |d| {
@@ -883,6 +974,7 @@ pub fn minimal_title_with_close(
                 row()
                     .gap(px(4.))
                     .pr_2()
+                    .items_center()
                     .child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
                     .child(win_btn(
                         "max",
@@ -920,23 +1012,16 @@ pub fn title_with_close(
         .child(
             row()
                 .gap(px(6.))
+                .items_center()
                 .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
-                .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
-                .child(
-                    caption(app_version_short(), p)
-                        .text_size(px(11.))
-                        .border_1()
-                        .border_color(p.line)
-                        .rounded(px(4.))
-                        .px(px(5.))
-                        .bg(p.rail),
-                ),
+                .child(div().font_weight(FontWeight::BOLD).child(APP_NAME)),
         )
         .when(cfg!(target_os = "linux"), |bar| {
             bar.child(
                 row()
                     .gap(px(4.))
                     .pr_2()
+                    .items_center()
                     .child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
                     .child(win_btn(
                         "max",
@@ -955,4 +1040,120 @@ pub fn title_with_close(
             })
         })
         .child(bar)
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    /// Collects every static SVG path referenced via `icon("...")`, `tool("...", "...")`,
+    /// `tool_plain("...", "...")`, or `"icons/....svg"` across `crates/clipx-ui/src/`
+    /// and verifies each resolves through `Assets::load` (catching missing assets and
+    /// wrong icon names before release).
+    #[::core::prelude::v1::test]
+    fn all_referenced_ui_assets_exist_in_assets_source() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let entries = std::fs::read_dir(&src_dir).expect("read clipx-ui/src");
+        let mut refs = std::collections::BTreeSet::new();
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read rs file");
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                for marker in ["icon(\"", "tool_plain(\"", "tool(\""] {
+                    let mut rest = trimmed;
+                    while let Some(pos) = rest.find(marker) {
+                        let after = &rest[pos + marker.len()..];
+                        if marker == "icon(\"" {
+                            if let Some(end) = after.find('"') {
+                                let name = &after[..end];
+                                if !name.is_empty() && !name.contains('{') {
+                                    refs.insert(format!("icons/{name}.svg"));
+                                }
+                                rest = &after[end + 1..];
+                            } else {
+                                break;
+                            }
+                        } else if let Some(comma) = after.find(", \"") {
+                            let after_comma = &after[comma + 3..];
+                            if let Some(end) = after_comma.find('"') {
+                                let name = &after_comma[..end];
+                                if !name.is_empty() && !name.contains('{') {
+                                    refs.insert(format!("icons/{name}.svg"));
+                                }
+                                rest = &after_comma[end + 1..];
+                            } else {
+                                break;
+                            }
+                        } else {
+                            rest = after;
+                        }
+                    }
+                }
+                let mut rest = trimmed;
+                while let Some(pos) = rest.find("\"icons/") {
+                    let after = &rest[pos + 1..];
+                    if let Some(end) = after.find(".svg\"") {
+                        let icon_path = &after[..end + 4];
+                        if !icon_path.contains('{') {
+                            refs.insert(icon_path.to_string());
+                        }
+                        rest = &after[end + 5..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
+        assert!(
+            !refs.is_empty(),
+            "expected to discover icon references in clipx-ui/src"
+        );
+        let mut missing = Vec::new();
+        for icon_path in &refs {
+            match Assets.load(icon_path) {
+                Ok(Some(_)) => {}
+                _ => missing.push(icon_path.clone()),
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Missing UI assets referenced in crates/clipx-ui/src: {missing:?}"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn platform_logo_colors_preserve_brand_identity() {
+        let dark = Palette::for_theme(ThemeId::DefaultDark, Some(0x112233));
+        let light = Palette::for_theme(ThemeId::DefaultLight, Some(0x445566));
+        let accent_dark: Hsla = rgb(0x112233).into();
+        let yt: Hsla = rgb(0xFF0000).into();
+        let twitch: Hsla = rgb(0x9146FF).into();
+        assert_eq!(platform_logo_color("icons/platforms/youtube.svg", dark), yt);
+        assert_ne!(
+            platform_logo_color("icons/platforms/youtube.svg", dark),
+            accent_dark
+        );
+        assert_eq!(
+            platform_logo_color("icons/platforms/twitch.svg", light),
+            twitch
+        );
+        // Monochrome brands follow foreground text color for light/dark readability.
+        assert_eq!(
+            platform_logo_color("icons/platforms/x.svg", dark),
+            dark.text
+        );
+        assert_eq!(
+            platform_logo_color("icons/platforms/tiktok.svg", light),
+            light.text
+        );
+    }
 }

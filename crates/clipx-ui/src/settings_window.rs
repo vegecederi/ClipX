@@ -10,6 +10,12 @@ pub(crate) enum SettingsCategory {
     StatusBarSub,
     Notifications,
     Downloads,
+    DownloadsGeneralSub,
+    DownloadsProfilesSub,
+    DownloadsMediaSub,
+    DownloadsMetadataSub,
+    DownloadsFileSub,
+    DownloadsBehaviorSub,
     Network,
     Advanced,
     BehaviorSub,
@@ -47,7 +53,13 @@ impl SettingsCategory {
             | Self::MetaSub
             | Self::StatusBarSub => SettingsPage::Appearance,
             Self::Notifications => SettingsPage::Notifications,
-            Self::Downloads => SettingsPage::Downloads,
+            Self::Downloads
+            | Self::DownloadsGeneralSub
+            | Self::DownloadsProfilesSub
+            | Self::DownloadsMediaSub
+            | Self::DownloadsMetadataSub
+            | Self::DownloadsFileSub
+            | Self::DownloadsBehaviorSub => SettingsPage::Downloads,
             Self::Network => SettingsPage::Network,
             Self::Advanced | Self::BehaviorSub | Self::PostProcSub | Self::ToolsSub => {
                 SettingsPage::Advanced
@@ -71,6 +83,12 @@ impl SettingsCategory {
             Self::FontsSub => 1,
             Self::MetaSub => 2,
             Self::StatusBarSub => 3,
+            Self::Downloads | Self::DownloadsGeneralSub => 0,
+            Self::DownloadsProfilesSub => 1,
+            Self::DownloadsMediaSub => 2,
+            Self::DownloadsMetadataSub => 3,
+            Self::DownloadsFileSub => 4,
+            Self::DownloadsBehaviorSub => 5,
             Self::Advanced | Self::BehaviorSub => 0,
             Self::PostProcSub => 1,
             Self::ToolsSub => 2,
@@ -97,7 +115,12 @@ impl SettingsCategory {
             (SettingsPage::About, _) => Self::AboutCreditsSub,
             (SettingsPage::General, _) => Self::General,
             (SettingsPage::Notifications, _) => Self::Notifications,
-            (SettingsPage::Downloads, _) => Self::Downloads,
+            (SettingsPage::Downloads, 0) => Self::DownloadsGeneralSub,
+            (SettingsPage::Downloads, 1) => Self::DownloadsProfilesSub,
+            (SettingsPage::Downloads, 2) => Self::DownloadsMediaSub,
+            (SettingsPage::Downloads, 3) => Self::DownloadsMetadataSub,
+            (SettingsPage::Downloads, 4) => Self::DownloadsFileSub,
+            (SettingsPage::Downloads, _) => Self::DownloadsBehaviorSub,
             (SettingsPage::Network, _) => Self::Network,
             (SettingsPage::Tools, _) => Self::Tools,
             (SettingsPage::Terminal, _) => Self::Terminal,
@@ -114,6 +137,12 @@ impl SettingsCategory {
             Self::StatusBarSub => i18n::t("settings-sub-statusbar"),
             Self::Notifications => i18n::t("settings-cat-notifications"),
             Self::Downloads => i18n::t("settings-cat-downloads"),
+            Self::DownloadsGeneralSub => i18n::t("settings-sub-downloads-general"),
+            Self::DownloadsProfilesSub => i18n::t("profile-section-profiles"),
+            Self::DownloadsMediaSub => i18n::t("profile-section-media"),
+            Self::DownloadsMetadataSub => i18n::t("profile-section-metadata"),
+            Self::DownloadsFileSub => i18n::t("profile-section-file"),
+            Self::DownloadsBehaviorSub => i18n::t("profile-section-behavior"),
             Self::Network => i18n::t("settings-cat-network"),
             Self::Advanced => i18n::t("settings-cat-advanced"),
             Self::BehaviorSub => i18n::t("settings-sub-behavior"),
@@ -141,11 +170,29 @@ impl SettingsCategory {
                 "font fonte fonts fontes typography tipografia primary secondary primaria secundaria noto sans inter jetbrains adwaita"
             }
             Self::MetaSub => {
-                "metadata metadados format resolution fps codecs bitrate size duration author platform date"
+                "metadata metadados icon icone icons icones media type tipo format resolution fps codecs bitrate size duration author platform date"
             }
             Self::StatusBarSub => "status bar barra sidebar speed velocidade",
             Self::Notifications => "notifications notificacoes",
-            Self::Downloads => "downloads folder pasta limit retry organize",
+            Self::Downloads => "downloads folder pasta limit retry organize profile perfil smart",
+            Self::DownloadsGeneralSub => {
+                "downloads general geral folder pasta limit retry auto organize behavior comportamento new novo"
+            }
+            Self::DownloadsProfilesSub => {
+                "smart download profile perfil profiles perfis active ativo manage gerenciar"
+            }
+            Self::DownloadsMediaSub => {
+                "media midia settings configuracoes format formato mp3 flac mp4 webm mkv resolution resolucao quality qualidade fps codec video audio bitrate"
+            }
+            Self::DownloadsMetadataSub => {
+                "metadata metadados post processing pos processamento embed incorporar thumbnail capa chapters capitulos subtitles legendas lang idioma"
+            }
+            Self::DownloadsFileSub => {
+                "file arquivo destination destino folder pasta organize organizar filename template modelo duplicate duplicados skip replace"
+            }
+            Self::DownloadsBehaviorSub => {
+                "download behavior comportamento priority prioridade fallback unavailable indisponivel playlist"
+            }
             Self::Network => "network rede proxy speed timeout retries",
             Self::Advanced => "advanced avancado behavior post processing tools diagnostics",
             Self::BehaviorSub => {
@@ -192,6 +239,7 @@ impl SettingsCategory {
 pub(crate) struct SettingsUiState {
     pub category: SettingsCategory,
     pub appearance_open: bool,
+    pub downloads_open: bool,
     pub advanced_open: bool,
     pub about_open: bool,
 }
@@ -201,6 +249,7 @@ impl Default for SettingsUiState {
         Self {
             category: SettingsCategory::General,
             appearance_open: false,
+            downloads_open: false,
             advanced_open: false,
             about_open: false,
         }
@@ -210,6 +259,7 @@ impl Default for SettingsUiState {
 pub(crate) struct SettingsView {
     pub category: SettingsCategory,
     pub appearance_open: bool,
+    pub downloads_open: bool,
     pub advanced_open: bool,
     pub about_open: bool,
     pub search: Entity<InputState>,
@@ -233,6 +283,7 @@ impl SettingsView {
         Self {
             category: saved.category,
             appearance_open: saved.appearance_open,
+            downloads_open: saved.downloads_open,
             advanced_open: saved.advanced_open,
             about_open: saved.about_open,
             search,
@@ -248,6 +299,7 @@ impl SettingsView {
         cx.global_mut::<AppController>().settings_ui = SettingsUiState {
             category: self.category,
             appearance_open: self.appearance_open,
+            downloads_open: self.downloads_open,
             advanced_open: self.advanced_open,
             about_open: self.about_open,
         };
@@ -258,11 +310,15 @@ impl SettingsView {
         let new_page = cat.page();
         let is_parent = matches!(
             cat,
-            SettingsCategory::Appearance | SettingsCategory::Advanced | SettingsCategory::About
+            SettingsCategory::Appearance
+                | SettingsCategory::Downloads
+                | SettingsCategory::Advanced
+                | SettingsCategory::About
         );
         if is_parent {
             match cat {
                 SettingsCategory::Appearance => self.appearance_open = !self.appearance_open,
+                SettingsCategory::Downloads => self.downloads_open = !self.downloads_open,
                 SettingsCategory::Advanced => self.advanced_open = !self.advanced_open,
                 SettingsCategory::About => self.about_open = !self.about_open,
                 _ => {}
@@ -273,6 +329,9 @@ impl SettingsView {
             }
         } else {
             self.category = cat;
+            if new_page == SettingsPage::Downloads {
+                self.downloads_open = true;
+            }
             if new_page == SettingsPage::About {
                 self.about_open = true;
             }
@@ -280,7 +339,10 @@ impl SettingsView {
                 // Pure anchor navigation within the same page — no content replacement or rebuild!
                 self.scroll_spy_ignore = true;
                 self.scroll.scroll_to_top_of_item(cat.anchor_index());
-            } else if new_page == SettingsPage::About && cat != SettingsCategory::AboutUpdatesSub {
+            } else if (new_page == SettingsPage::About && cat != SettingsCategory::AboutUpdatesSub)
+                || (new_page == SettingsPage::Downloads
+                    && cat != SettingsCategory::DownloadsGeneralSub)
+            {
                 self.scroll_spy_ignore = true;
                 self.scroll.scroll_to_top_of_item(cat.anchor_index());
             } else {
@@ -300,6 +362,7 @@ impl SettingsView {
         // `(first_item_ix, section_count)`: About skips item `0` (centered logo header card).
         let (first_ix, section_count) = match page {
             SettingsPage::Appearance => (0usize, 4usize),
+            SettingsPage::Downloads => (0usize, 6usize),
             SettingsPage::Advanced => (0usize, 3usize),
             SettingsPage::About => (1usize, 4usize),
             _ => return,
@@ -476,6 +539,46 @@ impl SettingsView {
     }
 }
 
+fn breadcrumb_segments(cat: SettingsCategory) -> Vec<SharedString> {
+    let root = SharedString::from(i18n::t("settings-title"));
+    match cat {
+        SettingsCategory::ThemeSub
+        | SettingsCategory::FontsSub
+        | SettingsCategory::MetaSub
+        | SettingsCategory::StatusBarSub => vec![
+            root,
+            SettingsCategory::Appearance.label().into(),
+            cat.label().into(),
+        ],
+        SettingsCategory::DownloadsGeneralSub
+        | SettingsCategory::DownloadsProfilesSub
+        | SettingsCategory::DownloadsMediaSub
+        | SettingsCategory::DownloadsMetadataSub
+        | SettingsCategory::DownloadsFileSub
+        | SettingsCategory::DownloadsBehaviorSub => vec![
+            root,
+            SettingsCategory::Downloads.label().into(),
+            cat.label().into(),
+        ],
+        SettingsCategory::BehaviorSub
+        | SettingsCategory::PostProcSub
+        | SettingsCategory::ToolsSub => vec![
+            root,
+            SettingsCategory::Advanced.label().into(),
+            cat.label().into(),
+        ],
+        SettingsCategory::AboutUpdatesSub
+        | SettingsCategory::AboutBuiltWithSub
+        | SettingsCategory::AboutBuildInfoSub
+        | SettingsCategory::AboutCreditsSub => vec![
+            root,
+            SettingsCategory::About.label().into(),
+            cat.label().into(),
+        ],
+        other => vec![root, other.label().into()],
+    }
+}
+
 impl Render for SettingsView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = &cx.global::<AppController>().prefs;
@@ -552,9 +655,37 @@ impl Render for SettingsView {
                 cx,
             ));
         }
-        if show(SettingsCategory::Downloads) {
-            tree =
-                tree.child(self.nav_row(SettingsCategory::Downloads, false, None, p, reduce, cx));
+        let dl_subs: Vec<SettingsCategory> = [
+            SettingsCategory::DownloadsGeneralSub,
+            SettingsCategory::DownloadsProfilesSub,
+            SettingsCategory::DownloadsMediaSub,
+            SettingsCategory::DownloadsMetadataSub,
+            SettingsCategory::DownloadsFileSub,
+            SettingsCategory::DownloadsBehaviorSub,
+        ]
+        .into_iter()
+        .filter(|&c| show(c))
+        .collect();
+        if show(SettingsCategory::Downloads) || !dl_subs.is_empty() {
+            let open = self.downloads_open || !query_lower.is_empty();
+            tree = tree.child(self.nav_row(
+                SettingsCategory::Downloads,
+                false,
+                Some(open),
+                p,
+                reduce,
+                cx,
+            ));
+            if !dl_subs.is_empty() {
+                tree = tree.child(self.animated_sub_list(
+                    "settings-sub-downloads",
+                    open,
+                    dl_subs,
+                    p,
+                    reduce,
+                    cx,
+                ));
+            }
         }
         if show(SettingsCategory::Network) {
             tree = tree.child(self.nav_row(SettingsCategory::Network, false, None, p, reduce, cx));
@@ -621,15 +752,18 @@ impl Render for SettingsView {
 
         let has_query = !self.search.read(cx).value().trim().is_empty();
         let clear_tip = i18n::t("tip-clear-search");
+        // Full-height sidebar extending to the top edge of the window (no full-width titlebar seam).
         let sidebar = col()
-            .w(px(216.))
+            .w(px(224.))
             .flex_shrink_0()
             .h_full()
             .bg(p.rail)
             .border_r_1()
             .border_color(p.line)
-            .p_3()
-            .gap_2()
+            .px_3()
+            .pt_3()
+            .pb_3()
+            .gap(px(10.))
             .child(
                 row()
                     .w_full()
@@ -638,9 +772,9 @@ impl Render for SettingsView {
                     .pl(px(8.))
                     .pr(px(4.))
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(7.))
                     .border_1()
-                    .border_color(p.line)
+                    .border_color(p.line.opacity(0.85))
                     .bg(p.bg)
                     .child(
                         icon("search")
@@ -685,6 +819,32 @@ impl Render for SettingsView {
             )
             .child(tree);
 
+        // Integrated right-pane header: dynamic breadcrumb left + circular window controls right.
+        let breadcrumb =
+            crate::panel::settings_breadcrumb(breadcrumb_segments(self.category), p, cx);
+        let header_bar = TitleBar::new()
+            .h(px(46.))
+            .bg(p.bg)
+            .border_color(p.line.opacity(0.65))
+            .rounded_tr(radii.top_right)
+            .pl(px(24.))
+            .window_controls(!cfg!(target_os = "linux"))
+            .child(breadcrumb)
+            .when(cfg!(target_os = "linux"), |bar| {
+                bar.child(window_controls_row(w, p, |w, cx| {
+                    close_settings_window(w, cx);
+                }))
+            });
+        let header = div()
+            .w_full()
+            .flex_shrink_0()
+            .when(cfg!(target_os = "windows"), |d| {
+                d.on_mouse_up(MouseButton::Right, |_, _, _| {
+                    clipx_platform::show_native_window_menu_at_cursor();
+                })
+            })
+            .child(header_bar);
+
         let content: AnyElement = if let Some(screen_entity) = self.screen.upgrade() {
             let sections =
                 screen_entity.update(cx, |s, cx| s.settings_sections(active_page, p, cx));
@@ -693,7 +853,7 @@ impl Render for SettingsView {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .h_full()
+                .w_full()
                 .relative()
                 .child(
                     col()
@@ -701,8 +861,9 @@ impl Render for SettingsView {
                         .size_full()
                         .min_w_0()
                         .px_6()
+                        .pt_2()
                         .pb_8()
-                        .gap_2()
+                        .gap_3()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
                         .on_scroll(cx.listener(|s, _, _, cx| {
@@ -722,7 +883,16 @@ impl Render for SettingsView {
                 .into_any_element()
         };
 
-        col()
+        let right_pane = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .bg(p.bg)
+            .child(header)
+            .child(content);
+
+        row()
             .relative()
             .size_full()
             .rounded(radii.top_left)
@@ -742,18 +912,8 @@ impl Render for SettingsView {
             .on_action(cx.listener(|_, _: &Dismiss, w, cx| {
                 close_settings_window(w, cx);
             }))
-            .child(minimal_title_with_close(w, p, radii, |w, cx| {
-                close_settings_window(w, cx);
-            }))
-            .child(
-                row()
-                    .w_full()
-                    .min_w_0()
-                    .flex_1()
-                    .min_h_0()
-                    .child(sidebar)
-                    .child(content),
-            )
+            .child(sidebar)
+            .child(right_pane)
             .when_some(
                 theme_reveal::overlay(theme_reveal::RevealWindowKind::Settings, cx),
                 |d, el| d.child(el),
@@ -767,18 +927,37 @@ fn resolve_scroll_spy_section(
     max_offset: f32,
     reference_y: f32,
 ) -> usize {
-    if pre_scroll_tops_rel.is_empty() {
+    let n = pre_scroll_tops_rel.len();
+    if n == 0 || max_offset <= 0.0 || offset_y <= 0.0 {
         return 0;
     }
-    // Only snap to the final section at the actual end of scroll, never merely
-    // because the last section becomes partially visible near the bottom.
-    if max_offset > 0.0 && offset_y >= max_offset - 12.0 {
-        return pre_scroll_tops_rel.len() - 1;
-    }
+    // Find the last section whose top naturally reaches `reference_y` within `[0, max_offset]`.
+    let last_reachable = pre_scroll_tops_rel
+        .iter()
+        .rposition(|&pre_top| pre_top - reference_y <= max_offset)
+        .unwrap_or(0);
+    let effective_ref = if last_reachable + 1 < n {
+        // When one or more trailing sections cannot reach `reference_y` before hitting
+        // `max_offset`, smoothly sweep the reference line down to just past the final
+        // section's top at `max_offset` so every intermediate section is visited in order
+        // without abrupt bottom snapping or skipped sub-tabs.
+        let start_off = (pre_scroll_tops_rel[last_reachable] - reference_y).max(0.0);
+        if offset_y <= start_off {
+            reference_y
+        } else {
+            let end_off = (max_offset - 8.0).max(start_off + 1.0);
+            let t = ((offset_y - start_off) / (end_off - start_off)).clamp(0.0, 1.0);
+            let last_top_at_max = pre_scroll_tops_rel[n - 1] - max_offset;
+            let target_ref = (last_top_at_max + 12.0).max(reference_y);
+            reference_y + t * (target_ref - reference_y)
+        }
+    } else {
+        reference_y
+    };
     let mut found = 0usize;
     for (ix, &pre_top) in pre_scroll_tops_rel.iter().enumerate() {
         let visual_top = pre_top - offset_y;
-        if visual_top <= reference_y {
+        if visual_top <= effective_ref {
             found = ix;
         } else {
             break;
@@ -945,6 +1124,137 @@ mod tests {
         assert_eq!(
             resolve_scroll_spy_section(&[0.0, 120.0, 260.0], 0.0, 0.0, 56.0),
             0
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_spy_tracks_all_downloads_subcategories_both_directions() {
+        use super::{SettingsCategory, SettingsPage};
+        // Pre-scroll relative tops for all 6 flat sections in SettingsPage::Downloads:
+        // General (0), Download profiles (1), Media settings (2),
+        // Metadata & post-processing (3), File & destination (4), Download behavior (5)
+        let tops = [0.0, 340.0, 500.0, 820.0, 1080.0, 1340.0];
+        let max_offset = 1060.0;
+        let ref_y = 56.0;
+
+        // Forward scroll hits every section without skipping
+        for (expected, offset) in [
+            (0, 0.0),
+            (1, 290.0),
+            (2, 450.0),
+            (3, 770.0),
+            (4, 1025.0),
+            (5, 1055.0),
+        ] {
+            assert_eq!(
+                resolve_scroll_spy_section(&tops, offset, max_offset, ref_y),
+                expected
+            );
+        }
+        // Reverse scroll hits every section back to General
+        for (expected, offset) in [(4, 1025.0), (3, 770.0), (2, 450.0), (1, 290.0), (0, 10.0)] {
+            assert_eq!(
+                resolve_scroll_spy_section(&tops, offset, max_offset, ref_y),
+                expected
+            );
+        }
+
+        // Round-trip mapping between anchors and SettingsCategory variants
+        for (ix, expected) in [
+            SettingsCategory::DownloadsGeneralSub,
+            SettingsCategory::DownloadsProfilesSub,
+            SettingsCategory::DownloadsMediaSub,
+            SettingsCategory::DownloadsMetadataSub,
+            SettingsCategory::DownloadsFileSub,
+            SettingsCategory::DownloadsBehaviorSub,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(expected.anchor_index(), ix);
+            assert_eq!(
+                SettingsCategory::from_page_anchor(SettingsPage::Downloads, ix),
+                expected
+            );
+            assert_eq!(expected.page(), SettingsPage::Downloads);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_spy_visits_all_trailing_short_sections_without_skipping() {
+        // Real-world Downloads geometry (620px Settings window, ~574px viewport):
+        // both File & destination (4) and Download behavior (5) stay below ref_y=56 at max_offset.
+        let tops = [0.0, 424.0, 604.0, 944.0, 1188.0, 1448.0];
+        let max_offset = 1098.0;
+        let ref_y = 56.0;
+
+        let mut seen = Vec::new();
+        for step in (0..=1098).step_by(20) {
+            let ix = resolve_scroll_spy_section(&tops, step as f32, max_offset, ref_y);
+            if seen.last().copied() != Some(ix) {
+                seen.push(ix);
+            }
+        }
+        let end_ix = resolve_scroll_spy_section(&tops, max_offset, max_offset, ref_y);
+        if seen.last().copied() != Some(end_ix) {
+            seen.push(end_ix);
+        }
+        assert_eq!(seen, vec![0, 1, 2, 3, 4, 5]);
+
+        // Reverse scan hits the exact reverse sequence
+        let mut rev = Vec::new();
+        for step in (0..=1098).rev().step_by(20) {
+            let ix = resolve_scroll_spy_section(&tops, step as f32, max_offset, ref_y);
+            if rev.last().copied() != Some(ix) {
+                rev.push(ix);
+            }
+        }
+        assert_eq!(rev, vec![5, 4, 3, 2, 1, 0]);
+
+        // Tall 1440p monitor (3 trailing sections stay below ref_y): still visits all 6 in order
+        let tall_max = 772.0;
+        let mut tall_seen = Vec::new();
+        for step in (0..=772).step_by(12) {
+            let ix = resolve_scroll_spy_section(&tops, step as f32, tall_max, ref_y);
+            if tall_seen.last().copied() != Some(ix) {
+                tall_seen.push(ix);
+            }
+        }
+        let tall_end = resolve_scroll_spy_section(&tops, tall_max, tall_max, ref_y);
+        if tall_seen.last().copied() != Some(tall_end) {
+            tall_seen.push(tall_end);
+        }
+        assert_eq!(tall_seen, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn breadcrumb_tracks_top_level_and_nested_categories() {
+        use super::{SettingsCategory, breadcrumb_segments};
+        assert_eq!(breadcrumb_segments(SettingsCategory::General).len(), 2);
+        assert_eq!(breadcrumb_segments(SettingsCategory::Downloads).len(), 2);
+        for sub in [
+            SettingsCategory::DownloadsGeneralSub,
+            SettingsCategory::DownloadsProfilesSub,
+            SettingsCategory::DownloadsMediaSub,
+            SettingsCategory::DownloadsMetadataSub,
+            SettingsCategory::DownloadsFileSub,
+            SettingsCategory::DownloadsBehaviorSub,
+        ] {
+            let trail = breadcrumb_segments(sub);
+            assert_eq!(trail.len(), 3);
+            assert_eq!(trail[1].as_ref(), SettingsCategory::Downloads.label());
+            assert_eq!(trail[2].as_ref(), sub.label());
+        }
+        assert_eq!(breadcrumb_segments(SettingsCategory::ThemeSub).len(), 3);
+        assert_eq!(breadcrumb_segments(SettingsCategory::FontsSub).len(), 3);
+        assert_eq!(breadcrumb_segments(SettingsCategory::PostProcSub).len(), 3);
+        assert_eq!(
+            breadcrumb_segments(SettingsCategory::AboutUpdatesSub).len(),
+            3
+        );
+        assert_eq!(
+            breadcrumb_segments(SettingsCategory::AboutCreditsSub).len(),
+            3
         );
     }
 }

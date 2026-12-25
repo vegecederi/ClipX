@@ -11,7 +11,7 @@ from unittest.mock import patch
 import release_assets as assets
 
 REPO = "vegecederi/ClipX"
-TAG = "v26.3"
+TAG = "v26.4"
 COMMIT = "a" * 40
 WORKFLOW = {"id": 42, "path": assets.WORKFLOW}
 RUN = {
@@ -47,7 +47,7 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertEqual(assets.tag_commit(REPO, TAG), COMMIT)
 
     def test_invalid_tag_rejected(self):
-        for tag in ["main", "v../../main", "--help", "v26.3/other"]:
+        for tag in ["main", "v../../main", "--help", "v26.4/other"]:
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 assets.release_names(tag)
 

@@ -4,13 +4,63 @@ use gpui_component::button::ButtonCustomVariant;
 use gpui_component::kbd::Kbd;
 use std::rc::Rc;
 
-/// Splits an embedded double-space keyboard shortcut suffix from a localized tooltip string.
-/// Example: `"Settings  Ctrl+,"` -> `("Settings", Some("Ctrl+,"))`.
+fn is_shortcut_hint(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().count() > 28 {
+        return false;
+    }
+    let upper = s.to_ascii_uppercase();
+    if upper.contains("CTRL")
+        || upper.contains("ALT")
+        || upper.contains("SHIFT")
+        || upper.contains("CMD")
+        || upper.contains("SUPER")
+        || upper.contains("META")
+        || upper.contains('+')
+    {
+        return true;
+    }
+    matches!(
+        upper.as_str(),
+        "ENTER"
+            | "ESC"
+            | "ESCAPE"
+            | "TAB"
+            | "SPACE"
+            | "DEL"
+            | "DELETE"
+            | "F1"
+            | "F2"
+            | "F3"
+            | "F4"
+            | "F5"
+            | "F6"
+            | "F7"
+            | "F8"
+            | "F9"
+            | "F10"
+            | "F11"
+            | "F12"
+    )
+}
+
+/// Splits an embedded trailing keyboard shortcut suffix from a localized tooltip string.
+/// Supports both double-space suffixes (`"Settings  Ctrl+,"`) and parenthesized hints
+/// (`"Collapse sidebar (Ctrl+B)"`) without affecting ordinary prose parentheses.
 pub fn split_tooltip_shortcut(text: &str) -> (&str, Option<&str>) {
     if let Some((label, shortcut)) = text.rsplit_once("  ") {
         let label = label.trim();
         let shortcut = shortcut.trim();
         if !label.is_empty() && !shortcut.is_empty() {
+            return (label, Some(shortcut));
+        }
+    }
+    if let Some(without_close) = text.trim_end().strip_suffix(')')
+        && let Some((label, inner)) = without_close.rsplit_once('(')
+    {
+        let label = label.trim_end();
+        let shortcut = inner.trim();
+        if !label.is_empty() && is_shortcut_hint(shortcut) {
             return (label, Some(shortcut));
         }
     }
@@ -224,6 +274,16 @@ pub fn droplist_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
         .active(ft.item_pressed_bg)
 }
 
+/// Minimalist trigger variant for Settings dropdowns: transparent at rest, subtle rounded hover.
+pub fn droplist_minimal_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(gpui::transparent_black())
+        .foreground(p.text)
+        .hover(p.hover)
+        .hover_foreground(p.text)
+        .active(p.selected)
+}
+
 type DroplistApply = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 
 /// Shared ClipX Droplist rendered via `RenderOnce` so each instance maintains keyed open state
@@ -236,6 +296,7 @@ pub struct ClipxDroplist {
     selected: Option<usize>,
     full_width: bool,
     disabled: bool,
+    minimal: bool,
     max_h: Pixels,
     p: Palette,
     apply: DroplistApply,
@@ -254,19 +315,26 @@ impl RenderOnce for ClipxDroplist {
         let label_shared: SharedString = self.label.clone().into();
         let target_rad = if is_open { std::f32::consts::PI } else { 0.0 };
 
+        let variant = if self.minimal {
+            droplist_minimal_trigger_variant(self.p, cx)
+        } else {
+            droplist_trigger_variant(self.p, cx)
+        };
         let mut trigger = Button::new(self.id)
-            .custom(droplist_trigger_variant(self.p, cx))
+            .custom(variant)
             .small()
-            .h(px(30.))
-            .rounded(px(7.))
+            .h(px(if self.minimal { 28. } else { 30. }))
+            .rounded(px(if self.minimal { 6. } else { 7. }))
             .border_1()
             .border_color(if is_open {
                 self.p.accent
+            } else if self.minimal {
+                gpui::transparent_black()
             } else {
                 ft.popup_border
             })
-            .px(px(10.))
-            .gap(px(8.))
+            .px(px(if self.minimal { 8. } else { 10. }))
+            .gap(px(if self.minimal { 6. } else { 8. }))
             .justify_between()
             .disabled(self.disabled)
             .font_family(primary_font(cx))
@@ -276,9 +344,12 @@ impl RenderOnce for ClipxDroplist {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_left()
+                    .when(self.minimal && !self.full_width, |d| d.text_right())
+                    .when(!self.minimal || self.full_width, |d| d.text_left())
                     .text_color(if self.disabled {
                         self.p.text_disabled
+                    } else if self.minimal {
+                        self.p.text_secondary
                     } else {
                         self.p.text
                     })
@@ -377,6 +448,44 @@ pub fn droplist<V: 'static>(
         selected,
         full_width,
         disabled,
+        minimal: false,
+        max_h,
+        p,
+        apply: Rc::new(move |i, w, cx| {
+            let _ = weak.update(cx, |v, cx| {
+                apply(v, i, w, cx);
+                cx.notify();
+            });
+        }),
+    }
+    .into_any_element()
+}
+
+/// Minimalist ClipX Droplist variant for Settings rows (transparent trigger at rest,
+/// right-aligned value, subtle rounded hover, crisp active border when open).
+#[allow(clippy::too_many_arguments)]
+pub fn droplist_minimal<V: 'static>(
+    id: impl Into<ElementId>,
+    label: String,
+    options: Vec<String>,
+    selected: Option<usize>,
+    full_width: bool,
+    disabled: bool,
+    max_h: Pixels,
+    p: Palette,
+    cx: &Context<V>,
+    apply: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
+    let weak = cx.weak_entity();
+    let apply = Rc::new(apply);
+    ClipxDroplist {
+        id: id.into(),
+        label,
+        options,
+        selected,
+        full_width,
+        disabled,
+        minimal: true,
         max_h,
         p,
         apply: Rc::new(move |i, w, cx| {
@@ -404,8 +513,28 @@ mod tests {
             ("Configurações", Some("Ctrl+,"))
         );
         assert_eq!(
-            split_tooltip_shortcut("Hide link bar  Ctrl+Shift+L"),
-            ("Hide link bar", Some("Ctrl+Shift+L"))
+            split_tooltip_shortcut("Toggle sidebar  Ctrl+B"),
+            ("Toggle sidebar", Some("Ctrl+B"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Collapse sidebar (Ctrl+B)"),
+            ("Collapse sidebar", Some("Ctrl+B"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Recolher barra lateral (Ctrl+B)"),
+            ("Recolher barra lateral", Some("Ctrl+B"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Expand sidebar (Ctrl+Shift+L)"),
+            ("Expand sidebar", Some("Ctrl+Shift+L"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Rename (F2)"),
+            ("Rename", Some("F2"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Preview mode (simulated data)"),
+            ("Preview mode (simulated data)", None)
         );
         assert_eq!(
             split_tooltip_shortcut("More options"),

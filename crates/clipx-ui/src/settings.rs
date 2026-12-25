@@ -46,24 +46,7 @@ impl Screen {
         };
 
         macro_rules! flat_group {
-            ($title:expr, $body:expr) => {{
-                let heading = div()
-                    .mt_4()
-                    .mb_2()
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(p.line)
-                    .font_family(secondary_font(cx))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child($title);
-                col()
-                    .flex_shrink_0()
-                    .w_full()
-                    .child(heading)
-                    .child($body(col().flex_shrink_0().w_full()))
-            }};
+            ($title:expr, $body:expr) => {{ crate::panel::settings_group($title, $body(col().flex_shrink_0()), None, p, cx) }};
         }
         macro_rules! preference {
             ($field:ident,$id:literal,$label:expr,$info:expr,$control:expr) => {
@@ -422,6 +405,13 @@ impl Screen {
                         .child(secondary_font_row)),
                     flat_group!(i18n::t("settings-sub-metadata"), |d: Div| d
                         .child(meta_toggle!(
+                            show_type_icons,
+                            "meta-type-icons",
+                            i18n::t("pref-meta-type-icons"),
+                            Some(i18n::t("pref-meta-type-icons-info")),
+                            false
+                        ))
+                        .child(meta_toggle!(
                             show_technical,
                             "meta-show",
                             i18n::t("pref-meta-show"),
@@ -519,19 +509,27 @@ impl Screen {
                             "sb-speed",
                             i18n::t("pref-sb-speed")
                         ))
-                        .child(
-                            row().pt_3().child(
-                                Button::new("reset-statusbar")
-                                    .small()
-                                    .outline()
-                                    .label(i18n::t("pref-sb-reset"))
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.prefs.status_bar = StatusBarLayout::default();
-                                        s.status_dock_seq = s.status_dock_seq.wrapping_add(1);
-                                        s.save(cx);
-                                    })),
-                            ),
-                        )),
+                        .child(Self::preference(
+                            "reset-statusbar",
+                            i18n::t("pref-sb-reset"),
+                            Some(i18n::t("pref-sb-reset-desc")),
+                            false,
+                            Button::new("reset-statusbar")
+                                .small()
+                                .outline()
+                                .rounded(px(6.))
+                                .h(px(28.))
+                                .px_3()
+                                .label(i18n::t("action-reset"))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.prefs.status_bar = StatusBarLayout::default();
+                                    s.status_dock_seq = s.status_dock_seq.wrapping_add(1);
+                                    s.save(cx);
+                                })),
+                            p,
+                            cx,
+                            |_, _, _| {},
+                        ))),
                 ]
             }
 
@@ -631,11 +629,13 @@ impl Screen {
                     i18n::t("behavior-ask"),
                     i18n::t("behavior-smart"),
                     i18n::t("behavior-custom"),
+                    i18n::t("behavior-batch"),
                 ];
                 let current_behavior = match prefs.new_download_behavior {
                     NewDownloadBehavior::Ask => i18n::t("behavior-ask"),
                     NewDownloadBehavior::Smart => i18n::t("behavior-smart"),
                     NewDownloadBehavior::Custom => i18n::t("behavior-custom"),
+                    NewDownloadBehavior::Batch => i18n::t("behavior-batch"),
                 };
                 let behavior_row = Self::preference(
                     "new-download-behavior",
@@ -651,6 +651,7 @@ impl Screen {
                             s.prefs.new_download_behavior = match i {
                                 1 => NewDownloadBehavior::Smart,
                                 2 => NewDownloadBehavior::Custom,
+                                3 => NewDownloadBehavior::Batch,
                                 _ => NewDownloadBehavior::Ask,
                             };
                         },
@@ -659,9 +660,8 @@ impl Screen {
                     cx,
                     |s, _, _| s.prefs.new_download_behavior = NewDownloadBehavior::Ask,
                 );
-                vec![flat_group!(
-                    i18n::t("settings-section-downloads"),
-                    |d: Div| d
+                let general_section =
+                    flat_group!(i18n::t("settings-sub-downloads-general"), |d: Div| d
                         .child(behavior_row)
                         .child(preference!(
                             folder,
@@ -676,27 +676,6 @@ impl Screen {
                             i18n::t("pref-limit"),
                             Some(i18n::t("pref-limit-info")),
                             [1usize, 2, 3, 4, 5, 6, 7, 8]
-                        ))
-                        .child(choice!(
-                            video,
-                            "video-format",
-                            i18n::t("pref-video-format"),
-                            None,
-                            ["mp4", "webm", "mkv"]
-                        ))
-                        .child(choice!(
-                            audio,
-                            "audio-format",
-                            i18n::t("pref-audio-format"),
-                            None,
-                            ["mp3", "m4a", "opus", "flac", "wav", "best"]
-                        ))
-                        .child(choice!(
-                            quality,
-                            "height",
-                            i18n::t("pref-height"),
-                            None,
-                            [0u32, 480, 720, 1080, 1440, 2160]
                         ))
                         .child(toggle!(
                             organize_by_type,
@@ -716,8 +695,113 @@ impl Screen {
                             i18n::t("pref-max-auto-retries"),
                             Some(i18n::t("pref-max-auto-retries-info")),
                             [1u32, 2, 3, 5, 10]
-                        ))
-                )]
+                        )));
+
+                // Anchor 1: Smart Download (5 rounded grouped containers)
+                let active_prof = prefs.active_profile().clone();
+                let profile_ids: Vec<String> = prefs
+                    .download_profiles
+                    .iter()
+                    .map(|pr| pr.id.clone())
+                    .collect();
+                let profile_labels: Vec<String> = prefs
+                    .download_profiles
+                    .iter()
+                    .map(|pr| pr.name.clone())
+                    .collect();
+                let active_idx = profile_ids.iter().position(|id| id == &active_prof.id);
+                let active_default_id = profiles::default_profile_id();
+                let active_profile_row = Self::preference(
+                    "active-profile",
+                    i18n::t("profile-active"),
+                    Some(i18n::t("profile-active-desc")),
+                    active_prof.id != active_default_id,
+                    choices(
+                        "active-profile",
+                        active_prof.name.clone(),
+                        profile_labels,
+                        cx,
+                        move |s, i, w, cx| {
+                            if let Some(id) = profile_ids.get(i).cloned() {
+                                s.prefs.active_profile_id = id;
+                                let next = s.prefs.active_profile().clone();
+                                s.sync_profile_inputs(&next, w, cx);
+                                s.save(cx);
+                                cx.refresh_windows();
+                            }
+                        },
+                    ),
+                    p,
+                    cx,
+                    move |s, w, cx| {
+                        let def_id = profiles::default_profile_id();
+                        if s.prefs.profile_by_id(&def_id).is_some() {
+                            s.prefs.active_profile_id = def_id;
+                            let next = s.prefs.active_profile().clone();
+                            s.sync_profile_inputs(&next, w, cx);
+                            cx.refresh_windows();
+                        }
+                    },
+                );
+                let _ = active_idx;
+                let manage_profiles_row = Self::preference(
+                    "manage-profiles",
+                    i18n::t("profile-manage"),
+                    Some(i18n::t("profile-manage-desc")),
+                    false,
+                    Button::new("btn-manage-profiles")
+                        .small()
+                        .outline()
+                        .rounded(px(6.))
+                        .h(px(28.))
+                        .px_3()
+                        .icon(icon("settings").size(px(13.)))
+                        .label(i18n::t("profile-manage"))
+                        .on_click(|_, _, cx| {
+                            crate::profiles_window::open_profiles_window(cx);
+                        }),
+                    p,
+                    cx,
+                    |_, _, _| {},
+                );
+                let profiles_group = flat_group!(i18n::t("profile-section-profiles"), |d: Div| d
+                    .child(active_profile_row)
+                    .child(manage_profiles_row));
+                let default_folder = if prefs.folder.as_os_str().is_empty() {
+                    clipx_platform::default_downloads_dir()
+                } else {
+                    prefs.folder.clone()
+                };
+                let config_groups = crate::profiles_window::build_profile_config_groups(
+                    crate::profiles_window::ProfileEditorSpec {
+                        id_prefix: "sd",
+                        profile: &active_prof,
+                        default_folder: &default_folder,
+                        filename_input: &self.profile_filename_input,
+                        sub_lang_input: &self.profile_sub_lang_input,
+                        mutate: std::rc::Rc::new(|s: &mut Screen, _, cx, f| {
+                            let active = s.prefs.active_profile_mut();
+                            f(active);
+                            active.sanitize();
+                            s.save(cx);
+                            cx.refresh_windows();
+                        }),
+                        pick_folder: std::rc::Rc::new(|s: &mut Screen, w, cx| {
+                            s.pick_active_profile_folder(w, cx);
+                        }),
+                        sync_text_inputs: std::rc::Rc::new(|s: &mut Screen, prof, w, cx| {
+                            s.sync_profile_inputs(prof, w, cx);
+                        }),
+                    },
+                    p,
+                    cx,
+                );
+                // Flat anchors for Scroll Spy:
+                // 0: General · 1: Download profiles · 2: Media settings
+                // 3: Metadata & post-processing · 4: File & destination · 5: Download behavior
+                let mut sections = vec![general_section, profiles_group];
+                sections.extend(config_groups);
+                sections
             }
 
             SettingsPage::Network => {
@@ -1009,12 +1093,23 @@ impl Screen {
                                 cx
                             )
                         ))
-                        .child(caption(self.versions.clone(), p).py_2())
+                        .child(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .py(px(10.))
+                                .border_b_1()
+                                .border_color(p.line.opacity(0.45))
+                                .child(caption(self.versions.clone(), p)),
+                        )
                         .child(
                             row()
                                 .flex_wrap()
                                 .gap_2()
-                                .py_2()
+                                .px_4()
+                                .py(px(11.))
+                                .border_b_1()
+                                .border_color(p.line.opacity(0.45))
                                 .child(
                                     Button::new("check-ytdlp")
                                         .small()
@@ -1079,7 +1174,18 @@ impl Screen {
                                 ),
                         )
                         .when_some(self.maintenance_msg.clone(), |d, (ok, msg)| {
-                            d.child(caption(msg, p).text_color(if ok { p.ok } else { p.bad }))
+                            d.child(
+                                div()
+                                    .px_4()
+                                    .py(px(9.))
+                                    .border_b_1()
+                                    .border_color(p.line.opacity(0.45))
+                                    .child(caption(msg, p).text_color(if ok {
+                                        p.ok
+                                    } else {
+                                        p.bad
+                                    })),
+                            )
                         })),
                 ]
             }

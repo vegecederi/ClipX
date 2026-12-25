@@ -19,6 +19,7 @@ impl Store {
             settings.folder = folder
         }
         settings.limit = settings.limit.clamp(1, 8);
+        settings.ensure_valid_profiles();
         let db = Connection::open(dir.join("history.sqlite"))?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);")?;
         // Older libraries use the job ID as their insertion order.
@@ -177,6 +178,40 @@ mod tests {
         assert!(!legacy.terminal.enabled);
         assert!(legacy.sections.general);
         assert!(!legacy.sections.advanced);
+        drop(store);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_legacy_smart_prefs_and_persists_profiles() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("clipx-profiles-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("settings.toml"),
+            "video = \"mkv\"\nquality = 2160\nembed_thumbnail = true\n",
+        )?;
+
+        let (store, mut s, _) = Store::open(dir.clone(), dir.join("downloads"))?;
+        assert!(s.profiles_migrated);
+        assert_eq!(s.active_profile_id, clipx_core::profiles::PROFILE_ID_HIGH);
+        let active = s.active_profile();
+        assert_eq!(active.output_format, "mkv");
+        assert_eq!(active.max_resolution, 2160);
+        assert!(active.embed_thumbnail);
+
+        let custom_id = s.create_profile(
+            "Podcast Audio".into(),
+            clipx_core::profiles::ProfileMediaType::Audio,
+        );
+        s.active_profile_id = custom_id.clone();
+        store.settings(&s)?;
+        drop(store);
+
+        let (store, reloaded, _) = Store::open(dir.clone(), dir.join("downloads"))?;
+        assert_eq!(reloaded.active_profile_id, custom_id);
+        assert!(reloaded.profile_by_id(&custom_id).is_some());
         drop(store);
         fs::remove_dir_all(dir)?;
         Ok(())

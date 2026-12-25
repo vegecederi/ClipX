@@ -3,15 +3,57 @@
     windows_subsystem = "windows"
 )]
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    clipx_platform::init_platform();
-    if std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--version" || arg == "-V")
-    {
-        println!("{}", clipx_core::app_version_cli());
-        return Ok(());
+use std::io::{self, Write};
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Run,
+    Version,
+    Help,
+}
+
+fn parse_cli_args(args: impl IntoIterator<Item = String>) -> CliAction {
+    for arg in args {
+        match arg.as_str() {
+            "--" => break,
+            "-h" | "--help" => return CliAction::Help,
+            "-V" | "--version" => return CliAction::Version,
+            _ => {}
+        }
     }
+    CliAction::Run
+}
+
+fn format_help_text() -> String {
+    format!(
+        "{}\nModern media download manager powered by Rust, GPUI and yt-dlp\n\nUsage:\n  clipx-app [OPTIONS]\n\nOptions:\n  -h, --help     Print this help message and exit\n  -V, --version  Print version information and exit",
+        clipx_core::app_version_cli(),
+    )
+}
+
+fn write_stdout_line(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    match writeln!(stdout, "{text}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Handle headless CLI flags before any platform, graphics, runtime, IPC, DB, or service init.
+    match parse_cli_args(std::env::args().skip(1)) {
+        CliAction::Version => {
+            write_stdout_line(&clipx_core::app_version_cli())?;
+            return Ok(());
+        }
+        CliAction::Help => {
+            write_stdout_line(&format_help_text())?;
+            return Ok(());
+        }
+        CliAction::Run => {}
+    }
+    clipx_platform::init_platform();
     tracing_subscriber::fmt::init();
     if let Ok(wait_ms) = std::env::var("CLIPX_AFTER_UPDATE") {
         // Brief grace wait so the previous instance flushes SQLite and releases IPC before relaunch.
@@ -65,4 +107,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     drop(session.instance_guard);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn cli_args_select_help_version_or_run() {
+        assert_eq!(parse_cli_args(args(&[])), CliAction::Run);
+        assert_eq!(parse_cli_args(args(&["--version"])), CliAction::Version);
+        assert_eq!(parse_cli_args(args(&["-V"])), CliAction::Version);
+        assert_eq!(parse_cli_args(args(&["--help"])), CliAction::Help);
+        assert_eq!(parse_cli_args(args(&["-h"])), CliAction::Help);
+        assert_eq!(parse_cli_args(args(&["--", "--version"])), CliAction::Run);
+        assert_eq!(
+            parse_cli_args(args(&["--unknown", "--help"])),
+            CliAction::Help
+        );
+    }
+
+    #[test]
+    fn help_text_uses_official_version_and_only_supported_flags() {
+        let help = format_help_text();
+        assert!(help.starts_with(&clipx_core::app_version_cli()));
+        assert!(help.contains("\n  -h, --help"));
+        assert!(help.contains("\n  -V, --version"));
+    }
 }

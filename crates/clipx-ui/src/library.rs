@@ -287,7 +287,6 @@ fn populate_completed_menu(
     if data.missing {
         let remove = data.weak.clone();
         let props = data.weak.clone();
-        let again = data.weak.clone();
         let url = data.url.clone();
         let copy = url.clone();
         return menu
@@ -313,12 +312,12 @@ fn populate_completed_menu(
                 m.item(
                     PopupMenuItem::new(i18n::t("ctx-download-again"))
                         .icon(icon("download").small())
-                        .on_click(move |_, w, cx| {
-                            let _ = again.update(cx, |s, cx| {
-                                s.page(Page::Downloads, w, cx);
-                                set(&s.url, url.clone(), w, cx);
-                                s.inspect(w, cx);
-                            });
+                        .on_click(move |_, _, cx| {
+                            download_window::open_unified_inspect(
+                                url.clone(),
+                                download_window::DownloadMode::Custom,
+                                cx,
+                            );
                         }),
                 )
             })
@@ -343,7 +342,6 @@ fn populate_completed_menu(
         weak: data.weak.clone(),
         p,
     };
-    let w_again = data.weak.clone();
     let w_remove = data.weak.clone();
     let w_delete = data.weak.clone();
     let u1 = data.url.clone();
@@ -438,12 +436,12 @@ fn populate_completed_menu(
             PopupMenuItem::element(move |_, _| menu_row(i18n::t("ctx-download-again"), "", p))
                 .icon(icon("download").small())
                 .accessibility_label(i18n::t("ctx-download-again"))
-                .on_click(move |_, w, cx| {
-                    let _ = w_again.update(cx, |s, cx| {
-                        s.page(Page::Downloads, w, cx);
-                        set(&s.url, u3.clone(), w, cx);
-                        s.inspect(w, cx);
-                    });
+                .on_click(move |_, _, cx| {
+                    download_window::open_unified_inspect(
+                        u3.clone(),
+                        download_window::DownloadMode::Custom,
+                        cx,
+                    );
                 }),
         )
         .separator();
@@ -1109,54 +1107,68 @@ pub(crate) fn deleted_badge(id: impl Into<ElementId>, p: Palette) -> impl IntoEl
         .child(i18n::t("state-deleted"))
 }
 
-fn job_title(job: &Job, p: Palette, badge_id: &'static str) -> Div {
+/// Shared title row for media slots across Library, History, Converter, and Compressor.
+/// Removes both the type icon and its leading spacing completely when `show_type_icon`
+/// is disabled, while preserving spacing before any trailing badge.
+pub(crate) fn media_title_row(
+    show_type_icon: bool,
+    type_icon: AnyElement,
+    title: AnyElement,
+    trailing: Option<AnyElement>,
+) -> Div {
+    let mut r = row().w_full().min_w_0().items_center();
+    if show_type_icon {
+        r = r.child(div().flex_shrink_0().mr(px(6.)).child(type_icon));
+    }
+    r = r.child(title);
+    if let Some(tr) = trailing {
+        r = r.child(div().flex_shrink_0().ml(px(6.)).child(tr));
+    }
+    r
+}
+
+fn job_title(job: &Job, p: Palette, badge_id: &'static str, show_type_icon: bool) -> Div {
     let id = job.id as usize;
     let deleted = job.availability == Availability::Deleted;
     let (badge_icon, badge_tip) = job.media_badge();
-    row()
-        .w_full()
+    let type_icon = div()
+        .id((badge_id, id))
+        .flex_shrink_0()
+        .text_color(if job.playlist { p.accent } else { p.dim })
+        .tooltip(crate::widgets::tooltip(badge_tip.clone()))
+        .child(icon(badge_icon).size(px(14.)))
+        .into_any_element();
+    let title = div()
         .min_w_0()
-        .gap(px(6.))
-        .child(
-            div()
-                .id((badge_id, id))
-                .flex_shrink_0()
-                .text_color(if job.playlist { p.accent } else { p.dim })
-                .tooltip(crate::widgets::tooltip(badge_tip.clone()))
-                .child(icon(badge_icon).size(px(14.))),
+        .truncate()
+        .font_weight(FontWeight::MEDIUM)
+        .when_else(
+            deleted,
+            |d| d.line_through().text_color(p.dim),
+            |d| d.flex_1(),
         )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .when_else(
-                    deleted,
-                    |d| d.line_through().text_color(p.dim),
-                    |d| d.flex_1(),
-                )
-                .child(job.name.clone()),
-        )
-        .when(deleted, |d| {
-            d.child(
-                row()
-                    .id(("deleted-badge", id))
-                    .flex_shrink_0()
-                    .h(px(18.))
-                    .px(px(5.))
-                    .gap(px(4.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(p.bad.opacity(0.28))
-                    .text_color(p.bad)
-                    .text_size(px(11.))
-                    .tooltip(|w, cx| {
-                        crate::widgets::ClipxTooltip::new(i18n::t("tip-deleted-file")).build(w, cx)
-                    })
-                    .child(icon("trash").size(px(11.)))
-                    .child(i18n::t("state-deleted")),
-            )
-        })
+        .child(job.name.clone())
+        .into_any_element();
+    let trailing = deleted.then(|| {
+        row()
+            .id(("deleted-badge", id))
+            .flex_shrink_0()
+            .h(px(18.))
+            .px(px(5.))
+            .gap(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(p.bad.opacity(0.28))
+            .text_color(p.bad)
+            .text_size(px(11.))
+            .tooltip(|w, cx| {
+                crate::widgets::ClipxTooltip::new(i18n::t("tip-deleted-file")).build(w, cx)
+            })
+            .child(icon("trash").size(px(11.)))
+            .child(i18n::t("state-deleted"))
+            .into_any_element()
+    });
+    media_title_row(show_type_icon, type_icon, title, trailing)
 }
 
 impl Screen {
@@ -1951,7 +1963,12 @@ impl Screen {
                 Input::new(&self.rename).small(),
             ))
         } else {
-            info = info.child(job_title(j, p, "media-badge"));
+            info = info.child(job_title(
+                j,
+                p,
+                "media-badge",
+                self.prefs.metadata.show_type_icons,
+            ));
         }
         let deleted = j.availability == Availability::Deleted;
         let meta_line = metadata_summary(j, &self.prefs.metadata);
@@ -3192,7 +3209,12 @@ impl Screen {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(job_title(j, p, "hist-badge"))
+                    .child(job_title(
+                        j,
+                        p,
+                        "hist-badge",
+                        self.prefs.metadata.show_type_icons,
+                    ))
                     .child(
                         row()
                             .gap(px(6.))
@@ -3303,9 +3325,8 @@ impl Screen {
                     self.prefs.folder.clone()
                 };
                 base_area
-                    .context_menu(move |menu, window, cx| {
+                    .context_menu(move |menu, _, _| {
                         let w1 = weak.clone();
-                        let w2 = weak.clone();
                         let w3 = weak.clone();
                         let w4 = weak.clone();
                         let w5 = weak.clone();
@@ -3313,59 +3334,22 @@ impl Screen {
                         let w7 = weak.clone();
                         let w8 = weak.clone();
                         let folder = root_folder.clone();
-                        let new_dl_submenu =
-                            gpui_component::menu::PopupMenu::build(window, cx, move |sub, _, _| {
-                                sub.min_w(px(210.))
-                                    .item(
-                                        PopupMenuItem::element(move |_, _| {
-                                            menu_row(i18n::t("action-smart-download"), "", p)
-                                        })
-                                        .icon(icon("zap").small())
-                                        .on_click(
-                                            move |_, w, cx| {
-                                                let _ =
-                                                    w1.update(cx, |s, cx| s.smart_download(w, cx));
-                                            },
-                                        ),
-                                    )
-                                    .item(
-                                        PopupMenuItem::element(move |_, _| {
-                                            menu_row(i18n::t("action-custom-download"), "", p)
-                                        })
-                                        .icon(icon("sliders-horizontal").small())
-                                        .on_click(
-                                            move |_, w, cx| {
-                                                let _ =
-                                                    w2.update(cx, |s, cx| s.custom_download(w, cx));
-                                            },
-                                        ),
-                                    )
-                                    .item(
-                                        PopupMenuItem::element(move |_, _| {
-                                            menu_row(i18n::t("action-batch-download"), "", p)
-                                        })
-                                        .icon(icon("layers").small())
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                batch_window::open_batch_window(cx);
-                                            },
-                                        ),
-                                    )
-                            });
                         menu.item(
-                            PopupMenuItem::submenu(i18n::t("action-new-download"), new_dl_submenu)
-                                .icon(icon("plus").small()),
+                            PopupMenuItem::element(move |_, _| {
+                                menu_row(i18n::t("action-new-download"), "Ctrl+N", p)
+                            })
+                            .icon(icon("plus").small())
+                            .on_click(move |_, w, cx| {
+                                let _ = w1.update(cx, |s, cx| s.new_download(w, cx));
+                            }),
                         )
                         .item(
                             PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("ctx-paste-url"), "Ctrl+N", p)
+                                menu_row(i18n::t("ctx-paste-url"), "", p)
                             })
                             .icon(icon("clipboard").small())
                             .on_click(move |_, w, cx| {
-                                let _ = w3.update(cx, |s, cx| {
-                                    focus(&s.url, w, cx);
-                                    s.paste(false, w, cx);
-                                });
+                                let _ = w3.update(cx, |s, cx| s.paste_url_to_unified(w, cx));
                             }),
                         )
                         .separator()

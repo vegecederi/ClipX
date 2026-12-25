@@ -2110,34 +2110,29 @@ impl Screen {
             .flex_1()
             .min_w_0()
             .gap(px(4.))
-            .child(
-                row()
-                    .gap(px(6.))
-                    .items_center()
+            .child(library::media_title_row(
+                self.prefs.metadata.show_type_icons,
+                icon(cmp_media_glyph(job.kind))
+                    .size(px(13.))
+                    .flex_shrink_0()
+                    .text_color(p.dim)
+                    .into_any_element(),
+                div()
                     .min_w_0()
-                    .child(
-                        icon(cmp_media_glyph(job.kind))
-                            .size(px(13.))
-                            .flex_shrink_0()
-                            .text_color(p.dim),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.5))
+                    .when_else(
+                        deleted,
+                        |d| d.line_through().text_color(p.dim),
+                        |d| d.flex_1().text_color(p.text),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(13.5))
-                            .when_else(
-                                deleted,
-                                |d| d.line_through().text_color(p.dim),
-                                |d| d.flex_1().text_color(p.text),
-                            )
-                            .child(job.source.file_name.clone()),
-                    )
-                    .when(deleted, |d| {
-                        d.child(library::deleted_badge(("cmp-deleted", id as usize), p))
-                    }),
-            )
+                    .child(job.source.file_name.clone())
+                    .into_any_element(),
+                deleted.then(|| {
+                    library::deleted_badge(("cmp-deleted", id as usize), p).into_any_element()
+                }),
+            ))
             .child(caption(format_cmp_meta(job), p).truncate())
             .child(
                 row()

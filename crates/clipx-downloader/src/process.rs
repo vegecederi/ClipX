@@ -606,9 +606,17 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
             "after_move:PLITEM:%(playlist_index)j\t%(title)j\t%(duration)j\t%(filepath)j",
         ]);
     }
+    let overwrite_flag = if matches!(
+        j.profile_snapshot.as_ref().map(|p| p.duplicate_behavior),
+        Some(clipx_core::profiles::DuplicateBehavior::Replace)
+    ) {
+        "--force-overwrites"
+    } else {
+        "--no-overwrites"
+    };
     cmd.args([
         "--no-quiet",
-        "--no-overwrites",
+        overwrite_flag,
         "--newline",
         "--progress",
         "--progress-delta",
@@ -625,7 +633,9 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
     .arg(&staging)
     .args(["-o", &template, "-f", &j.format.selector]);
     if j.format.audio {
-        let target_audio = if s.audio_codec != "Auto" && j.output == "best" {
+        let target_audio = if let Some(ref prof) = j.profile_snapshot {
+            prof.output_format.as_str()
+        } else if s.audio_codec != "Auto" && j.output == "best" {
             s.audio_codec.as_str()
         } else {
             j.output.as_str()

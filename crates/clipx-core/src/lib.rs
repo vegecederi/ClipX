@@ -1,6 +1,7 @@
 pub mod batch;
 pub mod i18n;
 pub mod native_ipc;
+pub mod profiles;
 pub mod theme;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 pub const APP_NAME: &str = "ClipX";
 pub const APP_VERSION_SEMVER: &str = env!("CARGO_PKG_VERSION");
 
-/// Formats a Cargo SemVer string (`"26.3.0"`) into the short display version (`"v26.3"`).
+/// Formats a Cargo SemVer string (`"26.4.0"`) into the short display version (`"v26.4"`).
 pub fn format_short_version(semver: &str) -> String {
     let mut parts = semver.split('.');
     match (parts.next(), parts.next()) {
@@ -20,17 +21,17 @@ pub fn format_short_version(semver: &str) -> String {
     }
 }
 
-/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.3"`.
+/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.4"`.
 pub fn app_version_short() -> String {
     format_short_version(APP_VERSION_SEMVER)
 }
 
-/// Display version string, e.g. `"v26.3"`.
+/// Display version string, e.g. `"v26.4"`.
 pub fn app_version_display() -> String {
     app_version_short()
 }
 
-/// Full CLI `--version` string, e.g. `"ClipX v26.3 (26.3.0)"`.
+/// Full CLI `--version` string, e.g. `"ClipX v26.4 (26.4.0)"`.
 pub fn app_version_cli() -> String {
     format!(
         "{APP_NAME} {} ({APP_VERSION_SEMVER})",
@@ -241,6 +242,8 @@ pub struct MetadataPrefs {
     #[serde(default = "default_true")]
     pub show_technical: bool,
     #[serde(default = "default_true")]
+    pub show_type_icons: bool,
+    #[serde(default = "default_true")]
     pub format: bool,
     #[serde(default = "default_true")]
     pub resolution: bool,
@@ -265,6 +268,7 @@ impl Default for MetadataPrefs {
     fn default() -> Self {
         Self {
             show_technical: true,
+            show_type_icons: true,
             format: true,
             resolution: true,
             fps: true,
@@ -285,6 +289,7 @@ pub enum NewDownloadBehavior {
     Ask,
     Smart,
     Custom,
+    Batch,
 }
 
 /// Per-category preferences for native OS desktop notifications.
@@ -372,8 +377,6 @@ pub struct Settings {
     pub open_on_double_click: bool,
     #[serde(default = "default_true")]
     pub open_on_enter: bool,
-    #[serde(default = "default_true")]
-    pub show_url_bar: bool,
     pub binaries: PathBuf,
     pub sidebar_collapsed: bool,
     #[serde(default = "default_true")]
@@ -422,13 +425,19 @@ pub struct Settings {
     pub audio_codec: String,
     pub ffmpeg_threads: u32,
 
-    // Downloads · Organization & Auto-Retry
+    // Downloads · Organization, Auto-Retry & Profiles
     #[serde(default = "default_true")]
     pub organize_by_type: bool,
     #[serde(default = "default_true")]
     pub auto_retry: bool,
     #[serde(default = "default_max_auto_retries")]
     pub max_auto_retries: u32,
+    #[serde(default = "profiles::builtin_profiles")]
+    pub download_profiles: Vec<profiles::DownloadProfile>,
+    #[serde(default = "profiles::default_profile_id")]
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub profiles_migrated: bool,
 
     // Advanced · Tools & diagnostics
     pub ytdlp_path: PathBuf,
@@ -458,7 +467,6 @@ impl Default for Settings {
             minimize: false,
             open_on_double_click: true,
             open_on_enter: true,
-            show_url_bar: true,
             binaries: PathBuf::new(),
             sidebar_collapsed: false,
             library_expanded: true,
@@ -492,6 +500,9 @@ impl Default for Settings {
             organize_by_type: true,
             auto_retry: true,
             max_auto_retries: default_max_auto_retries(),
+            download_profiles: profiles::builtin_profiles(),
+            active_profile_id: profiles::default_profile_id(),
+            profiles_migrated: true,
             ytdlp_path: PathBuf::new(),
             ffmpeg_path: PathBuf::new(),
             ffprobe_path: PathBuf::new(),
@@ -1114,6 +1125,8 @@ pub struct Job {
     pub error: String,
     pub file: PathBuf,
     pub meta: JobMeta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_snapshot: Option<profiles::DownloadProfile>,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Availability {
@@ -1390,6 +1403,14 @@ mod tests {
     }
 
     #[test]
+    fn metadata_prefs_defaults_show_type_icons_for_legacy_configs() {
+        assert!(MetadataPrefs::default().show_type_icons);
+        let parsed: MetadataPrefs = serde_json::from_str(r#"{"show_technical":false}"#).unwrap();
+        assert!(!parsed.show_technical);
+        assert!(parsed.show_type_icons);
+    }
+
+    #[test]
     fn hex_color_validation() {
         assert_eq!(parse_hex_color("#AAC4FF"), Some(0xAAC4FF));
         assert_eq!(parse_hex_color(" #355ece "), Some(0x355ECE));
@@ -1435,13 +1456,13 @@ mod tests {
     }
 
     #[test]
-    fn centralized_version_helpers_match_v26_3() {
+    fn centralized_version_helpers_match_v26_4() {
         assert_eq!(APP_NAME, "ClipX");
-        assert_eq!(APP_VERSION_SEMVER, "26.3.0");
-        assert_eq!(app_version_short(), "v26.3");
-        assert_eq!(app_version_display(), "v26.3");
-        assert_eq!(app_version_cli(), "ClipX v26.3 (26.3.0)");
-        assert_eq!(format_short_version("26.3.0"), "v26.3");
+        assert_eq!(APP_VERSION_SEMVER, "26.4.0");
+        assert_eq!(app_version_short(), "v26.4");
+        assert_eq!(app_version_display(), "v26.4");
+        assert_eq!(app_version_cli(), "ClipX v26.4 (26.4.0)");
+        assert_eq!(format_short_version("26.4.0"), "v26.4");
         assert_eq!(format_short_version("27.0.3"), "v27.0");
     }
 
@@ -1629,6 +1650,32 @@ mod tests {
     fn new_download_behavior_defaults_to_ask_and_playlist_files_store_items() {
         let s = Settings::default();
         assert_eq!(s.new_download_behavior, NewDownloadBehavior::Ask);
+        // Existing serialized variants and the new Batch variant must all round-trip cleanly.
+        for (json, expected) in [
+            (
+                r#"{"new_download_behavior":"Ask"}"#,
+                NewDownloadBehavior::Ask,
+            ),
+            (
+                r#"{"new_download_behavior":"Smart"}"#,
+                NewDownloadBehavior::Smart,
+            ),
+            (
+                r#"{"new_download_behavior":"Custom"}"#,
+                NewDownloadBehavior::Custom,
+            ),
+            (
+                r#"{"new_download_behavior":"Batch"}"#,
+                NewDownloadBehavior::Batch,
+            ),
+        ] {
+            let parsed: Settings = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed.new_download_behavior, expected);
+        }
+        // Legacy configs containing the removed `show_url_bar` key must still load cleanly.
+        let legacy: Settings =
+            serde_json::from_str(r#"{"show_url_bar": false, "limit": 5}"#).unwrap();
+        assert_eq!(legacy.limit, 5);
         let j = Job {
             playlist: true,
             playlist_files: vec![PlaylistDownloadedItem {

@@ -1,6 +1,6 @@
 [package]
 name="clipx-app"
-version="26.3.0"
+version="26.4.0"
 edition="2024"
 license="MIT"
 repository="https://github.com/vegecederi/ClipX"
