@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="224" height="50" viewBox="0 0 224 50" role="img" aria-label="Download ClipX">
+  <rect x="0.75" y="0.75" width="222.5" height="48.5" rx="10" fill="#2ea043" stroke="#248537" stroke-width="1.5"/>
+  <g transform="translate(29, 14)" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 2v12"/>
+    <path d="m6 9 5 5 5-5"/>
+    <path d="M3 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+  </g>
+  <text x="61" y="30.5" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="600" letter-spacing="-0.01em">Download ClipX</text>
+</svg>

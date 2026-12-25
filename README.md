@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/vegecederi/ClipX/releases/latest">
-      <img src="https://img.shields.io/badge/Download_ClipX-v26.4-355ece?style=for-the-badge&logo=github&logoColor=white" alt="Download ClipX v26.4" height="36">
+      <img src="docs/media/download-button.svg" alt="Download ClipX" width="216">
     </a>
   </p>
 
@@ -40,7 +40,9 @@
   </p>
 </div>
 
-> **Screenshot notice:** Fresh v26.4 screenshots showing the updated interface with active media, thumbnails, and the Converter/Compressor views are pending capture. The older `docs/media/preview.png` image from v26.3 is intentionally not shown here because it no longer matches the current interface.
+<p>
+  <img src="docs/media/preview.png" alt="ClipX preview" width="100%">
+</p>
 
 ---
 
@@ -92,29 +94,29 @@
 
 ## Download & Installation
 
-Pre-built **ClipX v26.4** packages bundle `yt-dlp`, `FFmpeg`, `FFprobe`, and `Deno` so you can start right away without installing extra tools.
+Pre-built ClipX packages bundle `yt-dlp`, `FFmpeg`, `FFprobe`, and `Deno` so you can start right away without installing extra tools. Always grab the latest published release from the [GitHub Releases](https://github.com/vegecederi/ClipX/releases/latest) page.
 
 | Operating system | Architecture | Package format | Download |
 | --- | --- | --- | --- |
-| Windows | `x86_64` | Installer (`.exe`) | [ClipX-26.4-windows-x64-setup.exe](https://github.com/vegecederi/ClipX/releases/download/v26.4/ClipX-26.4-windows-x64-setup.exe) |
-| Linux | `x86_64` | AppImage (`.AppImage`) | [ClipX-26.4-linux-x86_64.AppImage](https://github.com/vegecederi/ClipX/releases/download/v26.4/ClipX-26.4-linux-x86_64.AppImage) |
+| Windows | `x86_64` | Installer (`.exe`) | [Latest Windows installer](https://github.com/vegecederi/ClipX/releases/latest) |
+| Linux | `x86_64` | AppImage (`.AppImage`) | [Latest Linux AppImage](https://github.com/vegecederi/ClipX/releases/latest) |
 
-Checksums are published alongside each release in [SHA256SUMS.txt](https://github.com/vegecederi/ClipX/releases/download/v26.4/SHA256SUMS.txt). You can browse all versions on the [GitHub Releases](https://github.com/vegecederi/ClipX/releases) page.
+Checksums are published alongside each release in `SHA256SUMS.txt`. You can browse all published versions on the [GitHub Releases](https://github.com/vegecederi/ClipX/releases) page.
 
 ### Windows
 
-1. Download `ClipX-26.4-windows-x64-setup.exe` from the table above.
+1. Download the `windows-x64-setup.exe` installer from the [latest release](https://github.com/vegecederi/ClipX/releases/latest).
 2. Run the installer and follow the setup wizard.
 3. Launch **ClipX** from the Start menu or desktop shortcut.
 
 ### Linux
 
-1. Download `ClipX-26.4-linux-x86_64.AppImage` from the table above.
+1. Download the `linux-x86_64.AppImage` package from the [latest release](https://github.com/vegecederi/ClipX/releases/latest).
 2. Make the file executable and launch it:
 
 ```bash
-chmod +x ClipX-26.4-linux-x86_64.AppImage
-./ClipX-26.4-linux-x86_64.AppImage
+chmod +x ClipX-*-linux-x86_64.AppImage
+./ClipX-*-linux-x86_64.AppImage
 ```
 
 The AppImage is built on Ubuntu 24.04 (`glibc 2.39` baseline) for broad Linux desktop compatibility.
@@ -162,17 +164,9 @@ rustyard install clipx
 
 ## Screenshots
 
-Updated v26.4 screenshots are pending for the following views:
+### Main window
 
-- **Main window** (active downloads and completed items with thumbnails)
-- **Unified Download Window** (`Smart`, `Custom`, and `Batch` modes)
-- **Smart Download Profiles** (standalone profile manager window)
-- **Settings** (grouped layout with expandable categories and Scroll Spy)
-- **Converter** (local media conversion queue)
-- **Compressor** (local media compression queue)
-- **Theme Engine** (light, dark, and built-in themes)
-
-Once captured from a v26.4 desktop build, place them under `docs/media/` and reference them here as non-clickable images.
+<img src="docs/media/preview.png" alt="ClipX main window" width="100%">
 
 ---
 
@@ -211,7 +205,7 @@ ClipX is built with:
 - Headless CLI flags are available without initializing the graphical interface:
 
 ```bash
-clipx-app --version   # Prints: ClipX v26.4 (26.4.0)
+clipx-app --version   # Prints the installed ClipX version
 clipx-app --help      # Prints CLI usage information
 ```
 
