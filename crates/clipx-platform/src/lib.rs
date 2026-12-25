@@ -1205,6 +1205,12 @@ pub fn acquire_single_instance_at(
         use tokio::io::AsyncWriteExt;
         use tokio::net::windows::named_pipe::ServerOptions;
         let pipe_name = path.to_string_lossy().to_string();
+        if !pipe_name.starts_with(r"\\.\pipe\") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Windows IPC endpoint must be a named pipe path",
+            ));
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1212,6 +1218,7 @@ pub fn acquire_single_instance_at(
             .open(&pipe_name)
             && f.write_all(b"SHOW\n").is_ok()
         {
+            let _ = f.flush();
             return Ok(SingleInstance::ActivatedExisting);
         }
         let first_server = {
@@ -1294,11 +1301,20 @@ mod tests {
             .build()
             .unwrap();
         let dir = std::env::temp_dir().join(format!("clipx-ipc-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let sock = dir.join("test.sock");
+        #[cfg(unix)]
+        let sock = {
+            let _ = std::fs::create_dir_all(&dir);
+            let sock = dir.join("test.sock");
+            // Stale file before first start should be recovered cleanly.
+            std::fs::write(&sock, b"stale").unwrap();
+            sock
+        };
+        #[cfg(windows)]
+        let sock = {
+            let _ = &dir;
+            PathBuf::from(format!(r"\\.\pipe\clipx-ipc-test-{}", std::process::id()))
+        };
 
-        // Stale file before first start should be recovered cleanly.
-        std::fs::write(&sock, b"stale").unwrap();
         let first = acquire_single_instance_at(&rt, sock.clone()).unwrap();
         let (guard, rx) = match first {
             SingleInstance::Primary { guard, rx } => (guard, rx),
