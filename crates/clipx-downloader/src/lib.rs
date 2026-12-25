@@ -112,6 +112,7 @@ pub enum Request {
     DeleteFile(i64),
     MoveQueue(i64, i32),
     StartNow(i64),
+    SetPriorities(Vec<i64>, DownloadPriority),
     Rename(i64, String),
     SetThumbnail(String, PathBuf),
     FetchEntryThumb {
@@ -209,6 +210,12 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
             }
         });
     }
+    let mut wait_order = HashMap::new();
+    let mut enqueue_seq = 0u64;
+    for j in jobs.iter().rev().filter(|j| j.state == State::Queued) {
+        enqueue_seq += 1;
+        wait_order.insert(j.id, enqueue_seq);
+    }
     let worker = Worker {
         store,
         cache: dir.join("cache"),
@@ -221,6 +228,9 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
         lookup: None,
         thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         pending_refresh: std::collections::HashSet::new(),
+        wait_order,
+        wait_skips: HashMap::new(),
+        enqueue_seq,
     };
     Ok(Some(Session {
         client: Client {
@@ -233,6 +243,33 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
         instance_guard,
     }))
 }
+/// Number of dispatches ahead of a waiting job before its effective priority ages upward.
+const NORMAL_STARVATION_SKIPS: u32 = 3;
+const LOW_TO_NORMAL_SKIPS: u32 = 2;
+const LOW_TO_HIGH_SKIPS: u32 = 5;
+
+fn effective_priority_rank(priority: DownloadPriority, skips: u32) -> u8 {
+    match priority {
+        DownloadPriority::High => 2,
+        DownloadPriority::Normal => {
+            if skips >= NORMAL_STARVATION_SKIPS {
+                2
+            } else {
+                1
+            }
+        }
+        DownloadPriority::Low => {
+            if skips >= LOW_TO_HIGH_SKIPS {
+                2
+            } else if skips >= LOW_TO_NORMAL_SKIPS {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
 struct Worker {
     store: Store,
     cache: PathBuf,
@@ -245,8 +282,62 @@ struct Worker {
     lookup: Option<JoinHandle<()>>,
     thumb_sem: std::sync::Arc<tokio::sync::Semaphore>,
     pending_refresh: std::collections::HashSet<i64>,
+    wait_order: HashMap<i64, u64>,
+    wait_skips: HashMap<i64, u32>,
+    enqueue_seq: u64,
 }
 impl Worker {
+    fn mark_enqueued(&mut self, id: i64) {
+        self.enqueue_seq += 1;
+        self.wait_order.entry(id).or_insert(self.enqueue_seq);
+        self.wait_skips.entry(id).or_insert(0);
+    }
+    fn clear_wait_tracking(&mut self, id: i64) {
+        self.wait_order.remove(&id);
+        self.wait_skips.remove(&id);
+    }
+    /// Picks the next eligible pending job using priority (`High -> Normal -> Low`),
+    /// FIFO order within the same effective tier, and starvation-preventing aging.
+    fn pick_next_pending_id(&mut self) -> Option<i64> {
+        // Ensure any newly queued jobs (e.g. loaded from disk or mutated in tests) have order.
+        let missing_ids: Vec<i64> = self
+            .jobs
+            .iter()
+            .rev()
+            .filter(|j| {
+                j.state == State::Queued
+                    && !self.running.contains_key(&j.id)
+                    && !self.wait_order.contains_key(&j.id)
+            })
+            .map(|j| j.id)
+            .collect();
+        for id in missing_ids {
+            self.mark_enqueued(id);
+        }
+        let candidates: Vec<(i64, DownloadPriority, u8, u64)> = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == State::Queued && !self.running.contains_key(&j.id))
+            .map(|j| {
+                let skips = self.wait_skips.get(&j.id).copied().unwrap_or(0);
+                let eff = effective_priority_rank(j.priority, skips);
+                let seq = self.wait_order.get(&j.id).copied().unwrap_or(u64::MAX);
+                (j.id, j.priority, eff, seq)
+            })
+            .collect();
+        let (winner_id, winner_prio, _winner_eff, winner_seq) = candidates
+            .iter()
+            .copied()
+            .max_by_key(|&(_, _, eff, seq)| (eff, std::cmp::Reverse(seq)))?;
+        self.clear_wait_tracking(winner_id);
+        // Age waiting jobs that were bypassed by a newer or higher-priority dispatch.
+        for (id, prio, _, seq) in candidates {
+            if id != winner_id && (seq < winner_seq || prio < winner_prio) {
+                *self.wait_skips.entry(id).or_insert(0) += 1;
+            }
+        }
+        Some(winner_id)
+    }
     fn cancel_retry_timer(&mut self, id: i64) {
         if let Some(h) = self.retry_timers.remove(&id) {
             h.abort();
@@ -409,7 +500,6 @@ impl Worker {
             }
         }
         let state = job.state;
-        let name = job.name.clone();
         self.publish(id);
         if let Some((retry_id, delay)) = schedule_retry {
             self.cancel_retry_timer(retry_id);
@@ -419,15 +509,10 @@ impl Worker {
                 let _ = tx.send(Request::Resume(retry_id)).await;
             });
             self.retry_timers.insert(retry_id, handle.abort_handle());
-        } else if self.settings.notifications {
-            let summary = match state {
-                State::Completed => {
-                    format!("ClipX · {}", clipx_core::i18n::t("notif-completed-title"))
-                }
-                State::Failed => format!("ClipX · {}", clipx_core::i18n::t("notif-failed-title")),
-                _ => format!("ClipX · {state:?}"),
-            };
-            clipx_platform::notify(summary, name)
+        } else {
+            // Native notifications are dispatched once from the UI controller so they
+            // respect granular NotificationPrefs, focus state, and never duplicate.
+            let _ = state;
         }
     }
     async fn handle(&mut self, req: Request, next: &mut i64) {
@@ -564,7 +649,52 @@ impl Worker {
                     j.name = filename(&format!("({suffix}) {original}"));
                 }
                 self.jobs.insert(0, *j);
+                self.mark_enqueued(*next);
                 self.publish(*next)
+            }
+            Request::SetPriorities(ids, priority) => {
+                let mut changed = Vec::new();
+                for id in ids {
+                    let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+                        continue;
+                    };
+                    if job.missing()
+                        || !matches!(
+                            job.state,
+                            State::Queued
+                                | State::Downloading
+                                | State::Processing
+                                | State::Paused
+                                | State::Interrupted
+                                | State::Failed
+                                | State::Cancelled
+                        )
+                    {
+                        continue;
+                    }
+                    if job.priority != priority {
+                        job.priority = priority;
+                        let is_active = job.state.running();
+                        let name = job.name.clone();
+                        changed.push((id, is_active, name));
+                    }
+                }
+                for (id, is_active, name) in changed {
+                    self.publish(id);
+                    if is_active {
+                        let _ = self.events.try_send(Event::Terminal(TerminalChunk {
+                            session_id: id,
+                            title: name,
+                            pid: None,
+                            stream: TerminalStream::App,
+                            level: TerminalLevel::Info,
+                            replace_last: false,
+                            line: format!(
+                                "[ClipX] Priority updated to {priority:?}. Active yt-dlp process was preserved without restarting; changes apply to scheduling and subsequent retries/phases."
+                            ),
+                        }));
+                    }
+                }
             }
             Request::MoveQueue(id, _) | Request::StartNow(id) => {
                 let waiting = self
@@ -604,6 +734,19 @@ impl Worker {
                     return;
                 }
                 let order = self.jobs.iter().map(|j| j.id).collect();
+                // Rebuild wait_order to mirror the explicit queue reorder.
+                self.wait_order.clear();
+                self.wait_skips.clear();
+                let reordered_ids: Vec<i64> = self
+                    .jobs
+                    .iter()
+                    .rev()
+                    .filter(|j| j.state == State::Queued && !self.running.contains_key(&j.id))
+                    .map(|j| j.id)
+                    .collect();
+                for qid in reordered_ids {
+                    self.mark_enqueued(qid);
+                }
                 let _ = self.events.try_send(Event::Reordered(order));
             }
             Request::RemoveMissing(id) | Request::RemoveQueued(id) => {
@@ -617,6 +760,7 @@ impl Worker {
                     if let Some(h) = self.running.remove(&id) {
                         h.abort();
                     }
+                    self.clear_wait_tracking(id);
                     if let Err(e) = self.store.remove(id) {
                         self.error(e);
                         return;
@@ -735,6 +879,7 @@ impl Worker {
                         && j.state.transition(State::Paused)
                     {
                         j.retry_in_secs = None;
+                        self.clear_wait_tracking(id);
                         self.publish(id);
                     }
                 }
@@ -753,6 +898,7 @@ impl Worker {
                     {
                         j.error.clear();
                         j.retry_in_secs = None;
+                        self.mark_enqueued(id);
                         self.publish(id);
                     }
                 }
@@ -772,6 +918,7 @@ impl Worker {
                         j.error.clear();
                         j.retry_count = 0;
                         j.retry_in_secs = None;
+                        self.mark_enqueued(id);
                         self.publish(id);
                     }
                 }
@@ -839,6 +986,7 @@ impl Worker {
                             return;
                         }
                         self.jobs.remove(index);
+                        self.clear_wait_tracking(id);
                         let _ = self.events.try_send(Event::Removed(id));
                         return;
                     }
@@ -846,17 +994,20 @@ impl Worker {
                         if !job.state.transition(State::Paused) {
                             return;
                         }
+                        self.clear_wait_tracking(id);
                     }
                     Request::Cancel(_) => {
                         if !job.state.transition(State::Cancelled) {
                             return;
                         }
+                        self.clear_wait_tracking(id);
                     }
                     Request::Resume(_) => {
                         if !job.state.transition(State::Queued) {
                             return;
                         }
-                        job.error.clear()
+                        job.error.clear();
+                        self.mark_enqueued(id);
                     }
                     Request::Rename(_, raw_name) => {
                         if job.missing() {
@@ -951,15 +1102,22 @@ impl Worker {
         self.check();
         let mut next = self.jobs.iter().map(|j| j.id).max().unwrap_or_default();
         loop {
-            while tasks.len() < self.settings.limit {
-                let Some(j) = queued_jobs(&self.jobs).find(|j| !self.running.contains_key(&j.id))
-                else {
+            while self.running.len() < self.settings.limit.max(1) {
+                let Some(id) = self.pick_next_pending_id() else {
                     break;
                 };
-                // Reserve capacity without advertising a download until the
-                // process reports actual bytes or starts post-processing.
+                let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+                    continue;
+                };
+                // Immediately mark the job Processing once a worker claims it so it
+                // never appears Pending/Queued while yt-dlp is initializing or probing.
+                if job.state.transition(State::Processing) {
+                    self.publish(id);
+                }
+                let Some(j) = self.jobs.iter().find(|j| j.id == id) else {
+                    continue;
+                };
                 let mut job = j.clone();
-                let id = j.id;
                 let refresh_meta = self.pending_refresh.remove(&id);
                 let signals = signals.clone();
                 let settings = self.settings.clone();
@@ -968,20 +1126,18 @@ impl Worker {
                     tasks.spawn(async move {
                         let task = tokio::task::id();
                         if refresh_meta {
-                            if settings.terminal.enabled {
-                                let _ = signals.try_send((
-                                    task,
-                                    Event::Terminal(TerminalChunk {
-                                        session_id: id,
-                                        title: job.name.clone(),
-                                        pid: None,
-                                        stream: TerminalStream::App,
-                                        level: TerminalLevel::Info,
-                                        replace_last: false,
-                                        line: "[ClipX] Refreshing media metadata after HTTP 403 before retrying...".into(),
-                                    }),
-                                ));
-                            }
+                            let _ = signals.try_send((
+                                task,
+                                Event::Terminal(TerminalChunk {
+                                    session_id: id,
+                                    title: job.name.clone(),
+                                    pid: None,
+                                    stream: TerminalStream::App,
+                                    level: TerminalLevel::Info,
+                                    replace_last: false,
+                                    line: "[ClipX] Refreshing media metadata after HTTP 403 before retrying...".into(),
+                                }),
+                            ));
                             if let Ok(fresh) =
                                 process::inspect(&settings, job.url.clone(), None).await
                             {
@@ -1130,6 +1286,9 @@ mod tests {
             lookup: None,
             thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             pending_refresh: std::collections::HashSet::new(),
+            wait_order: HashMap::new(),
+            wait_skips: HashMap::new(),
+            enqueue_seq: 0,
         };
         let mut tasks = JoinSet::new();
         let old = tasks.spawn(async { std::future::pending::<Result<PathBuf>>().await });
@@ -1244,6 +1403,9 @@ mod tests {
             lookup: None,
             thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             pending_refresh: std::collections::HashSet::new(),
+            wait_order: HashMap::new(),
+            wait_skips: HashMap::new(),
+            enqueue_seq: 0,
         };
         let mut next = 2;
 
@@ -1384,6 +1546,9 @@ printf 'FILE:"%s"\n' "$out"
                 lookup: None,
                 thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
                 pending_refresh: Default::default(),
+                wait_order: HashMap::new(),
+                wait_skips: HashMap::new(),
+                enqueue_seq: 0,
             };
             let mut next = 0;
             for id in 1..=5 {
@@ -1410,7 +1575,10 @@ printf 'FILE:"%s"\n' "$out"
             let expected = [5, 3, 1, 2, 4];
             let (store, _, jobs) = Store::open(root.clone(), root.clone())?;
             assert_eq!(
-                queued_jobs(&jobs).map(|j| j.id).collect::<Vec<_>>(),
+                queued_jobs(&jobs)
+                    .into_iter()
+                    .map(|j| j.id)
+                    .collect::<Vec<_>>(),
                 expected
             );
             worker.store = store;
@@ -1423,7 +1591,7 @@ printf 'FILE:"%s"\n' "$out"
                 while let Ok(event) = rx.recv().await {
                     if let Event::Job(job) = event {
                         let old = states.insert(job.id, job.state);
-                        if job.state == State::Downloading && old != Some(State::Downloading) {
+                        if job.state.running() && !old.is_some_and(State::running) {
                             assert_eq!(old, Some(State::Queued));
                             started.push(job.id);
                         }
@@ -1493,6 +1661,9 @@ printf 'FILE:"%s"\n' "$out"
                 lookup: None,
                 thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
                 pending_refresh: std::collections::HashSet::new(),
+                wait_order: HashMap::new(),
+                wait_skips: HashMap::new(),
+                enqueue_seq: 0,
             }
             .run(requests),
         );
@@ -1559,6 +1730,186 @@ printf 'FILE:"%s"\n' "$out"
             }
         }
         drop(store);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn priority_scheduler_orders_and_prevents_starvation() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("clipx-prio-starve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (store, settings, _) = Store::open(root.clone(), root.clone())?;
+        let (tx, _rx_req) = async_channel::unbounded();
+        let (events, _rx) = async_channel::unbounded();
+        let mut worker = Worker {
+            store,
+            settings,
+            cache: root.clone(),
+            jobs: vec![],
+            events,
+            running: HashMap::new(),
+            retry_timers: HashMap::new(),
+            retry_tx: tx,
+            lookup: None,
+            thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            pending_refresh: std::collections::HashSet::new(),
+            wait_order: HashMap::new(),
+            wait_skips: HashMap::new(),
+            enqueue_seq: 0,
+        };
+        let mut next = 0;
+        for (name, priority) in [
+            ("low-1", DownloadPriority::Low),
+            ("normal-1", DownloadPriority::Normal),
+            ("high-1", DownloadPriority::High),
+            ("high-2", DownloadPriority::High),
+            ("normal-2", DownloadPriority::Normal),
+        ] {
+            worker
+                .handle(
+                    Request::Add(Box::new(Job {
+                        name: name.into(),
+                        folder: root.clone(),
+                        priority,
+                        ..Default::default()
+                    })),
+                    &mut next,
+                )
+                .await;
+        }
+        // Dispatch order: High FIFO (3,4). After picking 3 and 4, low-1 (1) and normal-1 (2)
+        // have each been bypassed twice (low-1 promoted to Normal, normal-1 still Normal with skips=2).
+        let first = worker.pick_next_pending_id().unwrap();
+        assert_eq!(first, 3);
+        worker
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == first)
+            .unwrap()
+            .state = State::Processing;
+        let second = worker.pick_next_pending_id().unwrap();
+        assert_eq!(second, 4);
+        worker
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == second)
+            .unwrap()
+            .state = State::Processing;
+        for i in 6..=10 {
+            worker
+                .handle(
+                    Request::Add(Box::new(Job {
+                        name: format!("high-{i}"),
+                        folder: root.clone(),
+                        priority: DownloadPriority::High,
+                        ..Default::default()
+                    })),
+                    &mut next,
+                )
+                .await;
+        }
+        let mut picked = Vec::new();
+        while let Some(id) = worker.pick_next_pending_id() {
+            worker.jobs.iter_mut().find(|j| j.id == id).unwrap().state = State::Processing;
+            picked.push(id);
+        }
+        // Both normal-1 (2) and low-1 (1) must be picked BEFORE the very last high jobs finish.
+        let low_pos = picked.iter().position(|&id| id == 1).unwrap();
+        let normal_pos = picked.iter().position(|&id| id == 2).unwrap();
+        assert!(
+            normal_pos < 4,
+            "normal job starved: picked order was {picked:?}"
+        );
+        assert!(low_pos < 6, "low job starved: picked order was {picked:?}");
+        drop(worker);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_priorities_updates_eligible_and_preserves_active_without_abort() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("clipx-set-prio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (store, settings, _) = Store::open(root.clone(), root.clone())?;
+        let (tx, _rx_req) = async_channel::unbounded();
+        let (events, rx) = async_channel::unbounded();
+        let mut worker = Worker {
+            store,
+            settings,
+            cache: root.clone(),
+            jobs: vec![
+                Job {
+                    id: 1,
+                    name: "active".into(),
+                    state: State::Downloading,
+                    priority: DownloadPriority::Normal,
+                    ..Default::default()
+                },
+                Job {
+                    id: 2,
+                    name: "pending".into(),
+                    state: State::Queued,
+                    priority: DownloadPriority::Normal,
+                    ..Default::default()
+                },
+                Job {
+                    id: 3,
+                    name: "paused".into(),
+                    state: State::Paused,
+                    priority: DownloadPriority::Normal,
+                    ..Default::default()
+                },
+                Job {
+                    id: 4,
+                    name: "done".into(),
+                    state: State::Completed,
+                    priority: DownloadPriority::Normal,
+                    ..Default::default()
+                },
+                Job {
+                    id: 5,
+                    name: "missing".into(),
+                    state: State::Failed,
+                    availability: Availability::Deleted,
+                    priority: DownloadPriority::Normal,
+                    ..Default::default()
+                },
+            ],
+            events,
+            running: HashMap::new(),
+            retry_timers: HashMap::new(),
+            retry_tx: tx,
+            lookup: None,
+            thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            pending_refresh: std::collections::HashSet::new(),
+            wait_order: HashMap::new(),
+            wait_skips: HashMap::new(),
+            enqueue_seq: 0,
+        };
+        let mut tasks = JoinSet::new();
+        let active_handle = tasks.spawn(async { std::future::pending::<Result<PathBuf>>().await });
+        worker.running.insert(1, active_handle);
+        let mut next = 5;
+        worker
+            .handle(
+                Request::SetPriorities(vec![1, 2, 3, 4, 5], DownloadPriority::High),
+                &mut next,
+            )
+            .await;
+        assert_eq!(worker.jobs[0].priority, DownloadPriority::High);
+        assert_eq!(worker.jobs[0].state, State::Downloading);
+        assert!(worker.running.contains_key(&1));
+        assert_eq!(worker.jobs[1].priority, DownloadPriority::High);
+        assert_eq!(worker.jobs[2].priority, DownloadPriority::High);
+        // Completed and deleted jobs must NOT change priority.
+        assert_eq!(worker.jobs[3].priority, DownloadPriority::Normal);
+        assert_eq!(worker.jobs[4].priority, DownloadPriority::Normal);
+        let got_note = std::iter::from_fn(|| rx.try_recv().ok()).any(
+            |ev| matches!(ev, Event::Terminal(chunk) if chunk.line.contains("without restarting")),
+        );
+        assert!(got_note);
+        tasks.shutdown().await;
+        drop(worker);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

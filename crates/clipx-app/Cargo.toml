@@ -7,6 +7,7 @@ repository="https://github.com/vegecederi/ClipX"
 
 [dependencies]
 clipx-core={path="../clipx-core"}
+clipx-compressor={path="../clipx-compressor"}
 clipx-converter={path="../clipx-converter"}
 clipx-platform={path="../clipx-platform"}
 clipx-ui={path="../clipx-ui"}

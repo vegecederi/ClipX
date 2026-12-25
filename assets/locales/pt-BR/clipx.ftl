@@ -5,7 +5,6 @@ nav-section-library = Biblioteca
 nav-section-types = Tipos
 nav-section-tools = Ferramentas
 nav-downloads = Downloads
-nav-queue = Fila
 nav-completed = Concluídos
 nav-history = Histórico
 nav-video = Vídeo
@@ -19,6 +18,8 @@ nav-settings = Configurações
 
 ## Botão dividido e ações principais
 action-new-download = Novo download
+no-link-title = Nenhum link detectado
+no-link-message = Nenhuma URL de mídia válida foi encontrada na área de transferência. Copie um link e tente novamente.
 action-smart-download = Download inteligente
 action-smart-download-desc = Baixar da área de transferência usando as preferências padrão
 action-custom-download = Download personalizado
@@ -53,7 +54,9 @@ ctx-rename = Renomear
 ctx-properties = Propriedades
 ctx-download-again = Baixar novamente
 ctx-convert-media = Converter mídia
+ctx-compress-media = Comprimir mídia
 ctx-remove-from-history = Remover do histórico
+ctx-cancel-all = Cancelar todos
 ctx-delete-file = Excluir arquivo
 ctx-delete-playlist = Excluir playlist
 ctx-delete-selected = Excluir selecionados
@@ -70,6 +73,7 @@ ctx-move-up = Mover para cima
 ctx-move-down = Mover para baixo
 ctx-view-error = Ver detalhes do erro
 ctx-view-in-terminal = Ver no Terminal
+ctx-tools = Ferramentas
 
 ## Estados de download
 status-ready = Pronto
@@ -77,9 +81,15 @@ status-downloading = Baixando
 status-completed = Concluído
 status-processing = Processando
 status-extracting = Obtendo metadados
-queue-position = Na fila · #{ $position }
-ctx-remove-queued = Remover da fila
-status-queued = Na fila
+ctx-remove-queued = Remover dos pendentes
+status-queued = Pendente
+ctx-download-priority = Prioridade do download
+priority-high = Alta
+priority-normal = Normal
+priority-low = Baixa
+priority-high-tooltip = Prioridade alta
+priority-low-tooltip = Prioridade baixa
+priority-active-note = Prioridade atualizada. Downloads ativos continuam sem reiniciar.
 status-paused = Pausado
 status-failed = Falhou
 status-cancelled = Cancelado
@@ -91,13 +101,12 @@ status-converting = Convertendo
 filter-all-media = Todas as mídias
 filter-all = Todos
 filter-active = Ativos
-filter-queued = Na fila
+filter-queued = Pendentes
 filter-completed = Concluídos
 filter-failed = Com falha
 
 ## Placeholders contextuais de pesquisa
 search-downloads = Pesquisar downloads
-search-queue = Pesquisar na fila
 search-completed = Pesquisar concluídos
 search-history = Pesquisar no histórico
 search-video = Pesquisar vídeos
@@ -118,8 +127,8 @@ active-downloads =
     }
 queued-downloads =
     { $count ->
-        [one] { $count } na fila
-       *[other] { $count } na fila
+        [one] { $count } pendente
+       *[other] { $count } pendentes
     }
 completed-files =
     { $count ->
@@ -134,7 +143,7 @@ selected-items =
 download-completed-msg = Download concluído: { $title }
 download-failed-msg = Não foi possível baixar { $title }.
 download-progress-msg = { $progress }% concluído
-download-added-msg = Adicionado à fila: { $title }
+download-added-msg = Adicionado aos downloads: { $title }
 download-duplicate-msg = Já está nos downloads: { $title }
 file-missing-msg = Arquivo não encontrado no disco: { $path }
 no-downloads-found = Nenhum download encontrado
@@ -142,8 +151,6 @@ no-downloads-found = Nenhum download encontrado
 ## Estados vazios
 empty-downloads-title = Nenhum download
 empty-downloads-desc = Seus downloads aparecerão aqui.
-empty-queue-title = Nenhum download na fila
-empty-queue-desc = Os downloads na fila aparecerão aqui.
 empty-completed-title = Nenhum download concluído
 empty-completed-desc = Os downloads concluídos aparecerão aqui.
 empty-history-title = Nenhum histórico de downloads
@@ -174,6 +181,8 @@ notif-clipboard-body = Clique em Novo download para baixar da área de transfer�
 statusbar-dock-left = Mover para a esquerda
 statusbar-dock-right = Mover para a direita
 statusbar-hide = Ocultar
+statusbar-hide-bar = Ocultar barra de status
+pref-sb-show = Mostrar barra de status
 statusbar-collapse-sidebar-tooltip = Recolher barra lateral (Ctrl+B)
 statusbar-expand-sidebar-tooltip = Expandir barra lateral (Ctrl+B)
 statusbar-settings-tooltip = Abrir Configurações
@@ -182,11 +191,6 @@ statusbar-status-tooltip = Estado do aplicativo
 
 ## Popover de notificações
 tip-titlebar-settings = Configurações  Ctrl+,
-tip-titlebar-notifications = Notificações  Ctrl+Shift+N
-notifications-title = Notificações
-notifications-clear-all = Limpar tudo
-notifications-empty-title = Nenhuma notificação
-notifications-empty-desc = Eventos de download e avisos aparecerão aqui.
 notif-event-completed = Download concluído
 notif-event-failed = Falha no download
 notif-event-warning = Aviso
@@ -257,7 +261,7 @@ pref-sb-reset = Restaurar layout da barra de status
 ## Configurações — Downloads
 pref-folder = Pasta padrão
 pref-folder-info = Pasta de destino onde os downloads concluídos serão salvos.
-pref-limit = Downloads simultâneos
+pref-limit = Máximo de downloads simultâneos
 pref-limit-info = Quantidade máxima de downloads executados ao mesmo tempo.
 pref-video-format = Formato de vídeo preferido
 pref-audio-format = Formato de áudio preferido
@@ -314,8 +318,6 @@ tool-cache-cleared = Cache de miniaturas limpo.
 tool-diag-copied = Informações de diagnóstico copiadas para a área de transferência.
 
 ## Configurações — Avançado · Terminal
-pref-terminal-enable = Ativar Terminal
-pref-terminal-enable-info = Exibe a ferramenta Terminal integrada com a saída em tempo real do yt-dlp e do FFmpeg.
 pref-terminal-autoscroll = Rolagem automática
 pref-terminal-wordwrap = Quebra de linha
 pref-terminal-scrollback = Limite de linhas do histórico
@@ -442,6 +444,23 @@ settings-search-placeholder = Pesquisar configurações...
 settings-no-results = Nenhuma configuração corresponde à pesquisa.
 settings-cat-general = Geral
 settings-cat-appearance = Aparência
+settings-cat-notifications = Notificações
+settings-section-notifications = Notificações nativas
+pref-notif-enabled = Ativar notificações nativas
+pref-notif-enabled-info = Exibe notificações do sistema operacional para operações concluídas ou com falha.
+pref-notif-downloads = Notificações de downloads
+pref-notif-downloads-info = Notifica quando downloads ou playlists forem concluídos.
+pref-notif-conversions = Notificações de conversões
+pref-notif-conversions-info = Notifica quando conversões de mídia forem concluídas.
+pref-notif-compressions = Notificações de compressões
+pref-notif-compressions-info = Notifica quando compressões de mídia forem concluídas.
+pref-notif-errors = Notificações de erros
+pref-notif-errors-info = Notifica quando um download, conversão ou compressão falhar.
+pref-notif-when-focused = Notificar com o ClipX em foco
+pref-notif-when-focused-info = Também envia notificações nativas enquanto a janela principal estiver em foco.
+notif-playlist-completed = Download de playlist concluído
+notif-batch-conv-completed = Conversão em lote concluída
+notif-batch-cmp-completed = Compressão em lote concluída
 settings-cat-downloads = Downloads
 settings-cat-network = Rede
 settings-cat-advanced = Avançado
@@ -700,8 +719,6 @@ conv-file-picker-title = Selecionar arquivos de mídia para converter
 ## Configurações — Seção Ferramentas
 settings-tools-converter-enabled = Exibir Conversor
 settings-tools-converter-enabled-desc = Mostrar a aba Conversor de mídia em Ferramentas na barra lateral
-settings-tools-terminal-enabled = Exibir Terminal
-settings-tools-terminal-enabled-desc = Mostrar o Terminal de diagnóstico integrado em Ferramentas na barra lateral
 settings-tools-output-dir = Pasta padrão de conversões
 settings-tools-output-dir-desc = Pasta de destino usada para mídias convertidas (padrão: Documentos/ClipX/Converted)
 settings-tools-accel = Modo padrão de aceleração
@@ -803,4 +820,3 @@ tip-deleted-file = Este arquivo não existe mais no disco.
 state-unavailable = Indisponível
 ctx-remove-from-list = Remover da lista
 ctx-copy-original-url = Copiar URL original
-tip-dismiss-notification = Dispensar notificação

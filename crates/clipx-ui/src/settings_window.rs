@@ -7,6 +7,7 @@ pub(crate) enum SettingsCategory {
     ThemeSub,
     MetaSub,
     StatusBarSub,
+    Notifications,
     Downloads,
     Network,
     Advanced,
@@ -22,6 +23,7 @@ pub(crate) enum SettingsCategory {
 pub(crate) enum SettingsPage {
     General,
     Appearance,
+    Notifications,
     Downloads,
     Network,
     Advanced,
@@ -37,6 +39,7 @@ impl SettingsCategory {
             Self::Appearance | Self::ThemeSub | Self::MetaSub | Self::StatusBarSub => {
                 SettingsPage::Appearance
             }
+            Self::Notifications => SettingsPage::Notifications,
             Self::Downloads => SettingsPage::Downloads,
             Self::Network => SettingsPage::Network,
             Self::Advanced | Self::BehaviorSub | Self::PostProcSub | Self::ToolsSub => {
@@ -70,6 +73,7 @@ impl SettingsCategory {
             (SettingsPage::Advanced, 1) => Self::PostProcSub,
             (SettingsPage::Advanced, _) => Self::ToolsSub,
             (SettingsPage::General, _) => Self::General,
+            (SettingsPage::Notifications, _) => Self::Notifications,
             (SettingsPage::Downloads, _) => Self::Downloads,
             (SettingsPage::Network, _) => Self::Network,
             (SettingsPage::Tools, _) => Self::Tools,
@@ -85,6 +89,7 @@ impl SettingsCategory {
             Self::ThemeSub => i18n::t("settings-sub-theme"),
             Self::MetaSub => i18n::t("settings-sub-metadata"),
             Self::StatusBarSub => i18n::t("settings-sub-statusbar"),
+            Self::Notifications => i18n::t("settings-cat-notifications"),
             Self::Downloads => i18n::t("settings-cat-downloads"),
             Self::Network => i18n::t("settings-cat-network"),
             Self::Advanced => i18n::t("settings-cat-advanced"),
@@ -102,6 +107,7 @@ impl SettingsCategory {
         match self {
             Self::General => Some("settings"),
             Self::Appearance => Some("palette"),
+            Self::Notifications => Some("bell"),
             Self::Downloads => Some("download"),
             Self::Network => Some("globe"),
             Self::Advanced => Some("sliders-horizontal"),
@@ -433,6 +439,16 @@ impl Render for SettingsView {
                 ));
             }
         }
+        if show(SettingsCategory::Notifications) {
+            tree = tree.child(self.nav_row(
+                SettingsCategory::Notifications,
+                false,
+                None,
+                p,
+                reduce,
+                cx,
+            ));
+        }
         if show(SettingsCategory::Downloads) {
             tree =
                 tree.child(self.nav_row(SettingsCategory::Downloads, false, None, p, reduce, cx));
@@ -586,6 +602,7 @@ impl Render for SettingsView {
         };
 
         col()
+            .relative()
             .size_full()
             .rounded(radii.top_left)
             .border_1()
@@ -611,6 +628,10 @@ impl Render for SettingsView {
                     .min_h_0()
                     .child(sidebar)
                     .child(content),
+            )
+            .when_some(
+                theme_reveal::overlay(theme_reveal::RevealWindowKind::Settings, cx),
+                |d, el| d.child(el),
             )
     }
 }

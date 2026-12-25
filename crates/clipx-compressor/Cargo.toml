@@ -1,0 +1,14 @@
+[package]
+name = "clipx-compressor"
+version = "26.3.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-core = { path = "../clipx-core" }
+clipx-media = { path = "../clipx-media" }
+clipx-platform = { path = "../clipx-platform" }
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }

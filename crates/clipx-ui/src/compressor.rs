@@ -1,13 +1,13 @@
 use super::*;
-use clipx_converter::{
+use clipx_compressor::{
     COMPRESS_AUDIO_BITRATES, COMPRESS_AUDIO_CODECS, COMPRESS_IMAGE_FORMATS,
     COMPRESS_IMAGE_RESOLUTIONS, COMPRESS_PRESETS, COMPRESS_SAMPLE_RATES,
     COMPRESS_VIDEO_AUDIO_CODECS, COMPRESS_VIDEO_BITRATES, COMPRESS_VIDEO_CODECS, CompressKind,
     CompressionConfig, CompressionMode, CompressorEvent, CompressorJob, CompressorRequest,
-    CompressorState, FfmpegCapabilities, RESOLUTION_OPTIONS, SizeEstimate, VIDEO_FPS_OPTIONS,
-    estimate_compressed_size, reduction_stats,
+    CompressorState, SizeEstimate, estimate_compressed_size, reduction_stats,
 };
 use clipx_core::AccelMode;
+use clipx_media::{FfmpegCapabilities, RESOLUTION_OPTIONS, VIDEO_FPS_OPTIONS};
 use gpui::ExternalPaths;
 
 pub(crate) struct CompressorUi {
@@ -315,6 +315,26 @@ impl Screen {
             self.compressor.progress_timer = None;
         } else if self.compressor.was_compressing {
             self.compressor.was_compressing = false;
+            let done_count = self
+                .compressor
+                .jobs
+                .iter()
+                .filter(|j| j.state == CompressorState::Completed)
+                .count();
+            if done_count > 1 {
+                let title = i18n::t("notif-batch-cmp-completed");
+                let body = format!("{done_count} {}", i18n::t("cmp-tab-label"));
+                dispatch_native_notification(
+                    &self.prefs,
+                    w.is_window_active(),
+                    false,
+                    "compression",
+                    title,
+                    body,
+                    None,
+                    None,
+                );
+            }
             self.compressor.progress_visible = true;
             self.compressor.progress_fading = false;
             let reduce = self.prefs.reduce;
@@ -376,19 +396,33 @@ impl Screen {
                         .iter()
                         .any(|old| old.id == job.id && old.state == CompressorState::Failed);
                 if newly_done {
-                    let item = NotificationItem::custom(
-                        NotificationKind::Completed,
-                        "cmp-notif-completed",
-                        job.source.file_name.clone(),
-                    );
-                    self.push_notification(item, cx);
+                    if self.compressor.jobs.len() <= 1 {
+                        let open_path = job.output_path.clone().filter(|p| p.exists());
+                        let open_folder = open_path
+                            .as_ref()
+                            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+                        dispatch_native_notification(
+                            &self.prefs,
+                            w.is_window_active(),
+                            false,
+                            "compression",
+                            i18n::t("cmp-notif-completed"),
+                            job.source.file_name.clone(),
+                            open_path,
+                            open_folder,
+                        );
+                    }
                 } else if newly_failed {
-                    let item = NotificationItem::custom(
-                        NotificationKind::Failed,
-                        "cmp-notif-failed",
+                    dispatch_native_notification(
+                        &self.prefs,
+                        w.is_window_active(),
+                        true,
+                        "compression",
+                        i18n::t("cmp-notif-failed"),
                         job.source.file_name.clone(),
+                        None,
+                        None,
                     );
-                    self.push_notification(item, cx);
                 }
                 if let Some(old) = self.compressor.jobs.iter_mut().find(|j| j.id == job.id) {
                     if job.source.thumbnail_path.is_none() && old.source.thumbnail_path.is_some() {
@@ -438,25 +472,9 @@ impl Screen {
                 }
             }
             CompressorEvent::Notice {
-                is_warning,
+                is_warning: _,
                 message,
             } => {
-                self.push_notification(
-                    NotificationItem::custom(
-                        if is_warning {
-                            NotificationKind::Warning
-                        } else {
-                            NotificationKind::Info
-                        },
-                        if is_warning {
-                            "notif-event-warning"
-                        } else {
-                            "notif-event-info"
-                        },
-                        message.clone(),
-                    ),
-                    cx,
-                );
                 self.notice = Some(message);
             }
             CompressorEvent::Error(e) => {
@@ -489,7 +507,7 @@ impl Screen {
                 };
                 let max_lines = self.prefs.terminal.scrollback_limit;
                 self.terminal.push(chunk, max_lines);
-                if self.page != Page::Terminal && self.prefs.terminal.enabled {
+                if self.page != Page::Terminal {
                     self.terminal_unread = true;
                 }
             }
@@ -497,14 +515,36 @@ impl Screen {
         cx.notify();
     }
 
-    fn add_files_to_compressor(&mut self, paths: Vec<PathBuf>) {
-        let valid: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
-        if valid.is_empty() {
-            return;
+    pub(crate) fn add_files_to_compressor(
+        &mut self,
+        paths: Vec<PathBuf>,
+        navigate: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut to_add = Vec::new();
+        let mut existing_id = None;
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            if let Some(found) = self.compressor.jobs.iter().find(|j| j.source.path == path) {
+                existing_id.get_or_insert(found.id);
+                continue;
+            }
+            to_add.push(path);
         }
-        let out = self.compressor.default_output_dir.clone();
-        self.compressor
-            .send(CompressorRequest::AddFiles(valid, out));
+        if !to_add.is_empty() {
+            let out = self.compressor.default_output_dir.clone();
+            self.compressor
+                .send(CompressorRequest::AddFiles(to_add, out));
+        } else if let Some(id) = existing_id {
+            self.compressor.selected = Some(id);
+        }
+        if navigate {
+            self.page(Page::Compressor, w, cx);
+        }
+        cx.notify();
     }
 
     fn pick_compressor_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -520,8 +560,8 @@ impl Screen {
         );
         cx.spawn_in(w, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = prompt.recv().await {
-                let _ = this.update(cx, |s, cx| {
-                    s.add_files_to_compressor(paths);
+                let _ = this.update_in(cx, |s, w, cx| {
+                    s.add_files_to_compressor(paths, false, w, cx);
                     cx.notify();
                 });
             }
@@ -642,9 +682,9 @@ impl Screen {
                     cx.notify();
                 }
             }))
-            .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+            .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, cx| {
                 s.compressor.drag_active = false;
-                s.add_files_to_compressor(paths.paths().to_vec());
+                s.add_files_to_compressor(paths.paths().to_vec(), false, w, cx);
                 cx.notify();
             }))
             .child(
@@ -778,9 +818,9 @@ impl Screen {
                         .border_1()
                         .border_color(p.line)
                         .overflow_hidden()
-                        .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                        .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, cx| {
                             s.compressor.drag_active = false;
-                            s.add_files_to_compressor(paths.paths().to_vec());
+                            s.add_files_to_compressor(paths.paths().to_vec(), false, w, cx);
                             cx.notify();
                         }))
                         .children(rows),
@@ -1995,8 +2035,9 @@ impl Screen {
             p,
         });
         let menu_ctx = menu_data.clone();
+        let btn_variant = slot_action_variant(p, cx);
         let more_btn = Button::new(("cmp-more-btn", id as usize))
-            .ghost()
+            .custom(btn_variant)
             .size(px(30.))
             .rounded(px(7.))
             .icon(icon("ellipsis").size(px(16.)))
@@ -2009,7 +2050,7 @@ impl Screen {
             if let Some(path) = out_path {
                 actions = actions.child(
                     Button::new(("cmp-open", id as usize))
-                        .ghost()
+                        .custom(btn_variant)
                         .size(px(30.))
                         .rounded(px(7.))
                         .icon(icon("play").size(px(15.)))
@@ -2019,7 +2060,7 @@ impl Screen {
             }
             actions = actions.child(
                 Button::new(("cmp-dir", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("folder-open").size(px(15.)))
@@ -2030,7 +2071,7 @@ impl Screen {
         {
             actions = actions.child(
                 Button::new(("cmp-retry", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("rotate-cw").size(px(15.)))
@@ -2042,7 +2083,7 @@ impl Screen {
         } else if state.is_active() {
             actions = actions.child(
                 Button::new(("cmp-cancel", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("circle-stop").size(px(15.)))
@@ -2054,7 +2095,7 @@ impl Screen {
         } else {
             actions = actions.child(
                 Button::new(("cmp-remove", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("x").size(px(15.)))

@@ -8,8 +8,10 @@ repository="https://github.com/vegecederi/ClipX"
 [dependencies]
 futures-lite = "2"
 clipx-core={path="../clipx-core"}
+clipx-compressor={path="../clipx-compressor"}
 clipx-converter={path="../clipx-converter"}
 clipx-downloader={path="../clipx-downloader"}
+clipx-media={path="../clipx-media"}
 clipx-platform={path="../clipx-platform"}
 gpui="0.3"
 gpui-component="1.1"
@@ -17,6 +19,7 @@ gpui-kit-assets={version="1.1", features=['bundled']}
 gpui_platform={version="0.3", features=['wayland', 'x11', 'font-kit']}
 async-channel="2"
 anyhow="1"
+tracing="0.1"
 gpui-base={version="1.1",default-features=false,features=["gpui-pre"]}
 
 [target.'cfg(target_os="linux")'.dependencies]

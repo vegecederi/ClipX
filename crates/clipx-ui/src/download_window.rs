@@ -1149,6 +1149,7 @@ impl Render for NewDownloadView {
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(w);
 
         col()
+            .relative()
             .size_full()
             .rounded(radii.top_left)
             .border_1()
@@ -1247,6 +1248,10 @@ impl Render for NewDownloadView {
                                     .on_click(cx.listener(|v, _, w, cx| v.advance(w, cx))),
                             ),
                     ),
+            )
+            .when_some(
+                theme_reveal::overlay(theme_reveal::RevealWindowKind::Secondary, cx),
+                |d, el| d.child(el),
             )
     }
 }

@@ -1,8 +1,8 @@
-use crate::engine::{ProgressUpdate, parse_ffmpeg_progress_line};
-use crate::probe::{
-    FfmpegCapabilities, SourceMediaInfo, detect_capabilities, extract_thumbnail, probe_media,
+use clipx_core::{AccelMode, Availability, Settings, filename};
+use clipx_media::{
+    FfmpegCapabilities, ProgressUpdate, SourceMediaInfo, detect_capabilities, extract_thumbnail,
+    ffmpeg, finalize_temp_file, parse_ffmpeg_progress_line, probe_media,
 };
-use clipx_core::{AccelMode, Availability, Settings};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -471,28 +471,15 @@ pub struct CompressorClient {
     pub rx: async_channel::Receiver<CompressorEvent>,
 }
 
-fn sanitize_filename_stem(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
-            _ => c,
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "compressed".into()
-    } else {
-        trimmed.into()
-    }
-}
-
 pub fn resolve_compressed_output_path(source: &Path, output_dir: &Path, ext: &str) -> PathBuf {
-    let stem = source
+    let raw_stem = source
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "media".into());
-    let safe_stem = sanitize_filename_stem(&stem);
+    let safe_stem = {
+        let f = filename(&raw_stem);
+        if f.is_empty() { "compressed".into() } else { f }
+    };
     let safe_ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let mut candidate = output_dir.join(format!("{safe_stem}-compressed.{safe_ext}"));
     let mut n = 2usize;
@@ -509,8 +496,7 @@ pub fn build_compress_temp_path(
     attempt: u32,
     ext: &str,
 ) -> PathBuf {
-    let safe_ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    output_dir.join(format!(".clipx-cmp-{job_id}-{attempt}.{safe_ext}"))
+    ffmpeg::build_temp_path("clipx-cmp", output_dir, job_id, attempt, ext)
 }
 
 fn pick_sw_video_encoder(family: &str, caps: &FfmpegCapabilities) -> &'static str {
@@ -707,30 +693,7 @@ pub fn build_compress_args(
                 args.push("-b:v".into());
                 args.push(config.video_bitrate.clone());
             } else if let Some(crf) = config.video_crf {
-                let q = crf.clamp(0, 51).to_string();
-                if venc.ends_with("_nvenc") {
-                    args.push("-cq".into());
-                    args.push(q);
-                } else if venc.ends_with("_qsv") {
-                    args.push("-global_quality".into());
-                    args.push(q);
-                } else if venc.ends_with("_vaapi") {
-                    args.push("-qp".into());
-                    args.push(q);
-                } else if venc.ends_with("_amf") {
-                    args.push("-qp_i".into());
-                    args.push(q.clone());
-                    args.push("-qp_p".into());
-                    args.push(q);
-                } else if venc == "libvpx-vp9" || venc == "libaom-av1" {
-                    args.push("-crf".into());
-                    args.push(q);
-                    args.push("-b:v".into());
-                    args.push("0".into());
-                } else if matches!(venc.as_str(), "libx264" | "libx265" | "libsvtav1") {
-                    args.push("-crf".into());
-                    args.push(q);
-                }
+                ffmpeg::push_video_quality_args(&mut args, &venc, crf);
             }
 
             if !is_vaapi
@@ -1102,17 +1065,8 @@ async fn run_single_compression(
         match status {
             Ok(s) if s.success() => {
                 let final_path = resolve_compressed_output_path(&source.path, &out_dir, &out_ext);
-                if let Err(e) = tokio::fs::rename(&temp_path, &final_path).await {
-                    if let Err(ce) = tokio::fs::copy(&temp_path, &final_path).await {
-                        let _ = tokio::fs::remove_file(&temp_path).await;
-                        return (
-                            job_id,
-                            Err(format!("Failed to save output: {e} / {ce}")),
-                            fell_back,
-                            chosen_enc,
-                        );
-                    }
-                    let _ = tokio::fs::remove_file(&temp_path).await;
+                if let Err(msg) = finalize_temp_file(&temp_path, &final_path).await {
+                    return (job_id, Err(msg), fell_back, chosen_enc);
                 }
                 let final_size = tokio::fs::metadata(&final_path)
                     .await

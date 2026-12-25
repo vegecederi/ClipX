@@ -1,9 +1,10 @@
-use clipx_converter::{
+use clipx_compressor::{
     CompressKind, CompressionConfig, CompressionMode, CompressorEvent, CompressorRequest,
     CompressorState, SizeEstimate, build_compress_args, estimate_compressed_size, reduction_stats,
     resolve_compressed_output_path, start_compressor,
 };
 use clipx_core::{AccelMode, Settings};
+use clipx_media::{FfmpegCapabilities, SourceMediaInfo};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -122,8 +123,8 @@ async fn wait_finished(
     rx: &async_channel::Receiver<CompressorEvent>,
     expected: usize,
     timeout: Duration,
-) -> Vec<clipx_converter::CompressorJob> {
-    let mut latest = std::collections::HashMap::<i64, clipx_converter::CompressorJob>::new();
+) -> Vec<clipx_compressor::CompressorJob> {
+    let mut latest = std::collections::HashMap::<i64, clipx_compressor::CompressorJob>::new();
     let deadline = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
@@ -154,7 +155,7 @@ async fn wait_finished(
 
 #[test]
 fn size_estimate_and_conflict_avoidance_unit() {
-    let src = clipx_converter::SourceMediaInfo {
+    let src = SourceMediaInfo {
         path: PathBuf::from("/tmp/clip.mp4"),
         ext: "mp4".into(),
         has_video: true,
@@ -208,7 +209,7 @@ fn size_estimate_and_conflict_avoidance_unit() {
     assert!(p2.file_name().unwrap().to_string_lossy().contains("(2)"));
     let _ = std::fs::remove_dir_all(&dir);
 
-    let caps = clipx_converter::FfmpegCapabilities::default();
+    let caps = FfmpegCapabilities::default();
     let (args, _, _) = build_compress_args(&src, &p2, &br_cfg, &caps, true);
     assert!(args.iter().any(|a| a == "/tmp/clip.mp4"));
 }

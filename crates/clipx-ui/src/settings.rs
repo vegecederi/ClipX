@@ -1,5 +1,6 @@
 use super::*;
 use crate::{panel::choices, settings_window::SettingsPage};
+use gpui_component::switch::Switch;
 
 impl Screen {
     #[allow(dead_code)]
@@ -8,6 +9,7 @@ impl Screen {
         for page in [
             SettingsPage::General,
             SettingsPage::Appearance,
+            SettingsPage::Notifications,
             SettingsPage::Downloads,
             SettingsPage::Network,
             SettingsPage::Advanced,
@@ -279,7 +281,7 @@ impl Screen {
                     i18n::t("pref-theme"),
                     None,
                     current_pref != default_pref,
-                    choices(
+                    theme_reveal::track_theme_selector_anchor(choices(
                         "theme",
                         theme_current,
                         theme_labels,
@@ -296,7 +298,8 @@ impl Screen {
                             }
                             s.save(cx);
                         },
-                    ),
+                    ))
+                    .into_any_element(),
                     p,
                     cx,
                     |s, w, cx| {
@@ -422,6 +425,11 @@ impl Screen {
                         ))),
                     flat_group!(i18n::t("settings-sub-statusbar"), |d: Div| d
                         .child(status_vis_toggle!(
+                            show_bar,
+                            "sb-show-bar",
+                            i18n::t("pref-sb-show")
+                        ))
+                        .child(status_vis_toggle!(
                             show_sidebar,
                             "sb-sidebar",
                             i18n::t("pref-sb-sidebar")
@@ -450,6 +458,97 @@ impl Screen {
                             ),
                         )),
                 ]
+            }
+
+            SettingsPage::Notifications => {
+                let np = &prefs.notification_prefs;
+                let nd = &defaults.notification_prefs;
+                let master_enabled = np.enabled && prefs.notifications;
+                macro_rules! notif_toggle {
+                    ($field:ident, $id:literal, $label:expr, $info:expr, $disabled:expr) => {{
+                        let cur = np.$field;
+                        let def = nd.$field;
+                        let disabled = $disabled;
+                        Self::preference(
+                            $id,
+                            $label,
+                            $info,
+                            cur != def,
+                            Switch::new($id)
+                                .checked(cur)
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |s, checked: &bool, _, cx| {
+                                    s.prefs.notification_prefs.$field = *checked;
+                                    s.save(cx);
+                                })),
+                            p,
+                            cx,
+                            move |s, _, _| {
+                                s.prefs.notification_prefs.$field = def;
+                            },
+                        )
+                    }};
+                }
+                let master_row = Self::preference(
+                    "notif-enabled",
+                    i18n::t("pref-notif-enabled"),
+                    Some(i18n::t("pref-notif-enabled-info")),
+                    master_enabled != nd.enabled,
+                    Switch::new("notif-enabled")
+                        .checked(master_enabled)
+                        .on_click(cx.listener(|s, checked: &bool, _, cx| {
+                            s.prefs.notifications = *checked;
+                            s.prefs.notification_prefs.enabled = *checked;
+                            s.save(cx);
+                        })),
+                    p,
+                    cx,
+                    |s, _, _| {
+                        s.prefs.notifications = true;
+                        s.prefs.notification_prefs.enabled = true;
+                    },
+                );
+                let sub_disabled = !master_enabled;
+                vec![flat_group!(
+                    i18n::t("settings-section-notifications"),
+                    |d: Div| d
+                        .child(master_row)
+                        .child(notif_toggle!(
+                            downloads,
+                            "notif-downloads",
+                            i18n::t("pref-notif-downloads"),
+                            Some(i18n::t("pref-notif-downloads-info")),
+                            sub_disabled
+                        ))
+                        .child(notif_toggle!(
+                            conversions,
+                            "notif-conversions",
+                            i18n::t("pref-notif-conversions"),
+                            Some(i18n::t("pref-notif-conversions-info")),
+                            sub_disabled
+                        ))
+                        .child(notif_toggle!(
+                            compressions,
+                            "notif-compressions",
+                            i18n::t("pref-notif-compressions"),
+                            Some(i18n::t("pref-notif-compressions-info")),
+                            sub_disabled
+                        ))
+                        .child(notif_toggle!(
+                            errors,
+                            "notif-errors",
+                            i18n::t("pref-notif-errors"),
+                            Some(i18n::t("pref-notif-errors-info")),
+                            sub_disabled
+                        ))
+                        .child(notif_toggle!(
+                            when_focused,
+                            "notif-when-focused",
+                            i18n::t("pref-notif-when-focused"),
+                            Some(i18n::t("pref-notif-when-focused-info")),
+                            sub_disabled
+                        ))
+                )]
             }
 
             SettingsPage::Downloads => {
@@ -911,7 +1010,6 @@ impl Screen {
 
             SettingsPage::Tools => {
                 let conv_lbl = i18n::t("settings-tools-converter-enabled");
-                let term_lbl = i18n::t("settings-tools-terminal-enabled");
                 let cur_out = if prefs.converter.output_dir.as_os_str().is_empty() {
                     clipx_platform::default_converted_dir()
                         .display()
@@ -1016,34 +1114,6 @@ impl Screen {
                         |s, _, _| s.prefs.converter.enabled = true,
                     ))
                     .child(Self::preference(
-                        "tools-terminal-enabled",
-                        term_lbl.clone(),
-                        Some(i18n::t("settings-tools-terminal-enabled-desc")),
-                        prefs.terminal.enabled != defaults.terminal.enabled,
-                        gpui_component::switch::Switch::new("switch-tools-terminal")
-                            .checked(prefs.terminal.enabled)
-                            .color(p.accent)
-                            .accessibility_label(term_lbl)
-                            .tab_stop(true)
-                            .on_change(cx.listener(|s, v: &bool, w, cx| {
-                                if *v {
-                                    s.confirm_enable_terminal(None, w, cx);
-                                } else {
-                                    s.prefs.terminal.enabled = false;
-                                    if !s.prefs.terminal.preserve_session_logs {
-                                        s.terminal.clear(None);
-                                    }
-                                    if s.page == Page::Terminal {
-                                        s.page(Page::Downloads, w, cx);
-                                    }
-                                    s.save(cx);
-                                }
-                            })),
-                        p,
-                        cx,
-                        |s, _, _| s.prefs.terminal.enabled = false,
-                    ))
-                    .child(Self::preference(
                         "tools-output-dir",
                         i18n::t("settings-tools-output-dir"),
                         Some(i18n::t("settings-tools-output-dir-desc")),
@@ -1137,40 +1207,6 @@ impl Screen {
             }
 
             SettingsPage::Terminal => {
-                let term_enable_lbl = i18n::t("pref-terminal-enable");
-                let term_enable_row = Self::preference(
-                    "enable-terminal",
-                    term_enable_lbl.clone(),
-                    Some(i18n::t("pref-terminal-enable-info")),
-                    prefs.terminal.enabled != defaults.terminal.enabled,
-                    gpui_component::switch::Switch::new("switch-enable-terminal")
-                        .checked(prefs.terminal.enabled)
-                        .color(p.accent)
-                        .accessibility_label(term_enable_lbl)
-                        .tab_stop(true)
-                        .on_change(cx.listener(|s, value: &bool, w, cx| {
-                            if *value {
-                                s.confirm_enable_terminal(None, w, cx);
-                            } else {
-                                s.prefs.terminal.enabled = false;
-                                if !s.prefs.terminal.preserve_session_logs {
-                                    s.terminal.clear(None);
-                                }
-                                if s.page == Page::Terminal {
-                                    s.page(Page::Downloads, w, cx);
-                                }
-                                s.save(cx);
-                            }
-                        })),
-                    p,
-                    cx,
-                    |s, w, cx| {
-                        s.prefs.terminal.enabled = false;
-                        if s.page == Page::Terminal {
-                            s.page(Page::Downloads, w, cx);
-                        }
-                    },
-                );
                 let term_autoscroll_lbl = i18n::t("pref-terminal-autoscroll");
                 let term_autoscroll_row = Self::preference(
                     "term-autoscroll",
@@ -1273,7 +1309,6 @@ impl Screen {
                     |s, _, _| s.prefs.terminal.font_size = 12,
                 );
                 vec![flat_group!(i18n::t("settings-sub-terminal"), |d: Div| d
-                    .child(term_enable_row)
                     .child(toggle!(
                         verbose_logging,
                         "verbose-logging",

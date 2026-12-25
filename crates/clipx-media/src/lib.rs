@@ -1,3 +1,14 @@
+pub mod ffmpeg;
+pub mod formats;
+pub mod probe;
+
+pub use ffmpeg::{ProgressUpdate, finalize_temp_file, parse_ffmpeg_progress_line};
+pub use formats::{MediaCategory, OutputFormat, RESOLUTION_OPTIONS, VIDEO_FPS_OPTIONS};
+pub use probe::{
+    FfmpegCapabilities, HwBackend, HwEncoder, SourceMediaInfo, detect_capabilities,
+    extract_thumbnail, probe_media, validate_hw_encoder,
+};
+
 use clipx_core::{
     Format, Job, JobMeta, Media, PlaylistEntry, Progress, Settings, filename, valid_proxy,
 };
@@ -385,6 +396,18 @@ pub fn smart_plan(media: &Media, prefs: &Settings) -> SmartPlan {
     }
 }
 
+/// Computes priority-aware fragment concurrency for newly started yt-dlp processes.
+/// High and Normal use the configured value; Low gently caps parallel fragment
+/// connections at 2 so higher-priority transfers keep connection headroom.
+/// Never claims artificial speed boosts and does not restart active processes.
+pub fn effective_concurrent_fragments(base: u32, priority: clipx_core::DownloadPriority) -> u32 {
+    let clamped = base.clamp(1, 16);
+    match priority {
+        clipx_core::DownloadPriority::Low => clamped.min(2),
+        clipx_core::DownloadPriority::Normal | clipx_core::DownloadPriority::High => clamped,
+    }
+}
+
 /// Builds yt-dlp CLI arguments for Advanced Network, Download behavior, and Post-processing preferences.
 /// Avoids forcing unnecessary re-encoding and omits incompatible options safely.
 pub fn ytdlp_advanced_args(job: &Job, settings: &Settings) -> Vec<String> {
@@ -402,7 +425,7 @@ pub fn ytdlp_advanced_args(job: &Job, settings: &Settings) -> Vec<String> {
         args.push("--limit-rate".into());
         args.push(format!("{}{}", settings.speed_limit, suffix));
     }
-    let frags = settings.concurrent_fragments.clamp(1, 16);
+    let frags = effective_concurrent_fragments(settings.concurrent_fragments, job.priority);
     if frags > 1 {
         args.push("--concurrent-fragments".into());
         args.push(frags.to_string());
@@ -590,6 +613,18 @@ pub fn progress(line: &str) -> Option<Progress> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effective_concurrent_fragments_respects_priority() {
+        use clipx_core::DownloadPriority;
+        assert_eq!(effective_concurrent_fragments(8, DownloadPriority::High), 8);
+        assert_eq!(
+            effective_concurrent_fragments(8, DownloadPriority::Normal),
+            8
+        );
+        assert_eq!(effective_concurrent_fragments(8, DownloadPriority::Low), 2);
+        assert_eq!(effective_concurrent_fragments(1, DownloadPriority::Low), 1);
+    }
+
     #[test]
     fn split_streams() {
         let m = parse(

@@ -33,7 +33,7 @@ pub fn load_fonts(cx: &App) {
                 .is_some_and(|f| f.family.as_ref() == family),
             "Bundled font could not be resolved: {family}"
         );
-        eprintln!("ClipX font resolved: {family}");
+        tracing::debug!("ClipX font resolved: {family}");
     }
 }
 pub fn spring(target: f32, reduce: bool) -> SpringAnimation<f32> {
@@ -184,6 +184,8 @@ pub struct Palette {
     // Interactive states
     pub hover: Hsla,
     pub selected: Hsla,
+    pub action_hover: Hsla,
+    pub action_active: Hsla,
     // Typography
     pub text: Hsla,
     pub text_secondary: Hsla,
@@ -214,8 +216,84 @@ pub struct Palette {
     pub deleted: Hsla,
     pub on_danger: Hsla,
 }
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let ra: gpui::Rgba = a.into();
+    let rb: gpui::Rgba = b.into();
+    gpui::Rgba {
+        r: lerp_f32(ra.r, rb.r, t),
+        g: lerp_f32(ra.g, rb.g, t),
+        b: lerp_f32(ra.b, rb.b, t),
+        a: lerp_f32(ra.a, rb.a, t),
+    }
+    .into()
+}
+
+/// Linearly interpolates every chromatic token between two resolved palettes.
+pub fn lerp_palette(a: Palette, b: Palette, t: f32) -> Palette {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    Palette {
+        id: b.id,
+        is_dark: if t < 0.5 { a.is_dark } else { b.is_dark },
+        bg: lerp_hsla(a.bg, b.bg, t),
+        rail: lerp_hsla(a.rail, b.rail, t),
+        console_bg: lerp_hsla(a.console_bg, b.console_bg, t),
+        elevated: lerp_hsla(a.elevated, b.elevated, t),
+        input_bg: lerp_hsla(a.input_bg, b.input_bg, t),
+        popover_bg: lerp_hsla(a.popover_bg, b.popover_bg, t),
+        tooltip_bg: lerp_hsla(a.tooltip_bg, b.tooltip_bg, t),
+        scrim: lerp_hsla(a.scrim, b.scrim, t),
+        line: lerp_hsla(a.line, b.line, t),
+        line_subtle: lerp_hsla(a.line_subtle, b.line_subtle, t),
+        line_active: lerp_hsla(a.line_active, b.line_active, t),
+        scrollbar_track: lerp_hsla(a.scrollbar_track, b.scrollbar_track, t),
+        scrollbar_thumb: lerp_hsla(a.scrollbar_thumb, b.scrollbar_thumb, t),
+        scrollbar_thumb_hover: lerp_hsla(a.scrollbar_thumb_hover, b.scrollbar_thumb_hover, t),
+        hover: lerp_hsla(a.hover, b.hover, t),
+        selected: lerp_hsla(a.selected, b.selected, t),
+        action_hover: lerp_hsla(a.action_hover, b.action_hover, t),
+        action_active: lerp_hsla(a.action_active, b.action_active, t),
+        text: lerp_hsla(a.text, b.text, t),
+        text_secondary: lerp_hsla(a.text_secondary, b.text_secondary, t),
+        dim: lerp_hsla(a.dim, b.dim, t),
+        text_disabled: lerp_hsla(a.text_disabled, b.text_disabled, t),
+        muted_icon: lerp_hsla(a.muted_icon, b.muted_icon, t),
+        placeholder: lerp_hsla(a.placeholder, b.placeholder, t),
+        badge_bg: lerp_hsla(a.badge_bg, b.badge_bg, t),
+        badge_text: lerp_hsla(a.badge_text, b.badge_text, t),
+        accent: lerp_hsla(a.accent, b.accent, t),
+        accent_hover: lerp_hsla(a.accent_hover, b.accent_hover, t),
+        accent_pressed: lerp_hsla(a.accent_pressed, b.accent_pressed, t),
+        accent_disabled: lerp_hsla(a.accent_disabled, b.accent_disabled, t),
+        ink: lerp_hsla(a.ink, b.ink, t),
+        ok: lerp_hsla(a.ok, b.ok, t),
+        warn: lerp_hsla(a.warn, b.warn, t),
+        bad: lerp_hsla(a.bad, b.bad, t),
+        info: lerp_hsla(a.info, b.info, t),
+        downloading: lerp_hsla(a.downloading, b.downloading, t),
+        queued: lerp_hsla(a.queued, b.queued, t),
+        paused: lerp_hsla(a.paused, b.paused, t),
+        completed: lerp_hsla(a.completed, b.completed, t),
+        failed: lerp_hsla(a.failed, b.failed, t),
+        deleted: lerp_hsla(a.deleted, b.deleted, t),
+        on_danger: lerp_hsla(a.on_danger, b.on_danger, t),
+    }
+}
+
 impl Palette {
     pub fn for_app(cx: &App) -> Self {
+        if let Some(p) = theme_reveal::current_interpolated_palette(cx) {
+            return p;
+        }
         let theme_id = active_theme_id(cx);
         let override_rgb = cx.try_global::<AccentOverride>().and_then(|a| a.0);
         Self::for_theme(theme_id, override_rgb)
@@ -240,6 +318,10 @@ impl Palette {
         let accent_pressed: Hsla = rgb(mix_rgb(accent_u32, ink_u32, 0.24)).into();
         let accent_disabled = accent.opacity(0.42);
         let text: Hsla = rgb(s.text).into();
+        // Distinct hover/active fill for action buttons inside hovered/selected media slots.
+        let (action_hover_t, action_active_t) = if is_dark { (0.14, 0.22) } else { (0.10, 0.18) };
+        let action_hover: Hsla = rgb(mix_rgb(s.selected, s.text, action_hover_t)).into();
+        let action_active: Hsla = rgb(mix_rgb(s.selected, s.text, action_active_t)).into();
         Self {
             id: theme_id,
             is_dark,
@@ -261,6 +343,8 @@ impl Palette {
             scrollbar_thumb_hover: rgb(s.scrollbar_thumb_hover).into(),
             hover: rgb(s.hover).into(),
             selected: rgb(s.selected).into(),
+            action_hover,
+            action_active,
             text,
             text_secondary: rgb(s.text_secondary).into(),
             dim: rgb(s.dim).into(),
@@ -392,94 +476,16 @@ pub fn icon(name: &str) -> Icon {
     Icon::default().path(format!("icons/{name}.svg"))
 }
 
-fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
-    (a as f32 + (b as f32 - a as f32) * t)
-        .round()
-        .clamp(0.0, 255.0) as u8
+/// Button variant for action icons inside media slots so hover remains clearly
+/// distinguishable on both hovered unselected slots and selected slots in all themes.
+pub fn slot_action_variant(p: Palette, cx: &App) -> gpui_component::button::ButtonCustomVariant {
+    gpui_component::button::ButtonCustomVariant::new(cx)
+        .foreground(p.dim)
+        .hover_foreground(p.text)
+        .hover(p.action_hover)
+        .active(p.action_active)
 }
 
-/// Interpolates a purple -> indigo -> sky-blue gradient color for `t` in `[0.0, 1.0]`.
-pub fn smart_gradient_color(t: f32, light: bool) -> Hsla {
-    let t = t.clamp(0.0, 1.0);
-    let (r0, g0, b0, r1, g1, b1) = if light {
-        // Deeper purple -> vibrant royal blue for strong legibility on light backgrounds
-        (0x6D, 0x28, 0xD9, 0x02, 0x84, 0xC7)
-    } else {
-        // Luminous violet -> bright sky blue for crisp legibility on dark backgrounds
-        (0xA7, 0x8B, 0xFA, 0x38, 0xBD, 0xF8)
-    };
-    let r = lerp_u8(r0, r1, t);
-    let g = lerp_u8(g0, g1, t);
-    let b = lerp_u8(b0, b1, t);
-    rgb(((r as u32) << 16) | ((g as u32) << 8) | (b as u32)).into()
-}
-
-/// Renders a true per-character purple-to-blue gradient label with an optional
-/// animated shimmer phase (active only when `active && !reduce`).
-pub fn smart_gradient_label(label: &str, light: bool, phase: f32) -> Div {
-    let chars: Vec<char> = label.chars().collect();
-    let denom = chars.len().saturating_sub(1).max(1) as f32;
-    let mut d = div().flex().items_center().whitespace_nowrap();
-    for (i, ch) in chars.into_iter().enumerate() {
-        let base_t = i as f32 / denom;
-        let t = ((base_t + phase) % 1.0).abs();
-        let t = if t > 0.5 {
-            1.0 - (t - 0.5) * 2.0
-        } else {
-            t * 2.0
-        };
-        let color = smart_gradient_color(if phase == 0.0 { base_t } else { t }, light);
-        d = d.child(div().text_color(color).child(ch.to_string()));
-    }
-    d
-}
-
-/// Renders the Smart Download zap icon inside a subtle purple-to-blue gradient
-/// glow container. Uses GPUI `linear_gradient` + `BoxShadow` and animates smoothly
-/// only when `active && !reduce`.
-pub fn smart_glow_zap(
-    id: impl Into<ElementId>,
-    light: bool,
-    active: bool,
-    reduce: bool,
-) -> AnyElement {
-    let c_purple = smart_gradient_color(0.0, light);
-    let c_blue = smart_gradient_color(1.0, light);
-    let badge = div()
-        .size(px(18.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .bg(linear_gradient(
-            135.0,
-            linear_color_stop(c_purple.opacity(0.22), 0.0),
-            linear_color_stop(c_blue.opacity(0.22), 1.0),
-        ))
-        .shadow(vec![BoxShadow {
-            color: c_purple.opacity(if active { 0.55 } else { 0.30 }),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(if active { 7. } else { 4. }),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .child(icon("zap").xsmall().text_color(c_blue));
-    if active && !reduce {
-        badge
-            .with_animation(
-                id.into(),
-                Animation::new(Duration::from_millis(1800)).repeat(),
-                |el, delta| {
-                    let pulse = 0.72 + 0.28 * (delta * std::f32::consts::TAU).sin().abs();
-                    el.opacity(pulse)
-                },
-            )
-            .into_any_element()
-    } else {
-        badge.into_any_element()
-    }
-}
 pub fn tool(id: impl Into<ElementId>, name: &str, tip: impl Into<SharedString>) -> Button {
     Button::new(id)
         .ghost()
@@ -574,20 +580,28 @@ pub fn primary(
         .child(icon(name))
         .child(label)
 }
-fn win_btn(
+/// Unified action button style used across all primary and secondary titlebars.
+/// Adapts hover/pressed states directly to semantic Theme Engine tokens.
+fn titlebar_action_btn(
     id: &'static str,
     glyph: &str,
     danger: bool,
+    tooltip_key: Option<&'static str>,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let hover_bg = if danger { p.bad.opacity(0.88) } else { p.hover };
-    let active_bg = if danger { p.bad } else { p.selected };
+    let hover_bg = if danger { p.bad } else { p.action_hover };
+    let active_bg = if danger {
+        p.bad.opacity(0.85)
+    } else {
+        p.action_active
+    };
     let hover_fg: Hsla = if danger { p.on_danger } else { p.text };
     div()
         .id(id)
-        .size(px(24.))
-        .rounded_full()
+        .size(px(28.))
+        .rounded(px(6.))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
@@ -599,50 +613,10 @@ fn win_btn(
         .hover(move |d| d.bg(hover_bg).text_color(hover_fg))
         .active(move |d| d.bg(active_bg).text_color(hover_fg))
         .focus(|d| d.border_1().border_color(p.accent))
-        .on_mouse_down(MouseButton::Left, |_, w, cx| {
-            w.prevent_default();
-            cx.stop_propagation();
-        })
-        .on_click(move |_, w, cx| {
-            cx.stop_propagation();
-            action(w, cx);
-        })
-        .child(icon(glyph).size(px(12.)))
-}
-
-#[allow(dead_code)]
-pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement {
-    title_with_close(w, p, radii, close)
-}
-
-/// Main window titlebar with compact square icon-only Notifications and Settings
-/// buttons placed immediately before the window controls.
-pub fn title_with_actions(
-    w: &Window,
-    p: Palette,
-    radii: Corners<Pixels>,
-    notifications_el: AnyElement,
-    on_settings_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let max = w.is_maximized();
-    let settings_btn = div()
-        .id("tb-settings-btn")
-        .size(px(26.))
-        .rounded(px(6.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .text_color(p.dim)
-        .hover(|d| d.bg(p.hover).text_color(p.text))
-        .active(|d| d.bg(p.selected).text_color(p.text))
-        .focus(|d| d.border_1().border_color(p.accent))
-        .tooltip(|w, cx| {
-            gpui_component::tooltip::Tooltip::new(clipx_core::i18n::t("tip-titlebar-settings"))
-                .build(w, cx)
+        .when_some(tooltip_key, |d, key| {
+            d.tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(clipx_core::i18n::t(key)).build(w, cx)
+            })
         })
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
             w.prevent_default();
@@ -651,39 +625,69 @@ pub fn title_with_actions(
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, w, cx| {
             cx.stop_propagation();
-            on_settings_click(w, cx);
+            action(w, cx);
         })
-        .child(icon("settings").size(px(14.)));
+        .child(icon(glyph).size(px(14.)))
+}
 
-    let bar = TitleBar::new()
-        .bg(p.rail)
-        .border_color(p.line)
-        .rounded_tl(radii.top_left)
-        .rounded_tr(radii.top_right)
-        .pl(px(7.))
-        .window_controls(!cfg!(target_os = "linux"))
-        .child(
-            row()
-                .gap(px(6.))
-                .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
-                .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
-                .child(
-                    caption(app_version_short(), p)
-                        .text_size(px(11.))
-                        .border_1()
-                        .border_color(p.line)
-                        .rounded(px(4.))
-                        .px(px(5.))
-                        .bg(p.rail),
-                ),
-        )
-        .child(
-            row()
-                .gap(px(4.))
-                .pr_2()
-                .child(notifications_el)
-                .child(settings_btn)
-                .when(cfg!(target_os = "linux"), |r| {
+fn win_btn(
+    id: &'static str,
+    glyph: &str,
+    danger: bool,
+    p: Palette,
+    action: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    titlebar_action_btn(id, glyph, danger, None, p, action)
+}
+
+#[allow(dead_code)]
+pub fn title(w: &Window, p: Palette, radii: Corners<Pixels>) -> impl IntoElement {
+    title_with_close(w, p, radii, close)
+}
+
+/// Main window titlebar with unified Settings and window control buttons.
+pub fn title_with_actions(
+    w: &Window,
+    p: Palette,
+    radii: Corners<Pixels>,
+    on_settings_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let max = w.is_maximized();
+    let settings_btn = titlebar_action_btn(
+        "tb-settings-btn",
+        "settings",
+        false,
+        Some("tip-titlebar-settings"),
+        p,
+        on_settings_click,
+    );
+
+    let bar =
+        TitleBar::new()
+            .bg(p.rail)
+            .border_color(p.line)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .pl(px(7.))
+            .window_controls(!cfg!(target_os = "linux"))
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(svg().path("simple.svg").size(px(20.)).text_color(p.text))
+                    .child(div().font_weight(FontWeight::BOLD).child(APP_NAME))
+                    .child(
+                        caption(app_version_short(), p)
+                            .text_size(px(11.))
+                            .border_1()
+                            .border_color(p.line)
+                            .rounded(px(4.))
+                            .px(px(5.))
+                            .bg(p.rail),
+                    ),
+            )
+            .child(row().gap(px(4.)).pr_2().child(settings_btn).when(
+                cfg!(target_os = "linux"),
+                |r| {
                     r.child(win_btn("min", "minus", false, p, |w, _| {
                         w.minimize_window()
                     }))
@@ -695,8 +699,8 @@ pub fn title_with_actions(
                         |w, _| w.zoom_window(),
                     ))
                     .child(win_btn("close", "x", true, p, close))
-                }),
-        );
+                },
+            ));
     div()
         .w_full()
         .when(cfg!(target_os = "windows"), |d| {

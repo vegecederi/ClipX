@@ -340,7 +340,7 @@ async fn run_ytdlp_json(
     }
     let child = Process(cmd.args(args).spawn().context("Cannot start yt-dlp")?);
     let pid = child.0.id();
-    let capture = s.terminal.enabled && events.is_some();
+    let capture = events.is_some();
     if capture && let Some(tx) = events {
         let _ = tx.try_send(Event::Terminal(TerminalChunk {
             session_id: 0,
@@ -658,7 +658,7 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
             .context("Cannot start yt-dlp")?,
     );
     let pid = child.0.id();
-    let capture = s.terminal.enabled;
+    let capture = true;
     let job_title = j.name.clone();
     if capture {
         emit(Event::Terminal(TerminalChunk {

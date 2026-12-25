@@ -74,6 +74,8 @@ pub enum StatusDock {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusBarLayout {
+    #[serde(default = "default_true")]
+    pub show_bar: bool,
     pub sidebar: StatusDock,
     pub status: StatusDock,
     pub speed: StatusDock,
@@ -90,6 +92,7 @@ pub struct StatusBarLayout {
 impl Default for StatusBarLayout {
     fn default() -> Self {
         Self {
+            show_bar: true,
             sidebar: StatusDock::Left,
             status: StatusDock::Left,
             speed: StatusDock::Right,
@@ -260,6 +263,36 @@ pub enum NewDownloadBehavior {
     Custom,
 }
 
+/// Per-category preferences for native OS desktop notifications.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationPrefs {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub downloads: bool,
+    #[serde(default = "default_true")]
+    pub conversions: bool,
+    #[serde(default = "default_true")]
+    pub compressions: bool,
+    #[serde(default = "default_true")]
+    pub errors: bool,
+    #[serde(default)]
+    pub when_focused: bool,
+}
+
+impl Default for NotificationPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            downloads: true,
+            conversions: true,
+            compressions: true,
+            errors: true,
+            when_focused: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -274,6 +307,8 @@ pub struct Settings {
     pub quality: u32,
     pub clipboard: bool,
     pub notifications: bool,
+    #[serde(default)]
+    pub notification_prefs: NotificationPrefs,
     pub theme: String,
     pub accent: String,
     pub reduce: bool,
@@ -352,12 +387,13 @@ impl Default for Settings {
             language: default_language(),
             new_download_behavior: NewDownloadBehavior::Ask,
             folder: PathBuf::new(),
-            limit: 2,
+            limit: 3,
             video: "mp4".into(),
             audio: "mp3".into(),
             quality: 1080,
             clipboard: false,
             notifications: true,
+            notification_prefs: NotificationPrefs::default(),
             theme: theme::ThemeId::DefaultDark.id().into(),
             accent: String::new(),
             reduce: false,
@@ -965,6 +1001,18 @@ pub struct PlaylistDownloadedItem {
     pub audio: bool,
 }
 
+/// Internal scheduling priority for queued downloads.
+/// Prepared for future UI controls without altering current default FIFO ordering.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum DownloadPriority {
+    Low = 0,
+    #[default]
+    Normal = 1,
+    High = 2,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
@@ -972,6 +1020,8 @@ pub struct Job {
     #[serde(skip_serializing_if = "std::collections::HashSet::is_empty")]
     pub unavailable_tracks: std::collections::HashSet<usize>,
     pub id: i64,
+    #[serde(default)]
+    pub priority: DownloadPriority,
     pub url: String,
     pub name: String,
     pub folder: PathBuf,
@@ -1121,10 +1171,16 @@ pub fn normalize_url(url: &str) -> String {
     trimmed.to_string()
 }
 
-/// The library is newest-first. Both the scheduler and the queue view use
-/// this iterator so priority changes never depend on a visual sort or filter.
-pub fn queued_jobs(jobs: &[Job]) -> impl Iterator<Item = &Job> {
-    jobs.iter().rev().filter(|job| job.state == State::Queued)
+/// The library is newest-first. Returns queued jobs ordered by scheduling priority
+/// (High -> Normal -> Low) and FIFO insertion order within the same priority tier.
+pub fn queued_jobs(jobs: &[Job]) -> Vec<&Job> {
+    let mut pending: Vec<&Job> = jobs
+        .iter()
+        .rev()
+        .filter(|job| job.state == State::Queued)
+        .collect();
+    pending.sort_by_key(|job| std::cmp::Reverse(job.priority));
+    pending
 }
 
 /// Returns true if an active (queued, downloading, or processing) job already targets the same URL.
@@ -1250,6 +1306,27 @@ mod tests {
         assert!(is_duplicate_active(&jobs, " https://example.org/video "));
         assert!(!is_duplicate_active(&jobs, "https://example.org/done"));
         assert!(!is_duplicate_active(&jobs, "https://example.org/other"));
+    }
+
+    #[test]
+    fn download_priority_orders_queued_jobs_and_defaults_to_three_concurrent() {
+        assert_eq!(Settings::default().limit, 3);
+        let mk = |id: i64, priority: DownloadPriority| Job {
+            id,
+            priority,
+            state: State::Queued,
+            ..Job::default()
+        };
+        // Newest-first library order: id=4 (Low), id=3 (High), id=2 (Normal), id=1 (High)
+        let jobs = vec![
+            mk(4, DownloadPriority::Low),
+            mk(3, DownloadPriority::High),
+            mk(2, DownloadPriority::Normal),
+            mk(1, DownloadPriority::High),
+        ];
+        let ordered: Vec<i64> = queued_jobs(&jobs).into_iter().map(|j| j.id).collect();
+        // High first (FIFO: 1 then 3), then Normal (2), then Low (4).
+        assert_eq!(ordered, vec![1, 3, 2, 4]);
     }
 
     #[test]

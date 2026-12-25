@@ -434,13 +434,90 @@ pub fn open(path: PathBuf) {
 pub fn play_media(path: PathBuf) {
     open(path);
 }
+/// Payload for a native OS desktop notification.
+#[derive(Debug, Clone)]
+pub struct NativeNotification {
+    pub title: String,
+    pub body: String,
+    pub open_path: Option<PathBuf>,
+    pub open_folder: Option<PathBuf>,
+    pub open_file_label: Option<String>,
+    pub open_folder_label: Option<String>,
+}
+
+/// Sends a native desktop notification synchronously and returns the backend error, if any.
+pub fn send_native_notification_blocking(
+    payload: NativeNotification,
+    wait_for_actions: bool,
+) -> Result<(), String> {
+    let mut n = notify_rust::Notification::new();
+    n.appname("ClipX")
+        .summary(&payload.title)
+        .body(&payload.body)
+        .icon("clipx");
+    #[cfg(target_os = "windows")]
+    {
+        n.app_id("vegecederi.ClipX");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let has_actions = wait_for_actions
+            && (payload.open_path.is_some() && payload.open_file_label.is_some()
+                || payload.open_folder.is_some() && payload.open_folder_label.is_some());
+        if has_actions {
+            if let (Some(_), Some(label)) = (&payload.open_path, &payload.open_file_label) {
+                n.action("open-file", label);
+            }
+            if let (Some(_), Some(label)) = (&payload.open_folder, &payload.open_folder_label) {
+                n.action("open-folder", label);
+            }
+        }
+        let handle = n.show().map_err(|e| e.to_string())?;
+        if has_actions {
+            handle.wait_for_action(|action| match action {
+                "open-file" => {
+                    if let Some(ref p) = payload.open_path {
+                        open(p.clone());
+                    }
+                }
+                "open-folder" => {
+                    if let Some(ref f) = payload.open_folder {
+                        open(f.clone());
+                    }
+                }
+                _ => {}
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = wait_for_actions;
+        n.show().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+/// Sends a native desktop notification on a background thread without blocking
+/// the UI. Logs backend errors instead of silently discarding them.
 pub fn notify(title: String, message: String) {
+    notify_rich(NativeNotification {
+        title,
+        body: message,
+        open_path: None,
+        open_folder: None,
+        open_file_label: None,
+        open_folder_label: None,
+    });
+}
+
+pub fn notify_rich(payload: NativeNotification) {
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new()
-            .appname("ClipX")
-            .summary(&title)
-            .body(&message)
-            .show();
+        let title = payload.title.clone();
+        if let Err(err) = send_native_notification_blocking(payload, true) {
+            tracing::warn!(%err, %title, "Native desktop notification failed");
+        } else {
+            tracing::debug!(%title, "Native desktop notification delivered");
+        }
     });
 }
 #[derive(Debug, Clone, Copy)]

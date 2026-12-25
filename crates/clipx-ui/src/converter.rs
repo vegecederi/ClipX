@@ -317,6 +317,26 @@ impl Screen {
             self.converter.progress_timer = None;
         } else if self.converter.was_converting {
             self.converter.was_converting = false;
+            let done_count = self
+                .converter
+                .jobs
+                .iter()
+                .filter(|j| j.state == ConverterState::Completed)
+                .count();
+            if done_count > 1 {
+                let title = i18n::t("notif-batch-conv-completed");
+                let body = format!("{done_count} {}", i18n::t("conv-tab-label"));
+                dispatch_native_notification(
+                    &self.prefs,
+                    w.is_window_active(),
+                    false,
+                    "conversion",
+                    title,
+                    body,
+                    None,
+                    None,
+                );
+            }
             self.converter.progress_visible = true;
             self.converter.progress_fading = false;
             let reduce = self.prefs.reduce;
@@ -378,19 +398,33 @@ impl Screen {
                         .iter()
                         .any(|old| old.id == job.id && old.state == ConverterState::Failed);
                 if newly_done {
-                    let item = NotificationItem::custom(
-                        NotificationKind::Completed,
-                        "conv-notif-completed",
-                        job.source.file_name.clone(),
-                    );
-                    self.push_notification(item, cx);
+                    if self.converter.jobs.len() <= 1 {
+                        let open_path = job.output_path.clone().filter(|p| p.exists());
+                        let open_folder = open_path
+                            .as_ref()
+                            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+                        dispatch_native_notification(
+                            &self.prefs,
+                            w.is_window_active(),
+                            false,
+                            "conversion",
+                            i18n::t("conv-notif-completed"),
+                            job.source.file_name.clone(),
+                            open_path,
+                            open_folder,
+                        );
+                    }
                 } else if newly_failed {
-                    let item = NotificationItem::custom(
-                        NotificationKind::Failed,
-                        "conv-notif-failed",
+                    dispatch_native_notification(
+                        &self.prefs,
+                        w.is_window_active(),
+                        true,
+                        "conversion",
+                        i18n::t("conv-notif-failed"),
                         job.source.file_name.clone(),
+                        None,
+                        None,
                     );
-                    self.push_notification(item, cx);
                 }
                 if let Some(old) = self.converter.jobs.iter_mut().find(|j| j.id == job.id) {
                     // Never clobber an already extracted thumbnail if an update arrives without one.
@@ -443,25 +477,9 @@ impl Screen {
                 }
             }
             ConverterEvent::Notice {
-                is_warning,
+                is_warning: _,
                 message,
             } => {
-                self.push_notification(
-                    NotificationItem::custom(
-                        if is_warning {
-                            NotificationKind::Warning
-                        } else {
-                            NotificationKind::Info
-                        },
-                        if is_warning {
-                            "notif-event-warning"
-                        } else {
-                            "notif-event-info"
-                        },
-                        message.clone(),
-                    ),
-                    cx,
-                );
                 self.notice = Some(message);
             }
             ConverterEvent::Error(e) => {
@@ -495,25 +513,12 @@ impl Screen {
                 };
                 let max_lines = self.prefs.terminal.scrollback_limit;
                 self.terminal.push(chunk, max_lines);
-                if self.page != Page::Terminal && self.prefs.terminal.enabled {
+                if self.page != Page::Terminal {
                     self.terminal_unread = true;
                 }
             }
         }
         cx.notify();
-    }
-
-    pub(crate) fn push_notification(&mut self, item: NotificationItem, cx: &mut Context<Self>) {
-        self.alerts.insert(0, item);
-        self.alerts.truncate(40);
-        if cx.has_global::<AppController>() {
-            cx.global_mut::<AppController>().alerts = self
-                .alerts
-                .iter()
-                .filter(|item| !item.dismissing)
-                .cloned()
-                .collect();
-        }
     }
 
     pub(crate) fn add_files_to_converter(
@@ -1650,8 +1655,9 @@ impl Screen {
         };
         let more_data_rc = std::rc::Rc::new(menu_data);
         let more_data_ctx = more_data_rc.clone();
+        let btn_variant = slot_action_variant(p, cx);
         let more_popover = Button::new(("conv-more-btn", id as usize))
-            .ghost()
+            .custom(btn_variant)
             .size(px(30.))
             .rounded(px(7.))
             .icon(icon("ellipsis").size(px(16.)))
@@ -1664,7 +1670,7 @@ impl Screen {
             if let Some(path) = out_path {
                 actions = actions.child(
                     Button::new(("conv-open", id as usize))
-                        .ghost()
+                        .custom(btn_variant)
                         .size(px(30.))
                         .rounded(px(7.))
                         .icon(icon("play").size(px(15.)))
@@ -1674,7 +1680,7 @@ impl Screen {
             }
             actions = actions.child(
                 Button::new(("conv-dir", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("folder-open").size(px(15.)))
@@ -1684,7 +1690,7 @@ impl Screen {
         } else if matches!(state, ConverterState::Failed | ConverterState::Cancelled) && !deleted {
             actions = actions.child(
                 Button::new(("conv-retry", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("rotate-cw").size(px(15.)))
@@ -1696,7 +1702,7 @@ impl Screen {
         } else if state.is_active() {
             actions = actions.child(
                 Button::new(("conv-cancel", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("circle-stop").size(px(15.)))
@@ -1708,7 +1714,7 @@ impl Screen {
         } else {
             actions = actions.child(
                 Button::new(("conv-remove", id as usize))
-                    .ghost()
+                    .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("x").size(px(15.)))

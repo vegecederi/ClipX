@@ -1,33 +1,22 @@
-pub mod compress;
 pub mod engine;
 pub mod formats;
-pub mod probe;
 
-pub use compress::{
-    COMPRESS_AUDIO_BITRATES, COMPRESS_AUDIO_CODECS, COMPRESS_IMAGE_FORMATS,
-    COMPRESS_IMAGE_RESOLUTIONS, COMPRESS_PRESETS, COMPRESS_SAMPLE_RATES,
-    COMPRESS_VIDEO_AUDIO_CODECS, COMPRESS_VIDEO_BITRATES, COMPRESS_VIDEO_CODECS, CompressKind,
-    CompressionConfig, CompressionMode, CompressorClient, CompressorEvent, CompressorJob,
-    CompressorRequest, CompressorState, SizeEstimate, build_compress_args,
-    estimate_compressed_size, reduction_stats, resolve_compressed_output_path, start_compressor,
+pub use clipx_media::{
+    FfmpegCapabilities, HwBackend, HwEncoder, MediaCategory, OutputFormat, RESOLUTION_OPTIONS,
+    SourceMediaInfo, VIDEO_FPS_OPTIONS, detect_capabilities, extract_thumbnail,
+    parse_ffmpeg_progress_line, probe_media, validate_hw_encoder,
 };
 pub use engine::{
     ConverterClient, ConverterEvent, ConverterJob, ConverterRequest, ConverterState,
-    build_ffmpeg_args, parse_ffmpeg_progress_line, start,
+    build_ffmpeg_args, start,
 };
-pub use formats::{
-    ConversionConfig, MediaCategory, OutputFormat, RESOLUTION_OPTIONS, VIDEO_FPS_OPTIONS,
-};
-pub use probe::{
-    FfmpegCapabilities, HwBackend, HwEncoder, SourceMediaInfo, detect_capabilities,
-    extract_thumbnail, probe_media, validate_hw_encoder,
-};
+pub use formats::ConversionConfig;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::ProgressUpdate;
     use clipx_core::AccelMode;
+    use clipx_media::ProgressUpdate;
     use std::path::Path;
 
     #[test]

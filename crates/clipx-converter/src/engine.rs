@@ -1,9 +1,10 @@
 use crate::formats::{ConversionConfig, MediaCategory, OutputFormat};
-use crate::probe::{
-    FfmpegCapabilities, SourceMediaInfo, detect_capabilities, extract_thumbnail, probe_media,
-};
 use anyhow::Result;
 use clipx_core::{AccelMode, Availability, Settings, filename};
+use clipx_media::{
+    FfmpegCapabilities, ProgressUpdate, SourceMediaInfo, detect_capabilities, extract_thumbnail,
+    ffmpeg, finalize_temp_file, parse_ffmpeg_progress_line, probe_media,
+};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -107,53 +108,6 @@ pub struct ConverterClient {
     pub rx: async_channel::Receiver<ConverterEvent>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ProgressUpdate {
-    pub out_time_secs: Option<f64>,
-    pub speed: Option<String>,
-    pub speed_factor: Option<f64>,
-    pub ended: bool,
-}
-
-/// Parses a single key=value line from FFmpeg `-progress pipe:1`.
-pub fn parse_ffmpeg_progress_line(line: &str, acc: &mut ProgressUpdate) -> bool {
-    let Some((key, val)) = line.trim().split_once('=') else {
-        return false;
-    };
-    let val = val.trim();
-    match key.trim() {
-        "out_time_us" | "out_time_ms" => {
-            if let Ok(us) = val.parse::<i64>()
-                && us >= 0
-            {
-                // Note: FFmpeg reports out_time_ms in microseconds despite the name.
-                acc.out_time_secs = Some(us as f64 / 1_000_000.0);
-            }
-            false
-        }
-        "speed" => {
-            if val != "N/A" && !val.is_empty() {
-                acc.speed = Some(val.to_string());
-                if let Some(num) = val
-                    .strip_suffix('x')
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    && num > 0.0
-                {
-                    acc.speed_factor = Some(num);
-                }
-            }
-            false
-        }
-        "progress" => {
-            if val == "end" {
-                acc.ended = true;
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
 fn software_video_encoder(family: &str, fmt: OutputFormat) -> &'static str {
     match fmt {
         OutputFormat::Gif => "gif",
@@ -225,7 +179,7 @@ pub fn resolve_output_path(source: &Path, output_dir: &Path, fmt: OutputFormat) 
 }
 
 pub fn build_temp_path(output_dir: &Path, job_id: i64, attempt: u32, fmt: OutputFormat) -> PathBuf {
-    output_dir.join(format!(".clipx-tmp-{job_id}-{attempt}.{}", fmt.ext()))
+    ffmpeg::build_temp_path("clipx-tmp", output_dir, job_id, attempt, fmt.ext())
 }
 
 /// Builds a pure argv list for FFmpeg (zero shell interpolation).
@@ -426,30 +380,7 @@ pub fn build_ffmpeg_args(
                     args.push("-b:v".into());
                     args.push(config.video_bitrate.clone());
                 } else if let Some(crf) = config.quality_crf {
-                    let q = crf.clamp(0, 51).to_string();
-                    if venc.ends_with("_nvenc") {
-                        args.push("-cq".into());
-                        args.push(q);
-                    } else if venc.ends_with("_qsv") {
-                        args.push("-global_quality".into());
-                        args.push(q);
-                    } else if venc.ends_with("_vaapi") {
-                        args.push("-qp".into());
-                        args.push(q);
-                    } else if venc.ends_with("_amf") {
-                        args.push("-qp_i".into());
-                        args.push(q.clone());
-                        args.push("-qp_p".into());
-                        args.push(q);
-                    } else if venc == "libvpx-vp9" || venc == "libaom-av1" {
-                        args.push("-crf".into());
-                        args.push(q);
-                        args.push("-b:v".into());
-                        args.push("0".into());
-                    } else if venc == "libx264" || venc == "libx265" {
-                        args.push("-crf".into());
-                        args.push(q);
-                    }
+                    ffmpeg::push_video_quality_args(&mut args, &venc, crf);
                 }
                 if !is_vaapi
                     && fmt == OutputFormat::Mp4
@@ -778,14 +709,8 @@ async fn run_single_conversion(
         match status {
             Ok(s) if s.success() => {
                 let final_path = resolve_output_path(&source.path, &out_dir, config.output_format);
-                if let Err(e) = tokio::fs::rename(&temp_path, &final_path).await {
-                    let _ = tokio::fs::remove_file(&temp_path).await;
-                    return (
-                        job_id,
-                        Err(format!("Failed to finalize output file: {e}")),
-                        fell_back,
-                        chosen_enc,
-                    );
+                if let Err(msg) = finalize_temp_file(&temp_path, &final_path).await {
+                    return (job_id, Err(msg), fell_back, chosen_enc);
                 }
                 return (job_id, Ok(final_path), fell_back, chosen_enc);
             }
