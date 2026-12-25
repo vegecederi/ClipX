@@ -41,6 +41,28 @@ pub fn app_version_cli() -> String {
 fn default_true() -> bool {
     true
 }
+pub const DEFAULT_PRIMARY_FONT: &str = "JetBrains Mono";
+pub const DEFAULT_SECONDARY_FONT: &str = "Adwaita Mono";
+pub const MONO_FONT: &str = "Adwaita Mono";
+pub const AVAILABLE_FONTS: &[&str] = &["JetBrains Mono", "Adwaita Mono", "Noto Sans", "Inter"];
+
+pub fn normalize_font_family(name: &str, default: &'static str) -> &'static str {
+    let trimmed = name.trim();
+    AVAILABLE_FONTS
+        .iter()
+        .copied()
+        .find(|&f| f.eq_ignore_ascii_case(trimmed))
+        .unwrap_or(default)
+}
+
+fn default_primary_font() -> String {
+    DEFAULT_PRIMARY_FONT.into()
+}
+
+fn default_secondary_font() -> String {
+    DEFAULT_SECONDARY_FONT.into()
+}
+
 fn default_language() -> String {
     i18n::LANGUAGE_SYSTEM.into()
 }
@@ -340,6 +362,10 @@ pub struct Settings {
     pub updates: UpdatePrefs,
     pub theme: String,
     pub accent: String,
+    #[serde(default = "default_primary_font")]
+    pub primary_font: String,
+    #[serde(default = "default_secondary_font")]
+    pub secondary_font: String,
     pub reduce: bool,
     pub minimize: bool,
     #[serde(default = "default_true")]
@@ -426,6 +452,8 @@ impl Default for Settings {
             updates: UpdatePrefs::default(),
             theme: theme::ThemeId::DefaultDark.id().into(),
             accent: String::new(),
+            primary_font: default_primary_font(),
+            secondary_font: default_secondary_font(),
             reduce: false,
             minimize: false,
             open_on_double_click: true,
@@ -1615,6 +1643,36 @@ mod tests {
         assert_eq!(j.playlist_files.len(), 1);
         assert_eq!(j.playlist_files[0].index, 2);
         assert!(j.playlist_files[0].audio);
+    }
+
+    #[test]
+    fn font_preferences_default_deserialize_and_validate() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.primary_font, DEFAULT_PRIMARY_FONT);
+        assert_eq!(defaults.secondary_font, DEFAULT_SECONDARY_FONT);
+
+        // Legacy persisted settings without font keys must fall back cleanly to defaults.
+        let legacy: Settings = serde_json::from_str(r#"{"theme":"default-dark"}"#).unwrap();
+        assert_eq!(legacy.primary_font, DEFAULT_PRIMARY_FONT);
+        assert_eq!(legacy.secondary_font, DEFAULT_SECONDARY_FONT);
+
+        // Supported bundled fonts match case-insensitively and unknown names fall back.
+        assert_eq!(
+            normalize_font_family("noto sans", DEFAULT_PRIMARY_FONT),
+            "Noto Sans"
+        );
+        assert_eq!(
+            normalize_font_family("Inter", DEFAULT_SECONDARY_FONT),
+            "Inter"
+        );
+        assert_eq!(
+            normalize_font_family("NonExistentFont", DEFAULT_PRIMARY_FONT),
+            DEFAULT_PRIMARY_FONT
+        );
+        assert_eq!(
+            normalize_font_family("", DEFAULT_SECONDARY_FONT),
+            DEFAULT_SECONDARY_FONT
+        );
     }
 }
 

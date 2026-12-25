@@ -6,32 +6,19 @@ pub(crate) fn choices(
     cx: &Context<Screen>,
     apply: impl Fn(&mut Screen, usize, &mut Window, &mut Context<Screen>) + 'static,
 ) -> AnyElement {
-    let weak = cx.weak_entity();
-    let apply = std::rc::Rc::new(apply);
-    Button::new(id)
-        .small()
-        .outline()
-        .label(label.clone())
-        .icon(icon("chevron-down"))
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.scrollable(true).max_h(px(270.));
-            for (i, item) in options.iter().enumerate() {
-                let weak = weak.clone();
-                let apply = apply.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(item.clone())
-                        .checked(item == &label)
-                        .on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |s, cx| {
-                                apply(s, i, w, cx);
-                                cx.notify()
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-        .into_any_element()
+    let p = Palette::for_app(cx);
+    crate::widgets::droplist(
+        id,
+        label,
+        options,
+        None,
+        false,
+        false,
+        px(270.),
+        p,
+        cx,
+        apply,
+    )
 }
 impl Screen {
     pub(crate) fn save(&self, cx: &mut Context<Self>) {
@@ -87,14 +74,15 @@ impl Screen {
         } else {
             path.display().to_string()
         };
-        row().min_w_0().child(caption(label, p)).child(
-            tool(
-                ["folder", "default", "bin"][kind],
-                "folder-open",
+        row()
+            .min_w_0()
+            .child(caption(label, p))
+            .child(crate::widgets::with_tooltip(
+                ["tip-folder", "tip-default", "tip-bin"][kind],
                 i18n::t("tip-choose-folder"),
-            )
-            .on_click(cx.listener(move |s, _, w, cx| s.folder_picker(kind, w, cx))),
-        )
+                tool_plain(["folder", "default", "bin"][kind], "folder-open")
+                    .on_click(cx.listener(move |s, _, w, cx| s.folder_picker(kind, w, cx))),
+            ))
     }
     fn file_picker(&self, kind: usize, w: &mut Window, cx: &mut Context<Self>) {
         let picker = crate::prompt_for_paths_native(
@@ -146,14 +134,15 @@ impl Screen {
             .min_w_0()
             .max_w(px(300.))
             .child(caption(label, p))
-            .child(
-                tool(
+            .child(crate::widgets::with_tooltip(
+                ["tip-pick-ytdlp", "tip-pick-ffmpeg", "tip-pick-ffprobe"][kind],
+                i18n::t("tip-choose-executable"),
+                tool_plain(
                     ["pick-ytdlp", "pick-ffmpeg", "pick-ffprobe"][kind],
                     "folder-open",
-                    i18n::t("tip-choose-executable"),
                 )
                 .on_click(cx.listener(move |s, _, w, cx| s.file_picker(kind, w, cx))),
-            )
+            ))
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn preference(
@@ -215,10 +204,7 @@ impl Screen {
                                         .hover(|d| d.bg(p.action_hover).text_color(p.text))
                                         .active(|d| d.bg(p.action_active).text_color(p.text))
                                         .focus(|d| d.border_1().border_color(p.accent))
-                                        .tooltip(move |w, cx| {
-                                            gpui_component::tooltip::Tooltip::new(reset_tip.clone())
-                                                .build(w, cx)
-                                        })
+                                        .tooltip(crate::widgets::tooltip(reset_tip.clone()))
                                         .child(icon("undo-2").size(px(14.)))
                                         .on_click(cx.listener(move |s, _, w, cx| {
                                             reset(s, w, cx);
@@ -273,7 +259,7 @@ impl Screen {
                     .hover(|d| d.border_color(if invalid { p.bad } else { p.dim }))
                     .in_focus(|d| d.border_color(if invalid { p.bad } else { p.accent }))
                     .bg(p.rail)
-                    .font_family(META_FONT)
+                    .font_family(mono_font(cx))
                     .child(clipboard::input(
                         &self.accent_input,
                         Input::new(&self.accent_input)
@@ -318,7 +304,68 @@ impl Screen {
             sanitize_proxy_for_log(&self.prefs.proxy),
         )
     }
-    pub(crate) fn about_section(&self, p: Palette, cx: &Context<Self>) -> Div {
+    pub(crate) fn about_header_card(&self, p: Palette) -> Div {
+        let short = app_version_short();
+        let ver_num = short.strip_prefix('v').unwrap_or(&short);
+        let version_line = i18n::t_args(
+            "about-version-arch",
+            &[
+                ("version", ver_num.to_string().into()),
+                ("arch", env!("CLIPX_TARGET_ARCH").into()),
+            ],
+        );
+        col()
+            .flex_shrink_0()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .py_8()
+            .px_6()
+            .mt_4()
+            .mb_2()
+            .rounded(px(10.))
+            .bg(p.rail)
+            .child(
+                img("clipx.svg")
+                    .w(px(68.))
+                    .h(px(68.))
+                    .mb_2()
+                    .object_fit(ObjectFit::Contain)
+                    .with_fallback(move || {
+                        static LOGGED: std::sync::Once = std::sync::Once::new();
+                        LOGGED.call_once(|| {
+                            eprintln!(
+                                "ClipX: failed to load or rasterize official logo assets/icons/app/clipx.svg"
+                            );
+                        });
+                        div()
+                            .w(px(68.))
+                            .h(px(68.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(p.text)
+                            .font_weight(FontWeight::BOLD)
+                            .child("ClipX")
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.text)
+                    .child(APP_NAME),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.dim)
+                    .child(version_line),
+            )
+    }
+    pub(crate) fn about_details(&self, p: Palette, cx: &Context<Self>) -> Div {
         let t = &self.tools;
         let report = self.system_info_report();
         let built_with: [(&str, String, String); 7] = [
@@ -386,94 +433,22 @@ impl Screen {
             (i18n::t("about-ffprobe-version"), t.ffprobe_version.clone()),
         ];
 
+        let sec_font = secondary_font(cx);
+        let mono = mono_font(cx);
         let sub = |label: String| {
-            caption(label.to_uppercase(), p)
+            div()
                 .mt_3()
                 .mb_1()
+                .font_family(sec_font.clone())
                 .text_size(px(11.))
                 .font_weight(FontWeight::BOLD)
+                .text_color(p.dim)
+                .child(label.to_uppercase())
         };
 
         col()
             .flex_shrink_0()
             .gap_2()
-            .pt_2()
-            // Identity card with unmodified official assets/full.svg
-            .child(
-                row()
-                    .gap_4()
-                    .p_4()
-                    .rounded(px(8.))
-                    .bg(p.rail)
-                    .border_1()
-                    .border_color(p.line)
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(6.))
-                            .bg(rgb(0x14161c))
-                            .border_1()
-                            .border_color(p.line)
-                            .flex_shrink_0()
-                            .child(
-                                img("full.svg")
-                                    .w(px(128.))
-                                    .h(px(64.))
-                                    .object_fit(ObjectFit::Contain)
-                                    .with_fallback(move || {
-                                        static LOGGED: std::sync::Once = std::sync::Once::new();
-                                        LOGGED.call_once(|| {
-                                            eprintln!(
-                                                "ClipX: failed to load or rasterize official logo assets/full.svg"
-                                            );
-                                        });
-                                        let logo_ink: Hsla =
-                                            rgb(ThemeId::DefaultDark.spec().palette.text).into();
-                                        div()
-                                            .w(px(128.))
-                                            .h(px(64.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_color(logo_ink)
-                                            .font_weight(FontWeight::BOLD)
-                                            .child("ClipX")
-                                            .into_any_element()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .flex_1()
-                            .gap(px(4.))
-                            .child(
-                                row()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_size(px(17.))
-                                            .child(APP_NAME),
-                                    )
-                                    .child(
-                                        caption(app_version_short(), p)
-                                            .text_size(px(11.))
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .bg(p.badge_bg)
-                                            .text_color(p.badge_text),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(p.dim)
-                                    .child(i18n::t("about-description")),
-                            ),
-                    ),
-            )
             // Built with
             .child(sub(i18n::t("about-built-with")))
             .child(
@@ -487,6 +462,7 @@ impl Screen {
                             .px_3()
                             .py(px(7.))
                             .justify_between()
+                            .gap_2()
                             .when(i > 0, |d| d.border_t_1().border_color(p.line))
                             .child(
                                 row()
@@ -512,9 +488,12 @@ impl Screen {
                     .mt_3()
                     .mb_1()
                     .child(
-                        caption(i18n::t("about-build-info").to_uppercase(), p)
+                        div()
+                            .font_family(sec_font.clone())
                             .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD),
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.dim)
+                            .child(i18n::t("about-build-info").to_uppercase()),
                     )
                     .child(
                         Button::new("copy-sysinfo")
@@ -540,11 +519,12 @@ impl Screen {
                             .px_3()
                             .py(px(6.))
                             .justify_between()
+                            .gap_2()
                             .when(i > 0, |d| d.border_t_1().border_color(p.line))
                             .child(caption(k, p).flex_shrink_0())
                             .child(
                                 div()
-                                    .font_family(META_FONT)
+                                    .font_family(mono.clone())
                                     .text_size(px(12.))
                                     .text_color(p.text)
                                     .truncate()
@@ -562,22 +542,34 @@ impl Screen {
                     .border_1()
                     .border_color(p.line)
                     .bg(p.rail)
-                    .child(caption(
-                        "ClipX desktop application · Local single-window workspace in Rust.",
-                        p,
-                    ))
-                    .child(caption(
-                        "Bundled fonts: JetBrains Mono (SIL OFL 1.1) and Adwaita Mono (see assets/fonts/).",
-                        p,
-                    ))
-                    .child(caption(
-                        "Open-source ecosystem: Rust, GPUI, gpui-component, Lucide icons, Tokio, rusqlite, yt-dlp and FFmpeg.",
-                        p,
-                    ))
-                    .child(caption(
-                        "License: MIT · Repository: https://github.com/vegecederi/ClipX",
-                        p,
-                    )),
+                    .child(
+                        div()
+                            .text_size(px(SECONDARY))
+                            .text_color(p.dim)
+                            .whitespace_normal()
+                            .child("ClipX desktop application · Local single-window workspace in Rust."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(SECONDARY))
+                            .text_color(p.dim)
+                            .whitespace_normal()
+                            .child("Bundled fonts: JetBrains Mono (SIL OFL 1.1), Adwaita Mono, Noto Sans (SIL OFL 1.1), and Inter (SIL OFL 1.1) — licenses in assets/fonts/."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(SECONDARY))
+                            .text_color(p.dim)
+                            .whitespace_normal()
+                            .child("Open-source ecosystem: Rust, GPUI, gpui-component, Lucide icons, Tokio, rusqlite, yt-dlp and FFmpeg."),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(SECONDARY))
+                            .text_color(p.dim)
+                            .whitespace_normal()
+                            .child("License: MIT · Repository: https://github.com/vegecederi/ClipX"),
+                    ),
             )
             .child(
                 row().pt_2().child(

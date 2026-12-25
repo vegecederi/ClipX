@@ -1,31 +1,114 @@
 use super::*;
 use std::borrow::Cow;
-pub const UI_FONT: &str = "JetBrains Mono";
-pub const META_FONT: &str = "Adwaita Mono";
+pub const UI_FONT: &str = clipx_core::DEFAULT_PRIMARY_FONT;
+pub const META_FONT: &str = clipx_core::DEFAULT_SECONDARY_FONT;
 pub const BODY: f32 = 14.;
 pub const SECONDARY: f32 = 12.;
 pub const RAIL_W: f32 = 222.;
 pub const RAIL_SMALL: f32 = 62.;
+
+#[derive(Clone, Debug)]
+pub struct ActiveFonts {
+    pub primary: SharedString,
+    pub secondary: SharedString,
+    pub mono: SharedString,
+}
+
+impl Global for ActiveFonts {}
+
+impl Default for ActiveFonts {
+    fn default() -> Self {
+        Self {
+            primary: clipx_core::DEFAULT_PRIMARY_FONT.into(),
+            secondary: clipx_core::DEFAULT_SECONDARY_FONT.into(),
+            mono: clipx_core::MONO_FONT.into(),
+        }
+    }
+}
+
+pub fn primary_font(cx: &App) -> SharedString {
+    cx.try_global::<ActiveFonts>()
+        .map(|f| f.primary.clone())
+        .unwrap_or_else(|| clipx_core::DEFAULT_PRIMARY_FONT.into())
+}
+
+pub fn secondary_font(cx: &App) -> SharedString {
+    cx.try_global::<ActiveFonts>()
+        .map(|f| f.secondary.clone())
+        .unwrap_or_else(|| clipx_core::DEFAULT_SECONDARY_FONT.into())
+}
+
+pub fn mono_font(cx: &App) -> SharedString {
+    cx.try_global::<ActiveFonts>()
+        .map(|f| f.mono.clone())
+        .unwrap_or_else(|| clipx_core::MONO_FONT.into())
+}
+
+pub fn set_active_fonts(primary: &str, secondary: &str, cx: &mut App) {
+    let p = clipx_core::normalize_font_family(primary, clipx_core::DEFAULT_PRIMARY_FONT);
+    let s = clipx_core::normalize_font_family(secondary, clipx_core::DEFAULT_SECONDARY_FONT);
+    let unchanged = cx
+        .try_global::<ActiveFonts>()
+        .is_some_and(|cur| cur.primary.as_ref() == p && cur.secondary.as_ref() == s);
+    let theme_in_sync = !cx.has_global::<Theme>()
+        || (Theme::global(cx).font_family.as_ref() == p
+            && Theme::global(cx).mono_font_family.as_ref() == clipx_core::MONO_FONT);
+    if unchanged && theme_in_sync {
+        return;
+    }
+    let active = ActiveFonts {
+        primary: p.into(),
+        secondary: s.into(),
+        mono: clipx_core::MONO_FONT.into(),
+    };
+    cx.set_global(active.clone());
+    if cx.has_global::<Theme>() {
+        Theme::update(cx, |t| {
+            t.font_family = active.primary;
+            t.mono_font_family = active.mono;
+        });
+    }
+    cx.refresh_windows();
+}
+
 pub fn load_fonts(cx: &App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/JetBrainsMono-Regular.ttf"
+            "../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
         )),
         Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/JetBrainsMono-SemiBold.ttf"
+            "../../../assets/fonts/jetbrains-mono/JetBrainsMono-SemiBold.ttf"
         )),
         Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/JetBrainsMono-Bold.ttf"
+            "../../../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"
         )),
         Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/AdwaitaMono-Regular.ttf"
+            "../../../assets/fonts/adwaita-mono/AdwaitaMono-Regular.ttf"
         )),
-        Cow::Borrowed(include_bytes!("../../../assets/fonts/AdwaitaMono-Bold.ttf")),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/adwaita-mono/AdwaitaMono-Bold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/noto-sans/NotoSans-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/noto-sans/NotoSans-SemiBold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/noto-sans/NotoSans-Bold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/inter/Inter-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/inter/Inter-SemiBold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/inter/Inter-Bold.ttf")),
     ];
     cx.text_system()
         .add_fonts(fonts)
         .expect("Load bundled fonts");
-    for family in [UI_FONT, META_FONT] {
+    for &family in clipx_core::AVAILABLE_FONTS {
         let id = cx.text_system().resolve_font(&font(family));
         assert!(
             cx.text_system()
@@ -73,12 +156,17 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         if path == "simple.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../assets/simple.svg"
+                "../../../assets/icons/app/simple.svg"
             ))));
         }
         if path == "full.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../assets/full.svg"
+                "../../../assets/icons/app/full.svg"
+            ))));
+        }
+        if path == "clipx.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/icons/app/clipx.svg"
             ))));
         }
         let embedded: Option<&'static [u8]> = match path {
@@ -215,6 +303,56 @@ pub struct Palette {
     pub failed: Hsla,
     pub deleted: Hsla,
     pub on_danger: Hsla,
+}
+
+/// Centralized visual tokens for ClipX floating components (Context Menus, Tooltips, Droplists).
+/// All values are derived from the active Theme Engine `Palette` so light and dark themes
+/// stay consistent without any theme-specific hardcoded colors.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct FloatingTokens {
+    pub popup_bg: Hsla,
+    pub popup_border: Hsla,
+    pub popup_shadow: Vec<BoxShadow>,
+    pub popup_radius: Pixels,
+    pub tooltip_radius: Pixels,
+    pub popup_padding: Pixels,
+    pub item_radius: Pixels,
+    pub item_hover_bg: Hsla,
+    pub item_pressed_bg: Hsla,
+    pub item_selected_bg: Hsla,
+    pub disabled_fg: Hsla,
+    pub destructive_fg: Hsla,
+    pub separator_color: Hsla,
+    pub kbd_bg: Hsla,
+}
+
+impl FloatingTokens {
+    pub fn from_palette(p: Palette) -> Self {
+        let shadow_alpha = if p.is_dark { 0.42 } else { 0.14 };
+        Self {
+            popup_bg: p.popover_bg,
+            popup_border: p.line,
+            popup_shadow: vec![BoxShadow {
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(-2.),
+                inset: false,
+                color: gpui::black().opacity(shadow_alpha),
+            }],
+            popup_radius: px(10.),
+            tooltip_radius: px(8.),
+            popup_padding: px(4.),
+            item_radius: px(6.),
+            item_hover_bg: p.action_hover,
+            item_pressed_bg: p.action_active,
+            item_selected_bg: p.selected,
+            disabled_fg: p.text_disabled,
+            destructive_fg: p.bad,
+            separator_color: p.line.opacity(0.75),
+            kbd_bg: p.badge_bg,
+        }
+    }
 }
 fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -400,7 +538,7 @@ pub fn info_tip(
         .flex_shrink_0()
         .text_color(p.muted_icon)
         .hover(|d| d.text_color(p.text))
-        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .tooltip(crate::widgets::tooltip(tip))
         .child(icon("info").size(px(13.)))
 }
 
@@ -486,16 +624,18 @@ pub fn slot_action_variant(p: Palette, cx: &App) -> gpui_component::button::Butt
         .active(p.action_active)
 }
 
-pub fn tool(id: impl Into<ElementId>, name: &str, tip: impl Into<SharedString>) -> Button {
+/// Plain icon-only ghost button with zero tooltip — wrap with `widgets::with_tooltip`
+/// or `widgets::with_action_tooltip` so all ClipX tooltips share `ClipxTooltip`.
+pub fn tool_plain(id: impl Into<ElementId>, name: &str) -> Button {
     Button::new(id)
         .ghost()
         .small()
+        .rounded(px(6.))
         .icon(icon(name))
-        .tooltip(tip)
 }
+
 pub fn caption(s: impl Into<SharedString>, p: Palette) -> Div {
     div()
-        .font_family(META_FONT)
         .text_size(px(SECONDARY))
         .text_color(p.dim)
         .truncate()
@@ -621,9 +761,17 @@ fn titlebar_action_btn(
         .active(move |d| d.bg(active_bg).text_color(hover_fg))
         .focus(|d| d.border_1().border_color(p.accent))
         .when_some(tooltip_key, |d, key| {
-            d.tooltip(move |w, cx| {
-                gpui_component::tooltip::Tooltip::new(clipx_core::i18n::t(key)).build(w, cx)
-            })
+            if key == "tip-titlebar-settings" {
+                d.tooltip(crate::widgets::tooltip_with_action(
+                    clipx_core::i18n::t(key),
+                    &crate::Preferences,
+                    Some("ClipX"),
+                ))
+            } else {
+                d.tooltip(move |w, cx| {
+                    crate::widgets::ClipxTooltip::new(clipx_core::i18n::t(key)).build(w, cx)
+                })
+            }
         })
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
             w.prevent_default();

@@ -1103,7 +1103,7 @@ pub(crate) fn deleted_badge(id: impl Into<ElementId>, p: Palette) -> impl IntoEl
         .text_color(p.deleted)
         .text_size(px(11.))
         .tooltip(|w, cx| {
-            gpui_component::tooltip::Tooltip::new(i18n::t("tip-deleted-file")).build(w, cx)
+            crate::widgets::ClipxTooltip::new(i18n::t("tip-deleted-file")).build(w, cx)
         })
         .child(icon("trash").size(px(11.)))
         .child(i18n::t("state-deleted"))
@@ -1122,9 +1122,7 @@ fn job_title(job: &Job, p: Palette, badge_id: &'static str) -> Div {
                 .id((badge_id, id))
                 .flex_shrink_0()
                 .text_color(if job.playlist { p.accent } else { p.dim })
-                .tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(badge_tip.clone()).build(w, cx)
-                })
+                .tooltip(crate::widgets::tooltip(badge_tip.clone()))
                 .child(icon(badge_icon).size(px(14.))),
         )
         .child(
@@ -1153,8 +1151,7 @@ fn job_title(job: &Job, p: Palette, badge_id: &'static str) -> Div {
                     .text_color(p.bad)
                     .text_size(px(11.))
                     .tooltip(|w, cx| {
-                        gpui_component::tooltip::Tooltip::new(i18n::t("tip-deleted-file"))
-                            .build(w, cx)
+                        crate::widgets::ClipxTooltip::new(i18n::t("tip-deleted-file")).build(w, cx)
                     })
                     .child(icon("trash").size(px(11.)))
                     .child(i18n::t("state-deleted")),
@@ -1697,7 +1694,8 @@ impl Screen {
         let state_text = job_status(&j);
         let platform_text = j.platform_name().unwrap_or_else(|| "—".into());
 
-        w.open_dialog(cx, move |dialog, _, _| {
+        w.open_dialog(cx, move |dialog, _, cx| {
+            let mono = mono_font(cx);
             let prop_row = |id_suffix: &'static str,
                             label_key: &'static str,
                             v: String,
@@ -1711,23 +1709,24 @@ impl Screen {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .font_family(META_FONT)
+                            .font_family(mono.clone())
                             .text_size(px(12.))
                             .text_color(p.text)
                             .child(v),
                     )
                     .when_some(copy_val, |d, val| {
-                        d.child(
-                            tool(
+                        d.child(crate::widgets::with_tooltip(
+                            SharedString::from(format!("tip-copy-prop-{id_suffix}")),
+                            i18n::t("tip-copy-value"),
+                            tool_plain(
                                 SharedString::from(format!("copy-prop-{id_suffix}")),
                                 "copy",
-                                i18n::t("tip-copy-value"),
                             )
                             .xsmall()
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(val.clone()))
                             }),
-                        )
+                        ))
                     })
             };
             let mut body = col().gap(px(6.)).child(
@@ -2061,9 +2060,7 @@ impl Screen {
                             .id(("meta", id as usize))
                             .min_w_0()
                             .when(!tip.is_empty(), |c| {
-                                c.tooltip(move |w, cx| {
-                                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                                })
+                                c.tooltip(crate::widgets::tooltip(tip.clone()))
                             }),
                     )
                     .when(show_completed_status, |d| {
@@ -2184,10 +2181,8 @@ impl Screen {
                                             .flex()
                                             .items_center()
                                             .tooltip(move |w, cx| {
-                                                gpui_component::tooltip::Tooltip::new(i18n::t(
-                                                    tip_key,
-                                                ))
-                                                .build(w, cx)
+                                                crate::widgets::ClipxTooltip::new(i18n::t(tip_key))
+                                                    .build(w, cx)
                                             })
                                             .child(icon(glyph).size(px(11.)).text_color(color)),
                                     )
@@ -2230,12 +2225,16 @@ impl Screen {
         } else {
             let btn_variant = slot_action_variant(p, cx);
             let act_btn = |btn_id: &'static str, glyph: &'static str, tip: String| {
-                Button::new(btn_id)
+                let inner = Button::new(btn_id)
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
-                    .icon(icon(glyph).size(px(16.)))
-                    .tooltip(tip)
+                    .icon(icon(glyph).size(px(16.)));
+                crate::widgets::with_tooltip(
+                    SharedString::from(format!("tip-{btn_id}")),
+                    tip,
+                    inner,
+                )
             };
             if failed {
                 actions = actions.child(
@@ -2778,8 +2777,7 @@ impl Screen {
                 .active(|d| d.bg(p.action_active))
                 .when(!more_open, |d| {
                     d.tooltip(|w, cx| {
-                        gpui_component::tooltip::Tooltip::new(i18n::t("tip-more-options"))
-                            .build(w, cx)
+                        crate::widgets::ClipxTooltip::new(i18n::t("tip-more-options")).build(w, cx)
                     })
                 })
                 .child(icon("ellipsis").size(px(16.))),
@@ -2845,7 +2843,7 @@ impl Screen {
                     .active(|d| d.bg(p.action_active).text_color(p.text))
                     .when(!popover_open, |d| {
                         d.tooltip(|w, cx| {
-                            gpui_component::tooltip::Tooltip::new(i18n::t("playlist-popover-title"))
+                            crate::widgets::ClipxTooltip::new(i18n::t("playlist-popover-title"))
                                 .build(w, cx)
                         })
                     })
@@ -3032,10 +3030,7 @@ impl Screen {
                                                     });
                                                 })
                                         })
-                                        .tooltip(move |w, cx| {
-                                            gpui_component::tooltip::Tooltip::new(title_tip.clone())
-                                                .build(w, cx)
-                                        })
+                                        .tooltip(crate::widgets::tooltip(title_tip.clone()))
                                         .child(
                                             caption(num_str, p)
                                                 .w(px(20.))
@@ -3083,15 +3078,16 @@ impl Screen {
                 });
             actions = actions.child(tracks_popover);
         } else {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-open", id as usize),
+                i18n::t("tip-open-file"),
                 Button::new("open")
                     .custom(slot_action_variant(p, cx))
                     .size(px(32.))
                     .rounded(px(7.))
                     .icon(icon("play").size(px(16.)))
-                    .tooltip(i18n::t("tip-open-file"))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_completed_job(id, w, cx))),
-            );
+            ));
         }
         let menu_data = self.completed_menu_data(j, from_history, p, cx);
         actions.child(self.more_menu_trigger(id, p, cx, move |menu, w, cx| {

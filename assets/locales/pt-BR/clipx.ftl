@@ -206,6 +206,7 @@ settings-section-about = Sobre
 
 ## Configurações — Subseções
 settings-sub-theme = Tema
+settings-sub-fonts = Fontes
 settings-sub-metadata = Metadados dos downloads
 settings-sub-statusbar = Barra de status
 settings-sub-network = Rede
@@ -241,6 +242,10 @@ pref-accent-info = Altera a cor de destaque principal usada em toda a interface.
 pref-accent-invalid = Informe uma cor hexadecimal válida (#RRGGBB).
 pref-reduce-motion = Reduzir animações
 pref-reduce-motion-info = Reduz animações não essenciais da interface.
+pref-primary-font = Fonte principal
+pref-primary-font-info = Usada nos textos da interface, botões, campos, menus, tooltips, diálogos e barra de status.
+pref-secondary-font = Fonte secundária
+pref-secondary-font-info = Usada nos cabeçalhos de grupo da barra lateral, títulos de seções e cabeçalhos de listas. A fonte monoespaçada permanece na saída do Terminal.
 pref-meta-show = Exibir metadados técnicos
 pref-meta-format = Exibir formato do arquivo
 pref-meta-resolution = Exibir resolução
@@ -415,6 +420,7 @@ about-built-with = Desenvolvido com
 about-build-info = Informações da compilação
 about-project-credits = Projeto e créditos
 about-app-version = Versão do aplicativo
+about-version-arch = Versão { $version } ({ $arch })
 about-build-profile = Perfil de compilação
 about-target-arch = Arquitetura de destino
 about-os = Sistema operacional

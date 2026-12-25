@@ -1894,7 +1894,9 @@ impl Screen {
                             .items_center()
                             .child(caption(dest_display, p).text_color(p.text).truncate()),
                     )
-                    .child(
+                    .child(crate::widgets::with_tooltip(
+                        "tip-cmp-open-dest",
+                        i18n::t("cmp-open-folder"),
                         Button::new("cmp-open-dest")
                             .ghost()
                             .size(px(34.))
@@ -1903,9 +1905,8 @@ impl Screen {
                             .border_color(p.line)
                             .bg(p.bg)
                             .icon(icon("folder-open").size(px(15.)))
-                            .tooltip(i18n::t("cmp-open-folder"))
                             .on_click(move |_, _, _| clipx_platform::open(dest_open.clone())),
-                    )
+                    ))
                     .child(
                         Button::new("cmp-browse")
                             .outline()
@@ -2041,62 +2042,67 @@ impl Screen {
         let mut actions = row().gap(px(4.)).flex_shrink_0().items_center();
         if state == CompressorState::Completed {
             if let Some(path) = out_path {
-                actions = actions.child(
+                actions = actions.child(crate::widgets::with_tooltip(
+                    ("tip-cmp-open", id as usize),
+                    i18n::t("cmp-open-file"),
                     Button::new(("cmp-open", id as usize))
                         .custom(btn_variant)
                         .size(px(30.))
                         .rounded(px(7.))
                         .icon(icon("play").size(px(15.)))
-                        .tooltip(i18n::t("cmp-open-file"))
                         .on_click(move |_, _, _| clipx_platform::play_media(path.clone())),
-                );
+                ));
             }
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-cmp-dir", id as usize),
+                i18n::t("cmp-open-folder"),
                 Button::new(("cmp-dir", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("folder-open").size(px(15.)))
-                    .tooltip(i18n::t("cmp-open-folder"))
                     .on_click(move |_, _, _| clipx_platform::open(out_folder.clone())),
-            );
+            ));
         } else if matches!(state, CompressorState::Failed | CompressorState::Cancelled) && !deleted
         {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-cmp-retry", id as usize),
+                i18n::t("cmp-retry"),
                 Button::new(("cmp-retry", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("rotate-cw").size(px(15.)))
-                    .tooltip(i18n::t("cmp-retry"))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.compressor.send(CompressorRequest::Retry(id));
                     })),
-            );
+            ));
         } else if state.is_active() {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-cmp-cancel", id as usize),
+                i18n::t("cmp-cancel"),
                 Button::new(("cmp-cancel", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("circle-stop").size(px(15.)))
-                    .tooltip(i18n::t("cmp-cancel"))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.compressor.send(CompressorRequest::Cancel(id));
                     })),
-            );
+            ));
         } else {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-cmp-remove", id as usize),
+                i18n::t("cmp-remove"),
                 Button::new(("cmp-remove", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("x").size(px(15.)))
-                    .tooltip(i18n::t("cmp-remove"))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.compressor.send(CompressorRequest::RemoveJob(id));
                     })),
-            );
+            ));
         }
         actions = actions.child(more_btn);
 

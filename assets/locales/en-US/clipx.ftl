@@ -207,6 +207,7 @@ settings-section-about = About
 
 ## Settings — Subsections
 settings-sub-theme = Theme
+settings-sub-fonts = Fonts
 settings-sub-metadata = Download metadata
 settings-sub-statusbar = Status bar
 settings-sub-network = Network
@@ -242,6 +243,10 @@ pref-accent-info = Changes the primary accent color used throughout the interfac
 pref-accent-invalid = Enter a valid hex color (#RRGGBB).
 pref-reduce-motion = Reduce Motion
 pref-reduce-motion-info = Reduces non-essential interface animations.
+pref-primary-font = Primary font
+pref-primary-font-info = Used for interface text, buttons, inputs, menus, tooltips, dialogs, and the status bar.
+pref-secondary-font = Secondary font
+pref-secondary-font-info = Used for sidebar group headers, section headings, and list headers. Monospace stays active in the Terminal output.
 pref-meta-show = Show technical metadata
 pref-meta-format = Show file format
 pref-meta-resolution = Show resolution
@@ -416,6 +421,7 @@ about-built-with = Built with
 about-build-info = Build information
 about-project-credits = Project and credits
 about-app-version = Application version
+about-version-arch = Version { $version } ({ $arch })
 about-build-profile = Build profile
 about-target-arch = Target architecture
 about-os = Operating system

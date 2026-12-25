@@ -5,6 +5,7 @@ pub(crate) enum SettingsCategory {
     General,
     Appearance,
     ThemeSub,
+    FontsSub,
     MetaSub,
     StatusBarSub,
     Notifications,
@@ -36,9 +37,11 @@ impl SettingsCategory {
     pub fn page(self) -> SettingsPage {
         match self {
             Self::General => SettingsPage::General,
-            Self::Appearance | Self::ThemeSub | Self::MetaSub | Self::StatusBarSub => {
-                SettingsPage::Appearance
-            }
+            Self::Appearance
+            | Self::ThemeSub
+            | Self::FontsSub
+            | Self::MetaSub
+            | Self::StatusBarSub => SettingsPage::Appearance,
             Self::Notifications => SettingsPage::Notifications,
             Self::Downloads => SettingsPage::Downloads,
             Self::Network => SettingsPage::Network,
@@ -55,8 +58,9 @@ impl SettingsCategory {
     pub fn anchor_index(self) -> usize {
         match self {
             Self::Appearance | Self::ThemeSub => 0,
-            Self::MetaSub => 1,
-            Self::StatusBarSub => 2,
+            Self::FontsSub => 1,
+            Self::MetaSub => 2,
+            Self::StatusBarSub => 3,
             Self::Advanced | Self::BehaviorSub => 0,
             Self::PostProcSub => 1,
             Self::ToolsSub => 2,
@@ -67,7 +71,8 @@ impl SettingsCategory {
     pub fn from_page_anchor(page: SettingsPage, anchor: usize) -> Self {
         match (page, anchor) {
             (SettingsPage::Appearance, 0) => Self::ThemeSub,
-            (SettingsPage::Appearance, 1) => Self::MetaSub,
+            (SettingsPage::Appearance, 1) => Self::FontsSub,
+            (SettingsPage::Appearance, 2) => Self::MetaSub,
             (SettingsPage::Appearance, _) => Self::StatusBarSub,
             (SettingsPage::Advanced, 0) => Self::BehaviorSub,
             (SettingsPage::Advanced, 1) => Self::PostProcSub,
@@ -87,6 +92,7 @@ impl SettingsCategory {
             Self::General => i18n::t("settings-cat-general"),
             Self::Appearance => i18n::t("settings-cat-appearance"),
             Self::ThemeSub => i18n::t("settings-sub-theme"),
+            Self::FontsSub => i18n::t("settings-sub-fonts"),
             Self::MetaSub => i18n::t("settings-sub-metadata"),
             Self::StatusBarSub => i18n::t("settings-sub-statusbar"),
             Self::Notifications => i18n::t("settings-cat-notifications"),
@@ -99,6 +105,38 @@ impl SettingsCategory {
             Self::Tools => i18n::t("settings-cat-tools"),
             Self::Terminal => i18n::t("settings-cat-terminal"),
             Self::About => i18n::t("settings-cat-about"),
+        }
+    }
+
+    /// Additional EN/PT search terms reflecting where options actually live.
+    pub fn search_keywords(self) -> &'static str {
+        match self {
+            Self::General => "language idioma clipboard notifications minimize double click enter",
+            Self::Appearance => {
+                "theme tema accent cor font fonte typography tipografia metadata status"
+            }
+            Self::ThemeSub => "theme tema accent cor color dark light reduce motion",
+            Self::FontsSub => {
+                "font fonte fonts fontes typography tipografia primary secondary primaria secundaria noto sans inter jetbrains adwaita"
+            }
+            Self::MetaSub => {
+                "metadata metadados format resolution fps codecs bitrate size duration author platform date"
+            }
+            Self::StatusBarSub => "status bar barra sidebar speed velocidade",
+            Self::Notifications => "notifications notificacoes",
+            Self::Downloads => "downloads folder pasta limit retry organize",
+            Self::Network => "network rede proxy speed timeout retries",
+            Self::Advanced => "advanced avancado behavior post processing tools diagnostics",
+            Self::BehaviorSub => {
+                "behavior comportamento resume partial filenames embed metadata thumbnail subtitles"
+            }
+            Self::PostProcSub => "post processing ffmpeg audio quality codec threads",
+            Self::ToolsSub => "tools ferramentas ytdlp ffmpeg ffprobe diagnostics",
+            Self::Tools => "tools ferramentas converter compressor terminal",
+            Self::Terminal => "terminal logs scrollback wrap",
+            Self::About => {
+                "about sobre version versao updates atualizacoes check automatically last checked preview built with license mit credits"
+            }
         }
     }
 
@@ -142,6 +180,7 @@ pub(crate) struct SettingsView {
     pub advanced_open: bool,
     pub search: Entity<InputState>,
     pub scroll: ScrollHandle,
+    pub focus: FocusHandle,
     pub screen: WeakEntity<Screen>,
     pub last_lang: String,
     scroll_spy_ignore: bool,
@@ -155,12 +194,15 @@ impl SettingsView {
             cx.new(|cx| InputState::new(w, cx).placeholder(i18n::t("settings-search-placeholder")));
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
         Self {
             category: saved.category,
             appearance_open: saved.appearance_open,
             advanced_open: saved.advanced_open,
             search,
             scroll: ScrollHandle::new(),
+            focus,
             screen,
             last_lang: lang,
             scroll_spy_ignore: false,
@@ -212,12 +254,27 @@ impl SettingsView {
             return;
         }
         let page = self.category.page();
-        if !matches!(page, SettingsPage::Appearance | SettingsPage::Advanced) {
-            return;
+        let section_count = match page {
+            SettingsPage::Appearance => 4usize,
+            SettingsPage::Advanced => 3usize,
+            _ => return,
+        };
+        let viewport = self.scroll.bounds();
+        let offset_y = -f32::from(self.scroll.offset().y);
+        let max_offset = f32::from(self.scroll.max_offset().y).max(0.0);
+        // GPUI's `ScrollHandle::bounds_for_item` returns pre-scroll coordinates
+        // (recorded before applying `scroll_offset`). Convert them to viewport-
+        // relative pre-scroll tops so `resolve_scroll_spy_section` can subtract
+        // the live `offset_y` on every scroll event, resize, or font change.
+        let mut pre_scroll_tops = Vec::with_capacity(section_count);
+        for ix in 0..section_count {
+            let Some(item_bounds) = self.scroll.bounds_for_item(ix) else {
+                return;
+            };
+            pre_scroll_tops.push(f32::from(item_bounds.top() - viewport.top()));
         }
-        let max_anchor = 2usize;
-        let top_ix = self.scroll.logical_scroll_top().0.min(max_anchor);
-        let target = SettingsCategory::from_page_anchor(page, top_ix);
+        let active_ix = resolve_scroll_spy_section(&pre_scroll_tops, offset_y, max_offset, 56.0);
+        let target = SettingsCategory::from_page_anchor(page, active_ix);
         if self.category != target {
             self.category = target;
             self.persist_ui_state(cx);
@@ -251,9 +308,7 @@ impl SettingsView {
             .rounded(px(6.))
             .cursor_pointer()
             .when(indent, |d| {
-                d.tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip_label.clone()).build(w, cx)
-                })
+                d.tooltip(crate::widgets::tooltip(tip_label.clone()))
             })
             .bg(if is_sel && has_children.is_none() {
                 p.selected
@@ -404,7 +459,9 @@ impl Render for SettingsView {
             .id("settings-cat-scroll");
 
         let show = |cat: SettingsCategory| {
-            query_lower.is_empty() || cat.label().to_ascii_lowercase().contains(&query_lower)
+            query_lower.is_empty()
+                || cat.label().to_ascii_lowercase().contains(&query_lower)
+                || cat.search_keywords().contains(&query_lower)
         };
 
         if show(SettingsCategory::General) {
@@ -412,6 +469,7 @@ impl Render for SettingsView {
         }
         let app_subs: Vec<SettingsCategory> = [
             SettingsCategory::ThemeSub,
+            SettingsCategory::FontsSub,
             SettingsCategory::MetaSub,
             SettingsCategory::StatusBarSub,
         ]
@@ -547,10 +605,7 @@ impl Render for SettingsView {
                                 .cursor_pointer()
                                 .text_color(p.dim)
                                 .hover(|d| d.bg(p.hover).text_color(p.text))
-                                .tooltip(move |w, cx| {
-                                    gpui_component::tooltip::Tooltip::new(clear_tip.clone())
-                                        .build(w, cx)
-                                })
+                                .tooltip(crate::widgets::tooltip(clear_tip.clone()))
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.search.update(cx, |inp, cx| {
                                         inp.set_value(String::new(), w, cx);
@@ -614,11 +669,15 @@ impl Render for SettingsView {
             .overflow_hidden()
             .bg(p.bg)
             .text_color(p.text)
-            .font_family(UI_FONT)
+            .font_family(primary_font(cx))
             .text_size(px(BODY))
+            .track_focus(&self.focus)
+            .key_context("ClipXSettingsWindow")
+            .on_action(cx.listener(|_, _: &Dismiss, w, cx| {
+                close_settings_window(w, cx);
+            }))
             .child(minimal_title_with_close(w, p, radii, |w, cx| {
-                cx.global_mut::<AppController>().settings_window = None;
-                w.remove_window();
+                close_settings_window(w, cx);
             }))
             .child(
                 row()
@@ -634,6 +693,37 @@ impl Render for SettingsView {
                 |d, el| d.child(el),
             )
     }
+}
+
+fn resolve_scroll_spy_section(
+    pre_scroll_tops_rel: &[f32],
+    offset_y: f32,
+    max_offset: f32,
+    reference_y: f32,
+) -> usize {
+    if pre_scroll_tops_rel.is_empty() {
+        return 0;
+    }
+    // Only snap to the final section at the actual end of scroll, never merely
+    // because the last section becomes partially visible near the bottom.
+    if max_offset > 0.0 && offset_y >= max_offset - 12.0 {
+        return pre_scroll_tops_rel.len() - 1;
+    }
+    let mut found = 0usize;
+    for (ix, &pre_top) in pre_scroll_tops_rel.iter().enumerate() {
+        let visual_top = pre_top - offset_y;
+        if visual_top <= reference_y {
+            found = ix;
+        } else {
+            break;
+        }
+    }
+    found
+}
+
+fn close_settings_window(w: &mut Window, cx: &mut App) {
+    cx.global_mut::<AppController>().settings_window = None;
+    w.remove_window();
 }
 
 pub(crate) fn open_settings_window(cx: &mut App) {
@@ -678,4 +768,73 @@ pub(crate) fn open_settings_window(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_scroll_spy_section;
+
+    #[::core::prelude::v1::test]
+    fn scroll_spy_tracks_all_intermediate_sections_both_directions() {
+        // Pre-scroll relative tops for Theme (0), Fonts (1), Download metadata (2), Status bar (3)
+        let tops = [0.0, 220.0, 390.0, 980.0];
+        let max_offset = 680.0;
+        let ref_y = 56.0;
+
+        // Scrolling down
+        assert_eq!(resolve_scroll_spy_section(&tops, 0.0, max_offset, ref_y), 0);
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 160.0, max_offset, ref_y),
+            0
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 170.0, max_offset, ref_y),
+            1
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 320.0, max_offset, ref_y),
+            1
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 340.0, max_offset, ref_y),
+            2
+        );
+        // Partially visible last section must NOT prematurely jump to Status bar
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 600.0, max_offset, ref_y),
+            2
+        );
+        // True bottom of scroll selects Status bar even if it cannot reach ref_y
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 672.0, max_offset, ref_y),
+            3
+        );
+
+        // Scrolling back up
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 600.0, max_offset, ref_y),
+            2
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 340.0, max_offset, ref_y),
+            2
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 200.0, max_offset, ref_y),
+            1
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 20.0, max_offset, ref_y),
+            0
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_spy_handles_non_scrollable_and_empty_pages() {
+        assert_eq!(resolve_scroll_spy_section(&[], 0.0, 0.0, 56.0), 0);
+        assert_eq!(
+            resolve_scroll_spy_section(&[0.0, 120.0, 260.0], 0.0, 0.0, 56.0),
+            0
+        );
+    }
 }

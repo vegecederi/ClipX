@@ -52,8 +52,8 @@ install -m755 "$tools_dir/deno" "$appdir/usr/bin/bin/deno"
 
 install -m644 "$repo_root/assets/clipx.desktop" "$appdir/usr/share/applications/clipx.desktop"
 install -m644 "$repo_root/assets/clipx.desktop" "$appdir/clipx.desktop"
-install -m644 "$repo_root/assets/clipx.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/clipx.svg"
-install -m644 "$repo_root/assets/clipx.svg" "$appdir/clipx.svg"
+install -m644 "$repo_root/assets/icons/app/clipx.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/clipx.svg"
+install -m644 "$repo_root/assets/icons/app/clipx.svg" "$appdir/clipx.svg"
 ln -sf clipx.svg "$appdir/.DirIcon"
 
 install -m644 "$repo_root/LICENSE" "$appdir/usr/share/LICENSE"

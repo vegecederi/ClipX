@@ -480,7 +480,6 @@ impl Screen {
         };
         let sessions = self.terminal.sessions.clone();
         let selected_session = self.terminal_session;
-        let weak = cx.weak_entity();
         let auto_scroll = self.prefs.terminal.auto_scroll && !self.terminal_auto_paused;
         let word_wrap = self.prefs.terminal.word_wrap;
         let font_size_px = self.prefs.terminal.font_size.clamp(10, 18);
@@ -540,102 +539,94 @@ impl Screen {
                         }),
                     ),
             )
-            .child(
-                Button::new("term-process")
-                    .small()
-                    .outline()
-                    .label(current_label)
-                    .icon(icon("chevron-down"))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let w0 = weak.clone();
-                        menu = menu.scrollable(true).max_h(px(260.)).item(
-                            PopupMenuItem::new(i18n::t("terminal-all-processes"))
-                                .checked(selected_session.is_none())
-                                .on_click(move |_, _, cx| {
-                                    let _ = w0.update(cx, |s, cx| {
-                                        s.terminal_session = None;
-                                        s.terminal_selected.clear();
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                        for sess in &sessions {
-                            let sid = sess.id;
-                            let pid = sess.pid.map(|p| format!(" · PID {p}")).unwrap_or_default();
-                            let label = if sid == 0 {
-                                format!("{}{}", sess.title, pid)
-                            } else {
-                                format!("{} · #{}{}", sess.title, sid, pid)
-                            };
-                            let w_item = weak.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(label)
-                                    .checked(selected_session == Some(sid))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = w_item.update(cx, |s, cx| {
-                                            s.terminal_session = Some(sid);
-                                            s.terminal_selected.clear();
-                                            cx.notify();
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
-            .child(div().flex_1())
-            .child(
-                tool(
-                    "term-copy",
-                    "copy",
-                    format!("{}  Ctrl+C", i18n::t("terminal-copy-output")),
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.copy_terminal_output(w, cx))),
-            )
-            .child(
-                tool("term-export", "file-down", i18n::t("terminal-export-log"))
-                    .on_click(cx.listener(|s, _, w, cx| s.export_terminal_log(w, cx))),
-            )
-            .child(
-                tool("term-clear", "eraser", i18n::t("terminal-clear")).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.terminal.clear(s.terminal_session);
+            .child({
+                let mut options = vec![i18n::t("terminal-all-processes")];
+                let mut session_ids: Vec<Option<i64>> = vec![None];
+                let mut selected_idx = 0usize;
+                for sess in &sessions {
+                    let sid = sess.id;
+                    let pid = sess.pid.map(|p| format!(" · PID {p}")).unwrap_or_default();
+                    let label = if sid == 0 {
+                        format!("{}{}", sess.title, pid)
+                    } else {
+                        format!("{} · #{}{}", sess.title, sid, pid)
+                    };
+                    if selected_session == Some(sid) {
+                        selected_idx = options.len();
+                    }
+                    options.push(label);
+                    session_ids.push(Some(sid));
+                }
+                crate::widgets::droplist(
+                    "term-process",
+                    current_label,
+                    options,
+                    Some(selected_idx),
+                    false,
+                    false,
+                    px(260.),
+                    p,
+                    cx,
+                    move |s, i, _, cx| {
+                        s.terminal_session = session_ids.get(i).copied().flatten();
                         s.terminal_selected.clear();
-                        s.terminal_unread = false;
                         cx.notify();
                     },
-                )),
-            )
-            .child(
-                tool("term-wrap", "text-wrap", i18n::t("terminal-wordwrap"))
+                )
+            })
+            .child(div().flex_1())
+            .child(crate::widgets::with_tooltip(
+                "tip-term-copy",
+                format!("{}  Ctrl+C", i18n::t("terminal-copy-output")),
+                tool_plain("term-copy", "copy")
+                    .on_click(cx.listener(|s, _, w, cx| s.copy_terminal_output(w, cx))),
+            ))
+            .child(crate::widgets::with_tooltip(
+                "tip-term-export",
+                i18n::t("terminal-export-log"),
+                tool_plain("term-export", "file-down")
+                    .on_click(cx.listener(|s, _, w, cx| s.export_terminal_log(w, cx))),
+            ))
+            .child(crate::widgets::with_tooltip(
+                "tip-term-clear",
+                i18n::t("terminal-clear"),
+                tool_plain("term-clear", "eraser").on_click(cx.listener(|s, _, _, cx| {
+                    s.terminal.clear(s.terminal_session);
+                    s.terminal_selected.clear();
+                    s.terminal_unread = false;
+                    cx.notify();
+                })),
+            ))
+            .child(crate::widgets::with_tooltip(
+                "tip-term-wrap",
+                i18n::t("terminal-wordwrap"),
+                tool_plain("term-wrap", "text-wrap")
                     .selected(word_wrap)
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.prefs.terminal.word_wrap = !s.prefs.terminal.word_wrap;
                         s.save(cx);
                     })),
-            )
-            .child(
-                tool(
-                    "term-autoscroll",
-                    "arrow-down-to-line",
-                    i18n::t("terminal-autoscroll"),
-                )
-                .selected(auto_scroll)
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if s.terminal_auto_paused {
-                        s.terminal_auto_paused = false;
-                        s.terminal_unread = false;
-                        s.scroll_terminal_to_bottom();
-                        cx.notify();
-                    } else {
-                        s.prefs.terminal.auto_scroll = !s.prefs.terminal.auto_scroll;
-                        if s.prefs.terminal.auto_scroll {
+            ))
+            .child(crate::widgets::with_tooltip(
+                "tip-term-autoscroll",
+                i18n::t("terminal-autoscroll"),
+                tool_plain("term-autoscroll", "arrow-down-to-line")
+                    .selected(auto_scroll)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if s.terminal_auto_paused {
+                            s.terminal_auto_paused = false;
+                            s.terminal_unread = false;
                             s.scroll_terminal_to_bottom();
+                            cx.notify();
+                        } else {
+                            s.prefs.terminal.auto_scroll = !s.prefs.terminal.auto_scroll;
+                            if s.prefs.terminal.auto_scroll {
+                                s.scroll_terminal_to_bottom();
+                            }
+                            s.save(cx);
                         }
-                        s.save(cx);
-                    }
-                })),
-            );
+                    })),
+            ));
 
         let console_body: AnyElement = if indices.is_empty() {
             let msg = if !query.is_empty() {
@@ -653,7 +644,6 @@ impl Screen {
                 .child(
                     div()
                         .max_w(px(460.))
-                        .font_family(META_FONT)
                         .text_size(px(SECONDARY))
                         .line_height(px(18.))
                         .text_color(p.dim)
@@ -684,7 +674,6 @@ impl Screen {
                     .rounded_full()
                     .bg(p.accent)
                     .text_color(p.ink)
-                    .font_family(META_FONT)
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
@@ -720,7 +709,7 @@ impl Screen {
                             .min_w_0()
                             .px_3()
                             .py(px(2.))
-                            .font_family(META_FONT)
+                            .font_family(mono_font(cx))
                             .text_size(font_size)
                             .line_height(line_height)
                             .text_color(color)
@@ -792,7 +781,7 @@ impl Screen {
                                             .min_w_full()
                                             .px_3()
                                             .py(px(2.))
-                                            .font_family(META_FONT)
+                                            .font_family(mono_font(cx))
                                             .text_size(font_size)
                                             .line_height(line_height)
                                             .text_color(color)

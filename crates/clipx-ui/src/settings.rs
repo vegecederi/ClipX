@@ -53,6 +53,7 @@ impl Screen {
                     .pb(px(6.))
                     .border_b_1()
                     .border_color(p.line)
+                    .font_family(secondary_font(cx))
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
@@ -215,132 +216,10 @@ impl Screen {
                         s.sync_placeholders(w, cx);
                     },
                 );
-                let upd_state = cx
-                    .try_global::<AppController>()
-                    .map(|c| c.update_state.clone())
-                    .unwrap_or(clipx_updater::UpdateState::Idle);
-                let is_checking_updates =
-                    matches!(upd_state, clipx_updater::UpdateState::Checking { .. });
-                let is_downloading_update = matches!(
-                    upd_state,
-                    clipx_updater::UpdateState::Downloading { .. }
-                        | clipx_updater::UpdateState::Verifying { .. }
-                        | clipx_updater::UpdateState::Installing { .. }
-                );
-                let auto_check_lbl = i18n::t("pref-auto-check-updates");
-                let auto_check_row = Self::preference(
-                    "auto-check-updates",
-                    auto_check_lbl.clone(),
-                    Some(i18n::t("pref-auto-check-updates-info")),
-                    prefs.updates.auto_check != defaults.updates.auto_check,
-                    Switch::new("switch-auto-check-updates")
-                        .checked(prefs.updates.auto_check)
-                        .color(p.accent)
-                        .accessibility_label(auto_check_lbl)
-                        .tab_stop(true)
-                        .on_change(cx.listener(|s, value: &bool, _, cx| {
-                            s.prefs.updates.auto_check = *value;
-                            if cx.has_global::<AppController>() {
-                                cx.global::<AppController>().updater.set_auto_check(*value);
-                            }
-                            s.save(cx);
-                        })),
-                    p,
-                    cx,
-                    |s, _, cx| {
-                        s.prefs.updates.auto_check = true;
-                        if cx.has_global::<AppController>() {
-                            cx.global::<AppController>().updater.set_auto_check(true);
-                        }
-                    },
-                );
-                let check_status_desc = match &upd_state {
-                    clipx_updater::UpdateState::Checking { .. } => {
-                        i18n::t("pref-check-updates-checking")
-                    }
-                    clipx_updater::UpdateState::UpToDate { .. } => {
-                        i18n::t("pref-check-updates-up-to-date")
-                    }
-                    clipx_updater::UpdateState::UpdateAvailable(meta) => i18n::t_args(
-                        "update-notif-available-body",
-                        &[("version", meta.tag_name.clone().into())],
-                    ),
-                    clipx_updater::UpdateState::ReadyToInstall { .. } => {
-                        i18n::t("update-dialog-ready")
-                    }
-                    clipx_updater::UpdateState::Failed {
-                        message,
-                        manual: true,
-                    } => {
-                        if message == "rate-limit" {
-                            i18n::t("update-dialog-rate-limit")
-                        } else {
-                            message.clone()
-                        }
-                    }
-                    _ => i18n::t("pref-check-updates-info"),
-                };
-                let check_updates_row = Self::preference(
-                    "check-updates",
-                    i18n::t("pref-check-app-updates"),
-                    Some(check_status_desc),
-                    false,
-                    Button::new("btn-check-updates")
-                        .small()
-                        .outline()
-                        .disabled(is_checking_updates || is_downloading_update)
-                        .label(if is_checking_updates {
-                            i18n::t("pref-check-updates-checking")
-                        } else {
-                            i18n::t("pref-check-updates-btn")
-                        })
-                        .on_click(|_, _, cx| {
-                            if !cx.has_global::<AppController>() {
-                                return;
-                            }
-                            let c = cx.global::<AppController>();
-                            if matches!(
-                                c.update_state,
-                                clipx_updater::UpdateState::UpdateAvailable(_)
-                                    | clipx_updater::UpdateState::ReadyToInstall { .. }
-                            ) {
-                                crate::updater_ui::open_update_dialog(cx);
-                            } else {
-                                c.updater.check_now(true);
-                            }
-                        }),
-                    p,
-                    cx,
-                    |_, _, _| {},
-                );
-                let current_version_row = Self::preference(
-                    "current-version",
-                    i18n::t("pref-current-version"),
-                    None,
-                    false,
-                    div()
-                        .text_size(px(SECONDARY))
-                        .text_color(p.dim)
-                        .child(clipx_core::app_version_display()),
-                    p,
-                    cx,
-                    |_, _, _| {},
-                );
-                let last_checked_row = Self::preference(
-                    "last-checked",
-                    i18n::t("pref-last-checked"),
-                    None,
-                    false,
-                    div().text_size(px(SECONDARY)).text_color(p.dim).child(
-                        crate::updater_ui::format_last_checked(prefs.updates.last_checked),
-                    ),
-                    p,
-                    cx,
-                    |_, _, _| {},
-                );
 
-                vec![
-                    flat_group!(i18n::t("settings-section-general"), |d: Div| d
+                vec![flat_group!(
+                    i18n::t("settings-section-general"),
+                    |d: Div| d
                         .child(language_row)
                         .child(toggle!(
                             clipboard,
@@ -371,35 +250,8 @@ impl Screen {
                             "open-enter",
                             i18n::t("pref-open-enter"),
                             Some(i18n::t("pref-open-enter-info"))
-                        ))),
-                    flat_group!(i18n::t("settings-section-updates"), |d: Div| {
-                        let d = d
-                            .child(auto_check_row)
-                            .child(check_updates_row)
-                            .child(current_version_row)
-                            .child(last_checked_row);
-                        // TEMPORARY: Remove before v26.4 release.
-                        // Debug-only button to visually inspect the real Update Dialog without network access.
-                        #[cfg(debug_assertions)]
-                        let d = d.child(Self::preference(
-                            "preview-update-dialog",
-                            i18n::t("pref-preview-update-dialog"),
-                            Some(i18n::t("pref-preview-update-dialog-info")),
-                            false,
-                            Button::new("btn-preview-update-dialog")
-                                .small()
-                                .outline()
-                                .label(i18n::t("pref-preview-update-dialog"))
-                                .on_click(|_, _, cx| {
-                                    crate::updater_ui::open_update_preview(cx);
-                                }),
-                            p,
-                            cx,
-                            |_, _, _| {},
-                        ));
-                        d
-                    }),
-                ]
+                        ))
+                )]
             }
 
             SettingsPage::Appearance => {
@@ -482,9 +334,79 @@ impl Screen {
                         });
                     },
                 );
+                let font_options: Vec<String> = clipx_core::AVAILABLE_FONTS
+                    .iter()
+                    .map(|&f| f.to_string())
+                    .collect();
+                let current_primary = clipx_core::normalize_font_family(
+                    &prefs.primary_font,
+                    clipx_core::DEFAULT_PRIMARY_FONT,
+                );
+                let current_secondary = clipx_core::normalize_font_family(
+                    &prefs.secondary_font,
+                    clipx_core::DEFAULT_SECONDARY_FONT,
+                );
+                let primary_font_row = Self::preference(
+                    "primary-font",
+                    i18n::t("pref-primary-font"),
+                    Some(i18n::t("pref-primary-font-info")),
+                    current_primary != clipx_core::DEFAULT_PRIMARY_FONT,
+                    choices(
+                        "primary-font",
+                        current_primary.to_string(),
+                        font_options.clone(),
+                        cx,
+                        |s, i, _, cx| {
+                            if let Some(&family) = clipx_core::AVAILABLE_FONTS.get(i) {
+                                s.prefs.primary_font = family.into();
+                                set_active_fonts(
+                                    &s.prefs.primary_font,
+                                    &s.prefs.secondary_font,
+                                    cx,
+                                );
+                                s.save(cx);
+                            }
+                        },
+                    ),
+                    p,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.primary_font = clipx_core::DEFAULT_PRIMARY_FONT.into();
+                        set_active_fonts(&s.prefs.primary_font, &s.prefs.secondary_font, cx);
+                    },
+                );
+                let secondary_font_row = Self::preference(
+                    "secondary-font",
+                    i18n::t("pref-secondary-font"),
+                    Some(i18n::t("pref-secondary-font-info")),
+                    current_secondary != clipx_core::DEFAULT_SECONDARY_FONT,
+                    choices(
+                        "secondary-font",
+                        current_secondary.to_string(),
+                        font_options,
+                        cx,
+                        |s, i, _, cx| {
+                            if let Some(&family) = clipx_core::AVAILABLE_FONTS.get(i) {
+                                s.prefs.secondary_font = family.into();
+                                set_active_fonts(
+                                    &s.prefs.primary_font,
+                                    &s.prefs.secondary_font,
+                                    cx,
+                                );
+                                s.save(cx);
+                            }
+                        },
+                    ),
+                    p,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.secondary_font = clipx_core::DEFAULT_SECONDARY_FONT.into();
+                        set_active_fonts(&s.prefs.primary_font, &s.prefs.secondary_font, cx);
+                    },
+                );
                 let meta_disabled = !prefs.metadata.show_technical;
 
-                // Anchor 0: Theme · Anchor 1: Download metadata · Anchor 2: Status bar
+                // Anchor 0: Theme · Anchor 1: Fonts · Anchor 2: Download metadata · Anchor 3: Status bar
                 vec![
                     flat_group!(i18n::t("settings-sub-theme"), |d: Div| d
                         .child(theme_row)
@@ -495,6 +417,9 @@ impl Screen {
                             i18n::t("pref-reduce-motion"),
                             Some(i18n::t("pref-reduce-motion-info"))
                         ))),
+                    flat_group!(i18n::t("settings-sub-fonts"), |d: Div| d
+                        .child(primary_font_row)
+                        .child(secondary_font_row)),
                     flat_group!(i18n::t("settings-sub-metadata"), |d: Div| d
                         .child(meta_toggle!(
                             show_technical,
@@ -817,7 +742,7 @@ impl Screen {
                                 .border_1()
                                 .border_color(if speed_invalid { p.bad } else { p.line })
                                 .bg(p.rail)
-                                .font_family(META_FONT)
+                                .font_family(mono_font(cx))
                                 .child(clipboard::input(
                                     &self.speed_limit_input,
                                     Input::new(&self.speed_limit_input)
@@ -869,7 +794,7 @@ impl Screen {
                                 .border_1()
                                 .border_color(if proxy_invalid { p.bad } else { p.line })
                                 .bg(p.rail)
-                                .font_family(META_FONT)
+                                .font_family(mono_font(cx))
                                 .child(clipboard::input(
                                     &self.proxy_input,
                                     Input::new(&self.proxy_input)
@@ -1102,20 +1027,21 @@ impl Screen {
                                             cx.notify();
                                         })),
                                 )
-                                .child(
+                                .child(crate::widgets::with_tooltip(
+                                    "tip-update-ytdlp",
+                                    update_tip,
                                     Button::new("update-ytdlp")
                                         .small()
                                         .outline()
                                         .disabled(!self.tools.ytdlp_can_update)
                                         .label(i18n::t("pref-update-ytdlp"))
-                                        .tooltip(update_tip)
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             s.maintenance_msg =
                                                 Some((true, i18n::t("tool-updating")));
                                             s.send(Request::UpdateYtdlp);
                                             cx.notify();
                                         })),
-                                )
+                                ))
                                 .child(
                                     Button::new("open-logs")
                                         .small()
@@ -1473,8 +1399,146 @@ impl Screen {
             }
 
             SettingsPage::About => {
-                vec![flat_group!(i18n::t("settings-section-about"), |d: Div| d
-                    .child(self.about_section(p, cx)))]
+                let upd_state = cx
+                    .try_global::<AppController>()
+                    .map(|c| c.update_state.clone())
+                    .unwrap_or(clipx_updater::UpdateState::Idle);
+                let is_checking_updates =
+                    matches!(upd_state, clipx_updater::UpdateState::Checking { .. });
+                let is_downloading_update = matches!(
+                    upd_state,
+                    clipx_updater::UpdateState::Downloading { .. }
+                        | clipx_updater::UpdateState::Verifying { .. }
+                        | clipx_updater::UpdateState::Installing { .. }
+                );
+                let auto_check_lbl = i18n::t("pref-auto-check-updates");
+                let auto_check_row = Self::preference(
+                    "auto-check-updates",
+                    auto_check_lbl.clone(),
+                    Some(i18n::t("pref-auto-check-updates-info")),
+                    prefs.updates.auto_check != defaults.updates.auto_check,
+                    Switch::new("switch-auto-check-updates")
+                        .checked(prefs.updates.auto_check)
+                        .color(p.accent)
+                        .accessibility_label(auto_check_lbl)
+                        .tab_stop(true)
+                        .on_change(cx.listener(|s, value: &bool, _, cx| {
+                            s.prefs.updates.auto_check = *value;
+                            if cx.has_global::<AppController>() {
+                                cx.global::<AppController>().updater.set_auto_check(*value);
+                            }
+                            s.save(cx);
+                        })),
+                    p,
+                    cx,
+                    |s, _, cx| {
+                        s.prefs.updates.auto_check = true;
+                        if cx.has_global::<AppController>() {
+                            cx.global::<AppController>().updater.set_auto_check(true);
+                        }
+                    },
+                );
+                let check_status_desc = match &upd_state {
+                    clipx_updater::UpdateState::Checking { .. } => {
+                        i18n::t("pref-check-updates-checking")
+                    }
+                    clipx_updater::UpdateState::UpToDate { .. } => {
+                        i18n::t("pref-check-updates-up-to-date")
+                    }
+                    clipx_updater::UpdateState::UpdateAvailable(meta) => i18n::t_args(
+                        "update-notif-available-body",
+                        &[("version", meta.tag_name.clone().into())],
+                    ),
+                    clipx_updater::UpdateState::ReadyToInstall { .. } => {
+                        i18n::t("update-dialog-ready")
+                    }
+                    clipx_updater::UpdateState::Failed {
+                        message,
+                        manual: true,
+                    } => {
+                        if message == "rate-limit" {
+                            i18n::t("update-dialog-rate-limit")
+                        } else {
+                            message.clone()
+                        }
+                    }
+                    _ => i18n::t("pref-check-updates-info"),
+                };
+                let check_updates_row = Self::preference(
+                    "check-updates",
+                    i18n::t("pref-check-app-updates"),
+                    Some(check_status_desc),
+                    false,
+                    Button::new("btn-check-updates")
+                        .small()
+                        .outline()
+                        .disabled(is_checking_updates || is_downloading_update)
+                        .label(if is_checking_updates {
+                            i18n::t("pref-check-updates-checking")
+                        } else {
+                            i18n::t("pref-check-updates-btn")
+                        })
+                        .on_click(|_, _, cx| {
+                            if !cx.has_global::<AppController>() {
+                                return;
+                            }
+                            let c = cx.global::<AppController>();
+                            if matches!(
+                                c.update_state,
+                                clipx_updater::UpdateState::UpdateAvailable(_)
+                                    | clipx_updater::UpdateState::ReadyToInstall { .. }
+                            ) {
+                                crate::updater_ui::open_update_dialog(cx);
+                            } else {
+                                c.updater.check_now(true);
+                            }
+                        }),
+                    p,
+                    cx,
+                    |_, _, _| {},
+                );
+                let last_checked_row = Self::preference(
+                    "last-checked",
+                    i18n::t("pref-last-checked"),
+                    None,
+                    false,
+                    div().text_size(px(SECONDARY)).text_color(p.dim).child(
+                        crate::updater_ui::format_last_checked(prefs.updates.last_checked),
+                    ),
+                    p,
+                    cx,
+                    |_, _, _| {},
+                );
+                vec![
+                    self.about_header_card(p),
+                    flat_group!(i18n::t("settings-section-updates"), |d: Div| {
+                        let d = d
+                            .child(auto_check_row)
+                            .child(check_updates_row)
+                            .child(last_checked_row);
+                        // TEMPORARY: Remove before v26.4 release.
+                        // Debug-only button to visually inspect the real Update Dialog without network access.
+                        #[cfg(debug_assertions)]
+                        let d = d.child(Self::preference(
+                            "preview-update-dialog",
+                            i18n::t("pref-preview-update-dialog"),
+                            Some(i18n::t("pref-preview-update-dialog-info")),
+                            false,
+                            Button::new("btn-preview-update-dialog")
+                                .small()
+                                .outline()
+                                .label(i18n::t("pref-preview-update-dialog"))
+                                .on_click(|_, _, cx| {
+                                    crate::updater_ui::open_update_preview(cx);
+                                }),
+                            p,
+                            cx,
+                            |_, _, _| {},
+                        ));
+                        d
+                    }),
+                    self.about_details(p, cx),
+                ]
             }
         }
     }

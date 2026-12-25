@@ -726,7 +726,21 @@ impl Screen {
             .size_full()
             .occlude()
             .key_context("ClipXUpdateModal")
-            .on_action(cx.listener(|_, _: &Dismiss, _, cx| close_update_dialog(cx)))
+            .on_action(cx.listener(|_, _: &Dismiss, _, cx| {
+                let is_installing = cx.try_global::<AppController>().is_some_and(|c| {
+                    #[cfg(debug_assertions)]
+                    if c.update_preview_open {
+                        return false;
+                    }
+                    matches!(
+                        c.update_state,
+                        clipx_updater::UpdateState::Installing { .. }
+                    )
+                });
+                if !is_installing {
+                    close_update_dialog(cx);
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())

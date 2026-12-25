@@ -21,6 +21,6 @@ mkdir -p "$out/bin"
 install -m755 target/release/clipx-app "$out/clipx"
 "$out/clipx" --version
 install -m755 "$tools"/{yt-dlp,ffmpeg,ffprobe} "$out/bin/"
-install -m644 assets/simple.svg "$out/"
-install -m644 assets/clipx.svg "$out/"
+install -m644 assets/icons/app/simple.svg "$out/"
+install -m644 assets/icons/app/clipx.svg "$out/"
 install -m644 assets/clipx.desktop "$out/"

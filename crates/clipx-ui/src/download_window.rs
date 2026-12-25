@@ -44,34 +44,19 @@ fn wizard_dropdown(
     cx: &Context<NewDownloadView>,
     apply: impl Fn(&mut NewDownloadView, usize, &mut Window, &mut Context<NewDownloadView>) + 'static,
 ) -> AnyElement {
-    let weak = cx.weak_entity();
-    let apply = std::rc::Rc::new(apply);
-    Button::new(id)
-        .small()
-        .outline()
-        .w_full()
-        .justify_between()
-        .label(label.clone())
-        .icon(icon("chevron-down"))
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.scrollable(true).max_h(px(260.));
-            for (i, item) in options.iter().enumerate() {
-                let weak = weak.clone();
-                let apply = apply.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(item.clone())
-                        .checked(item == &label)
-                        .on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |v, cx| {
-                                apply(v, i, w, cx);
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-        .into_any_element()
+    let p = Palette::for_app(cx);
+    crate::widgets::droplist(
+        id,
+        label,
+        options,
+        None,
+        true,
+        false,
+        px(260.),
+        p,
+        cx,
+        apply,
+    )
 }
 
 /// Non-shrinking vertical block for scrollable wizard content so GPUI keeps
@@ -954,16 +939,17 @@ impl NewDownloadView {
                             .items_center()
                             .child(caption(self.folder.display().to_string(), p)),
                     )
-                    .child(
+                    .child(crate::widgets::with_tooltip(
+                        "tip-wiz-pick-folder",
+                        i18n::t("tip-choose-folder"),
                         Button::new("wiz-pick-folder")
                             .small()
                             .outline()
                             .h(px(32.))
                             .flex_shrink_0()
                             .icon(icon("folder-open").small())
-                            .tooltip(i18n::t("tip-choose-folder"))
                             .on_click(cx.listener(|v, _, w, cx| v.pick_folder(w, cx))),
-                    ),
+                    )),
                 p,
             ))
             .child(
@@ -1042,7 +1028,7 @@ impl NewDownloadView {
                         .flex_1()
                         .min_w_0()
                         .text_right()
-                        .font_family(META_FONT)
+                        .font_family(mono_font(cx))
                         .text_size(px(12.5))
                         .text_color(p.text)
                         .whitespace_normal()
@@ -1161,14 +1147,14 @@ impl Render for NewDownloadView {
             .overflow_hidden()
             .bg(p.bg)
             .text_color(p.text)
-            .font_family(UI_FONT)
+            .font_family(primary_font(cx))
             .text_size(px(BODY))
             .track_focus(&self.focus)
+            .key_context("ClipXDownloadWindow")
+            .on_action(cx.listener(|v, _: &Dismiss, w, cx| v.close_window(w, cx)))
             .on_key_down(cx.listener(move |v, ev: &KeyDownEvent, w, cx| {
-                match ev.keystroke.key.as_str() {
-                    "escape" => v.close_window(w, cx),
-                    "enter" if !name_focused => v.advance(w, cx),
-                    _ => {}
+                if ev.keystroke.key.as_str() == "enter" && !name_focused {
+                    v.advance(w, cx);
                 }
             }))
             .child(

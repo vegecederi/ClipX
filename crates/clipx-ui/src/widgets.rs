@@ -1,0 +1,416 @@
+use super::*;
+use gpui_component::Side;
+use gpui_component::button::ButtonCustomVariant;
+use gpui_component::kbd::Kbd;
+use std::rc::Rc;
+
+/// Splits an embedded double-space keyboard shortcut suffix from a localized tooltip string.
+/// Example: `"Settings  Ctrl+,"` -> `("Settings", Some("Ctrl+,"))`.
+pub fn split_tooltip_shortcut(text: &str) -> (&str, Option<&str>) {
+    if let Some((label, shortcut)) = text.rsplit_once("  ") {
+        let label = label.trim();
+        let shortcut = shortcut.trim();
+        if !label.is_empty() && !shortcut.is_empty() {
+            return (label, Some(shortcut));
+        }
+    }
+    (text, None)
+}
+
+/// Shared ClipX tooltip view rendered inside GPUI/`gpui-component`'s native `TooltipOverlay`
+/// so delay, edge clamping, cursor pass-through, close-on-leave, close-on-click, and cleanup
+/// work identically across every window without orphan overlays.
+///
+/// Supports both string-parsed shortcuts (`"Settings  Ctrl+,"`) and live GPUI keybinding
+/// resolution via `with_action`, keeping every keyboard shortcut pill visually identical
+/// (rounded container, subtle contrasting background, monospace font, centered alignment).
+type TooltipAction = (Rc<Box<dyn gpui::Action>>, Option<SharedString>);
+
+pub struct ClipxTooltip {
+    text: SharedString,
+    shortcut: Option<SharedString>,
+    action: Option<TooltipAction>,
+}
+
+impl ClipxTooltip {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        let raw: SharedString = text.into();
+        let (label, sc) = split_tooltip_shortcut(raw.as_ref());
+        match sc {
+            Some(shortcut) => Self {
+                text: label.to_string().into(),
+                shortcut: Some(shortcut.to_string().into()),
+                action: None,
+            },
+            None => Self {
+                text: raw,
+                shortcut: None,
+                action: None,
+            },
+        }
+    }
+
+    pub fn with_action(
+        text: impl Into<SharedString>,
+        action: Rc<Box<dyn gpui::Action>>,
+        context: Option<SharedString>,
+    ) -> Self {
+        let raw: SharedString = text.into();
+        let (label, fallback_sc) = split_tooltip_shortcut(raw.as_ref());
+        Self {
+            text: label.to_string().into(),
+            shortcut: fallback_sc.map(|s| s.to_string().into()),
+            action: Some((action, context)),
+        }
+    }
+
+    pub fn build(self, _: &mut Window, cx: &mut App) -> AnyView {
+        cx.new(|_| self).into()
+    }
+}
+
+impl Render for ClipxTooltip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_app(cx);
+        let ft = FloatingTokens::from_palette(p);
+        let reduce = cx
+            .try_global::<AppController>()
+            .is_some_and(|c| c.prefs.reduce);
+        let primary = primary_font(cx);
+        let mono = mono_font(cx);
+
+        let resolved_kbd = self.action.as_ref().and_then(|(action, ctx)| {
+            Kbd::binding_for_action(action.as_ref().as_ref(), ctx.as_deref(), window)
+        });
+        let shortcut_el: Option<AnyElement> = if let Some(kbd) = resolved_kbd {
+            Some(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(ft.kbd_bg)
+                    .border_1()
+                    .border_color(ft.popup_border.opacity(0.6))
+                    .font_family(mono.clone())
+                    .text_size(px(10.5))
+                    .line_height(px(14.))
+                    .text_color(p.text_secondary)
+                    .child(kbd.appearance(false))
+                    .into_any_element(),
+            )
+        } else {
+            self.shortcut.clone().map(|sc| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(ft.kbd_bg)
+                    .border_1()
+                    .border_color(ft.popup_border.opacity(0.6))
+                    .font_family(mono)
+                    .text_size(px(10.5))
+                    .line_height(px(14.))
+                    .text_color(p.text_secondary)
+                    .child(sc)
+                    .into_any_element()
+            })
+        };
+
+        let body = row()
+            .id("clipx-tooltip")
+            .px(px(9.))
+            .py(px(5.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(ft.tooltip_radius)
+            .bg(p.tooltip_bg)
+            .border_1()
+            .border_color(ft.popup_border)
+            .shadow(ft.popup_shadow)
+            .font_family(primary)
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(p.text)
+            .child(div().whitespace_nowrap().child(self.text.clone()))
+            .when_some(shortcut_el, |d, sc| d.child(sc));
+
+        // Subtle outer margin prevents the shadow from clipping against screen edges.
+        let wrapped = div().p(px(4.)).child(body);
+        if reduce {
+            wrapped.into_any_element()
+        } else {
+            wrapped
+                .with_spring(
+                    "clipx-tooltip-fade",
+                    link_bar_spring(1.0, false),
+                    |el, t| el.opacity(t.clamp(0.0, 1.0)),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+/// Convenience builder compatible with `.tooltip(widgets::tooltip(text))`.
+pub fn tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |w, cx| ClipxTooltip::new(text.clone()).build(w, cx)
+}
+
+/// Convenience builder resolving a live GPUI keybinding for `action` inside `context`.
+pub fn tooltip_with_action(
+    text: impl Into<SharedString>,
+    action: &dyn gpui::Action,
+    context: Option<&'static str>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    let action = Rc::new(action.boxed_clone());
+    let context = context.map(SharedString::from);
+    move |w, cx| {
+        ClipxTooltip::with_action(text.clone(), action.clone(), context.clone()).build(w, cx)
+    }
+}
+
+/// Wraps any element (such as a `gpui_component::Button`) in a ClipX tooltip container so
+/// every tooltip in the app shares the exact same `ClipxTooltip` visual identity.
+pub fn with_tooltip(
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    child: impl IntoElement,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .tooltip(tooltip(tip))
+        .child(child)
+}
+
+/// Wraps any element in a ClipX tooltip that pulls its keyboard shortcut pill live from GPUI.
+pub fn with_action_tooltip(
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    action: &dyn gpui::Action,
+    context: Option<&'static str>,
+    child: impl IntoElement,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .tooltip(tooltip_with_action(tip, action, context))
+        .child(child)
+}
+
+/// Custom button variant for ClipX Droplist triggers using centralized `FloatingTokens`.
+pub fn droplist_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
+    let ft = FloatingTokens::from_palette(p);
+    ButtonCustomVariant::new(cx)
+        .color(p.input_bg)
+        .foreground(p.text)
+        .hover(ft.item_hover_bg)
+        .hover_foreground(p.text)
+        .active(ft.item_pressed_bg)
+}
+
+type DroplistApply = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
+
+/// Shared ClipX Droplist rendered via `RenderOnce` so each instance maintains keyed open state
+/// for smooth synchronized chevron rotation (respecting Reduce Motion) without changing caller APIs.
+#[derive(IntoElement)]
+pub struct ClipxDroplist {
+    id: ElementId,
+    label: String,
+    options: Vec<String>,
+    selected: Option<usize>,
+    full_width: bool,
+    disabled: bool,
+    max_h: Pixels,
+    p: Palette,
+    apply: DroplistApply,
+}
+
+impl RenderOnce for ClipxDroplist {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open_key = SharedString::from(format!("droplist-open:{:?}", self.id));
+        let chev_key = SharedString::from(format!("droplist-chev:{:?}", self.id));
+        let open_state = window.use_keyed_state(open_key, cx, |_, _| false);
+        let is_open = *open_state.read(cx);
+        let reduce = cx
+            .try_global::<AppController>()
+            .is_some_and(|c| c.prefs.reduce);
+        let ft = FloatingTokens::from_palette(self.p);
+        let label_shared: SharedString = self.label.clone().into();
+        let target_rad = if is_open { std::f32::consts::PI } else { 0.0 };
+
+        let mut trigger = Button::new(self.id)
+            .custom(droplist_trigger_variant(self.p, cx))
+            .small()
+            .h(px(30.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if is_open {
+                self.p.accent
+            } else {
+                ft.popup_border
+            })
+            .px(px(10.))
+            .gap(px(8.))
+            .justify_between()
+            .disabled(self.disabled)
+            .font_family(primary_font(cx))
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_left()
+                    .text_color(if self.disabled {
+                        self.p.text_disabled
+                    } else {
+                        self.p.text
+                    })
+                    .child(label_shared),
+            )
+            .child(
+                div()
+                    .w(px(14.))
+                    .h(px(14.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon("chevron-down")
+                            .size(px(13.))
+                            .text_color(if self.disabled {
+                                self.p.text_disabled
+                            } else {
+                                self.p.dim
+                            })
+                            .with_spring(
+                                chev_key,
+                                link_bar_spring(target_rad, reduce),
+                                |i, rad| i.rotate(Radians(rad)),
+                            ),
+                    ),
+            );
+        if self.full_width {
+            trigger = trigger.w_full();
+        }
+        let open_cb_state = open_state.clone();
+        let options = self.options;
+        let selected = self.selected;
+        let label = self.label;
+        let max_h = self.max_h;
+        let apply = self.apply;
+        trigger
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu
+                    .check_side(Side::Right)
+                    .scrollable(true)
+                    .max_h(max_h)
+                    .min_w(px(140.));
+                for (i, item) in options.iter().enumerate() {
+                    let is_checked = match selected {
+                        Some(sel) => sel == i,
+                        None => item == &label,
+                    };
+                    let apply = apply.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(item.clone())
+                            .checked(is_checked)
+                            .on_click(move |_, w, cx| {
+                                apply(i, w, cx);
+                            }),
+                    );
+                }
+                menu
+            })
+            .on_open_change(move |open, _, cx| {
+                open_cb_state.update(cx, |s, cx| {
+                    if *s != *open {
+                        *s = *open;
+                        cx.notify();
+                    }
+                });
+            })
+    }
+}
+
+/// Shared ClipX Droplist helper used across Settings, Custom Download, Batch Download,
+/// and Terminal. Renders a theme-aware trigger with centered animated chevron and full hitbox,
+/// opening a native GPUI `PopupMenu` (Wayland `extend_beyond_window`, edge flipping, click-outside
+/// dismiss, keyboard navigation, and `Esc` closing only the droplist) with right-aligned
+/// checkmarks and smooth scrollbar support for long lists.
+#[allow(clippy::too_many_arguments)]
+pub fn droplist<V: 'static>(
+    id: impl Into<ElementId>,
+    label: String,
+    options: Vec<String>,
+    selected: Option<usize>,
+    full_width: bool,
+    disabled: bool,
+    max_h: Pixels,
+    p: Palette,
+    cx: &Context<V>,
+    apply: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
+    let weak = cx.weak_entity();
+    let apply = Rc::new(apply);
+    ClipxDroplist {
+        id: id.into(),
+        label,
+        options,
+        selected,
+        full_width,
+        disabled,
+        max_h,
+        p,
+        apply: Rc::new(move |i, w, cx| {
+            let _ = weak.update(cx, |v, cx| {
+                apply(v, i, w, cx);
+                cx.notify();
+            });
+        }),
+    }
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_tooltip_shortcut;
+
+    #[::core::prelude::v1::test]
+    fn splits_embedded_shortcuts_without_affecting_plain_tooltips() {
+        assert_eq!(
+            split_tooltip_shortcut("Settings  Ctrl+,"),
+            ("Settings", Some("Ctrl+,"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Configurações  Ctrl+,"),
+            ("Configurações", Some("Ctrl+,"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Hide link bar  Ctrl+Shift+L"),
+            ("Hide link bar", Some("Ctrl+Shift+L"))
+        );
+        assert_eq!(
+            split_tooltip_shortcut("More options"),
+            ("More options", None)
+        );
+        assert_eq!(split_tooltip_shortcut("Open file"), ("Open file", None));
+    }
+}

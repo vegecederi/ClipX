@@ -1,5 +1,5 @@
 <p align="center">
-  <a name="clipx-logo" href="#clipx-logo"><img src="assets/full.svg" alt="ClipX" width="220"></a>
+  <a name="clipx-logo" href="#clipx-logo"><img src="assets/icons/app/full.svg" alt="ClipX" width="220"></a>
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@ cargo build --workspace --locked
 cargo run --locked
 ```
 
-To install the desktop entry and application icon (`assets/clipx.svg`) for GNOME/Linux:
+To install the desktop entry and application icon (`assets/icons/app/clipx.svg`) for GNOME/Linux:
 
 ```bash
 ./scripts/install-desktop.sh

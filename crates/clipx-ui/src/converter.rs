@@ -1515,7 +1515,9 @@ impl Screen {
                             .items_center()
                             .child(caption(dest_display, p).text_color(p.text).truncate()),
                     )
-                    .child(
+                    .child(crate::widgets::with_tooltip(
+                        "tip-conv-open-dest",
+                        i18n::t("conv-open-folder"),
                         Button::new("conv-open-dest")
                             .ghost()
                             .size(px(34.))
@@ -1524,9 +1526,8 @@ impl Screen {
                             .border_color(p.line)
                             .bg(p.bg)
                             .icon(icon("folder-open").size(px(15.)))
-                            .tooltip(i18n::t("conv-open-folder"))
                             .on_click(move |_, _, _| clipx_platform::open(dest_open.clone())),
-                    )
+                    ))
                     .child(
                         Button::new("conv-browse")
                             .outline()
@@ -1658,61 +1659,66 @@ impl Screen {
         let mut actions = row().gap(px(4.)).flex_shrink_0().items_center();
         if state == ConverterState::Completed {
             if let Some(path) = out_path {
-                actions = actions.child(
+                actions = actions.child(crate::widgets::with_tooltip(
+                    ("tip-conv-open", id as usize),
+                    i18n::t("conv-open-file"),
                     Button::new(("conv-open", id as usize))
                         .custom(btn_variant)
                         .size(px(30.))
                         .rounded(px(7.))
                         .icon(icon("play").size(px(15.)))
-                        .tooltip(i18n::t("conv-open-file"))
                         .on_click(move |_, _, _| clipx_platform::play_media(path.clone())),
-                );
+                ));
             }
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-conv-dir", id as usize),
+                i18n::t("conv-open-folder"),
                 Button::new(("conv-dir", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("folder-open").size(px(15.)))
-                    .tooltip(i18n::t("conv-open-folder"))
                     .on_click(move |_, _, _| clipx_platform::open(out_folder.clone())),
-            );
+            ));
         } else if matches!(state, ConverterState::Failed | ConverterState::Cancelled) && !deleted {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-conv-retry", id as usize),
+                i18n::t("conv-retry"),
                 Button::new(("conv-retry", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("rotate-cw").size(px(15.)))
-                    .tooltip(i18n::t("conv-retry"))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.converter.start_one(id);
                     })),
-            );
+            ));
         } else if state.is_active() {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-conv-cancel", id as usize),
+                i18n::t("conv-cancel"),
                 Button::new(("conv-cancel", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("circle-stop").size(px(15.)))
-                    .tooltip(i18n::t("conv-cancel"))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.converter.send(ConverterRequest::Cancel(id));
                     })),
-            );
+            ));
         } else {
-            actions = actions.child(
+            actions = actions.child(crate::widgets::with_tooltip(
+                ("tip-conv-remove", id as usize),
+                i18n::t("conv-remove"),
                 Button::new(("conv-remove", id as usize))
                     .custom(btn_variant)
                     .size(px(30.))
                     .rounded(px(7.))
                     .icon(icon("x").size(px(15.)))
-                    .tooltip(i18n::t("conv-remove"))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.converter.send(ConverterRequest::RemoveJob(id));
                     })),
-            );
+            ));
         }
         actions = actions.child(more_popover);
 

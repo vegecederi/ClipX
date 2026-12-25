@@ -11,6 +11,7 @@ mod settings_window;
 mod terminal;
 mod theme_reveal;
 mod updater_ui;
+mod widgets;
 use clipx_compressor::{CompressorClient, CompressorRequest};
 use clipx_converter::{ConverterClient, ConverterRequest};
 use clipx_core::*;
@@ -309,23 +310,28 @@ fn show_or_open_window(cx: &mut App) {
 }
 
 fn sync_gpui_theme_colors(p: Palette, active: bool, cx: &mut App) {
+    let primary = primary_font(cx);
+    let mono = mono_font(cx);
+    let ft = FloatingTokens::from_palette(p);
     Theme::update(cx, |t| {
-        t.font_family = UI_FONT.into();
-        t.mono_font_family = META_FONT.into();
+        t.font_family = primary;
+        t.mono_font_family = mono;
         t.font_size = px(BODY);
         t.mono_font_size = px(SECONDARY);
         t.motion.duration_fast = Duration::from_millis(120);
         t.motion.duration_normal = Duration::from_millis(160);
         t.motion.duration_slow = Duration::from_millis(240);
+        t.radius = ft.popup_radius;
+        t.shadow = true;
         t.window_radius = px(9.);
         t.window_border = if active { p.line } else { p.line.opacity(0.6) };
 
         // Core surfaces & typography
         t.background = p.bg;
         t.foreground = p.text;
-        t.popover = p.popover_bg;
+        t.popover = ft.popup_bg;
         t.popover_foreground = p.text;
-        t.muted = p.badge_bg;
+        t.muted = ft.kbd_bg;
         t.muted_foreground = p.dim;
         t.overlay = p.scrim;
         t.title_bar = p.rail;
@@ -337,14 +343,14 @@ fn sync_gpui_theme_colors(p: Palette, active: bool, cx: &mut App) {
         t.sidebar_border = p.line;
         t.sidebar_primary = p.accent;
         t.sidebar_primary_foreground = p.ink;
-        t.sidebar_accent = p.hover;
+        t.sidebar_accent = ft.item_hover_bg;
         t.sidebar_accent_foreground = p.text;
 
         // Borders, inputs & scrollbars
-        t.border = p.line;
+        t.border = ft.popup_border;
         t.input = p.line;
         t.caret = p.accent;
-        t.selection = p.selected;
+        t.selection = ft.item_selected_bg;
         t.scrollbar = p.scrollbar_track;
         t.scrollbar_thumb = p.scrollbar_thumb;
         t.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
@@ -354,15 +360,15 @@ fn sync_gpui_theme_colors(p: Palette, active: bool, cx: &mut App) {
         t.primary_hover = p.accent_hover;
         t.primary_active = p.accent_pressed;
         t.primary_foreground = p.ink;
-        t.accent = p.hover;
+        t.accent = ft.item_hover_bg;
         t.accent_foreground = p.text;
         t.secondary = p.rail;
         t.secondary_foreground = p.text;
-        t.secondary_hover = p.hover;
-        t.secondary_active = p.selected;
+        t.secondary_hover = ft.item_hover_bg;
+        t.secondary_active = ft.item_pressed_bg;
         t.button_foreground = p.text;
-        t.button_hover = p.hover;
-        t.button_active = p.selected;
+        t.button_hover = ft.item_hover_bg;
+        t.button_active = ft.item_pressed_bg;
         t.button_primary = p.accent;
         t.button_primary_hover = p.accent_hover;
         t.button_primary_active = p.accent_pressed;
@@ -561,6 +567,7 @@ fn theme(s: &Settings, w: &mut Window, cx: &mut App) {
         Theme::change(mode, Some(w), cx);
     }
     let custom_rgb = parse_hex_color(&s.accent);
+    set_active_fonts(&s.primary_font, &s.secondary_font, cx);
     apply_theme_to_app(theme_id, custom_rgb, w.is_window_active(), s.reduce, cx);
     cx.set_reduce_motion(s.reduce);
     if cx.has_global::<AppController>() {
@@ -859,6 +866,11 @@ pub fn run(
                 KeyBinding::new("ctrl-,", Preferences, Some("ClipX")),
                 KeyBinding::new("escape", Dismiss, Some("ClipX")),
                 KeyBinding::new("escape", Dismiss, Some("ClipXInspectModal")),
+                KeyBinding::new("escape", Dismiss, Some("ClipXNoLinkModal")),
+                KeyBinding::new("escape", Dismiss, Some("ClipXUpdateModal")),
+                KeyBinding::new("escape", Dismiss, Some("ClipXSettingsWindow")),
+                KeyBinding::new("escape", Dismiss, Some("ClipXDownloadWindow")),
+                KeyBinding::new("escape", Dismiss, Some("ClipXBatchWindow")),
                 KeyBinding::new("f2", Rename, Some("ClipX")),
                 KeyBinding::new("delete", Remove, Some("ClipX")),
                 KeyBinding::new("ctrl-c", CopyUrl, Some("ClipX")),
@@ -2255,30 +2267,30 @@ impl Screen {
                         .focus_bordered(false),
                 )),
             )
-            .child(
-                tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))
+            .child(crate::widgets::with_tooltip(
+                "tip-paste",
+                i18n::t("tip-paste-url"),
+                tool_plain("paste", "clipboard-paste")
                     .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
-            )
+            ))
             .child(div().h(px(18.)).w(px(1.)).bg(p.line))
             .when_else(
                 self.loading,
                 |d| {
-                    d.child(
-                        tool("stop", "x", i18n::t("tip-cancel-lookup"))
+                    d.child(crate::widgets::with_tooltip(
+                        "tip-stop",
+                        i18n::t("tip-cancel-lookup"),
+                        tool_plain("stop", "x")
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    )
+                    ))
                 },
                 |d| {
                     let weak = cx.weak_entity();
-                    d.child(
-                        Button::new("go")
-                            .ghost()
-                            .xsmall()
-                            .size(px(26.))
-                            .rounded(px(6.))
+                    d.child(crate::widgets::with_tooltip(
+                        "tip-go",
+                        i18n::t("tip-download-options"),
+                        tool_plain("go", "chevron-down")
                             .text_color(p.dim)
-                            .icon(icon("chevron-down").size(px(14.)))
-                            .tooltip(i18n::t("tip-download-options"))
                             .dropdown_menu(move |menu, _, _| {
                                 let w_smart = weak.clone();
                                 let w_custom = weak.clone();
@@ -2328,7 +2340,7 @@ impl Screen {
                                             }),
                                     )
                             }),
-                    )
+                    ))
                 },
             )
     }
@@ -2430,7 +2442,7 @@ impl Screen {
                 .tab_stop(true)
                 .focus(|d| d.border_1().border_color(p.text))
                 .tooltip(|w, cx| {
-                    gpui_component::tooltip::Tooltip::new(i18n::t("action-custom-download"))
+                    crate::widgets::ClipxTooltip::new(i18n::t("action-custom-download"))
                         .build(w, cx)
                 })
                 .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
@@ -2494,7 +2506,7 @@ impl Screen {
                     })
                     .when(!menu_open, |d| {
                         d.tooltip(|w, cx| {
-                            gpui_component::tooltip::Tooltip::new(i18n::t("action-new-download"))
+                            crate::widgets::ClipxTooltip::new(i18n::t("action-new-download"))
                                 .build(w, cx)
                         })
                     })
@@ -2570,7 +2582,7 @@ impl Screen {
                 })
                 .when(!menu_open, |d| {
                     d.tooltip(|w, cx| {
-                        gpui_component::tooltip::Tooltip::new(i18n::t("action-new-download"))
+                        crate::widgets::ClipxTooltip::new(i18n::t("action-new-download"))
                             .build(w, cx)
                     })
                 })
@@ -2647,7 +2659,7 @@ impl Screen {
                         gpui::transparent_black()
                     })
                     .tooltip(|w, cx| {
-                        gpui_component::tooltip::Tooltip::new(i18n::t("action-custom-download"))
+                        crate::widgets::ClipxTooltip::new(i18n::t("action-custom-download"))
                             .build(w, cx)
                     })
                     .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
@@ -2757,12 +2769,7 @@ impl Screen {
                 small,
                 |d| {
                     d.justify_center()
-                        .tooltip({
-                            let tip = label.clone();
-                            move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                            }
-                        })
+                        .tooltip(crate::widgets::tooltip(label.clone()))
                         .when_some(badge_text.clone(), |d, text| {
                             let is_completed = target == Page::Completed;
                             let single = text.len() == 1 && !is_completed;
@@ -2789,7 +2796,7 @@ impl Screen {
                                     .bg(p.badge_bg)
                                     .border_1()
                                     .border_color(p.rail)
-                                    .font_family(META_FONT)
+                                    .font_family(mono_font(cx))
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.badge_text)
@@ -2838,7 +2845,7 @@ impl Screen {
                                         .rounded_full()
                                         .justify_center()
                                         .bg(p.badge_bg)
-                                        .font_family(META_FONT)
+                                        .font_family(mono_font(cx))
                                         .text_size(px(11.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.badge_text)
@@ -2934,7 +2941,7 @@ impl Screen {
                     .items_center()
                     .truncate()
                     .whitespace_nowrap()
-                    .font_family(META_FONT)
+                    .font_family(secondary_font(cx))
                     .text_size(px(11.))
                     .line_height(px(14.))
                     .font_weight(FontWeight::BOLD)
@@ -3106,15 +3113,25 @@ impl Screen {
                         .into_any_element(),
                 );
                 header_actions.push(
-                    tool("dismiss", "x", i18n::t("tip-close-search"))
-                        .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
-                        .into_any_element(),
+                    crate::widgets::with_tooltip(
+                        "tip-dismiss-search",
+                        i18n::t("tip-close-search"),
+                        tool_plain("dismiss", "x")
+                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                    )
+                    .into_any_element(),
                 );
             } else {
                 header_actions.push(
-                    tool("find", "search", i18n::t("tip-search"))
-                        .on_click(cx.listener(|s, _, w, cx| s.search(w, cx)))
-                        .into_any_element(),
+                    crate::widgets::with_action_tooltip(
+                        "tip-find",
+                        i18n::t("tip-search"),
+                        &Find,
+                        Some("ClipX"),
+                        tool_plain("find", "search")
+                            .on_click(cx.listener(|s, _, w, cx| s.search(w, cx))),
+                    )
+                    .into_any_element(),
                 );
             }
             if is_listing_page {
@@ -3150,18 +3167,22 @@ impl Screen {
                 let filter_open = self.open_filter_menu;
                 let weak_filter_open = cx.weak_entity();
                 let filter_btn = div()
+                    .id("tip-filter")
                     .relative()
                     .flex_shrink_0()
+                    .when(!filter_open, |d| {
+                        d.tooltip(crate::widgets::tooltip(i18n::t("action-filter")))
+                    })
                     .child(
                         Button::new("filter")
                             .ghost()
                             .small()
+                            .rounded(px(6.))
                             .icon(icon(if active_count == 0 {
                                 "list-filter"
                             } else {
                                 "funnel"
                             }))
-                            .when(!filter_open, |b| b.tooltip(i18n::t("action-filter")))
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                                 let f = active_filter.clone();
                                 let w_base = weak.clone();
@@ -3450,25 +3471,27 @@ impl Screen {
                 if current_page == Page::Downloads && !url_bar_fits_inline(self.searching, main_w) {
                     let expanded = self.url_bar_expanded;
                     header_actions.push(
-                        tool(
-                            "toggle-url-bar",
-                            "link",
+                        crate::widgets::with_action_tooltip(
+                            "tip-toggle-url-bar",
                             i18n::t(if expanded {
                                 "tip-hide-link-bar"
                             } else {
                                 "tip-show-link-bar"
                             }),
+                            &ToggleUrlBar,
+                            Some("ClipX"),
+                            tool_plain("toggle-url-bar", "link")
+                                .when(expanded, |b| b.bg(p.selected).text_color(p.accent))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.url_bar_expanded = !s.url_bar_expanded;
+                                    if s.url_bar_expanded {
+                                        focus(&s.url, w, cx);
+                                    } else {
+                                        w.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
                         )
-                        .when(expanded, |b| b.bg(p.selected).text_color(p.accent))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.url_bar_expanded = !s.url_bar_expanded;
-                            if s.url_bar_expanded {
-                                focus(&s.url, w, cx);
-                            } else {
-                                w.focus(&s.focus, cx);
-                            }
-                            cx.notify();
-                        }))
                         .into_any_element(),
                     );
                 }
@@ -3524,10 +3547,12 @@ impl Screen {
                     .flex_shrink_0()
                     .text_color(p.bad)
                     .child(div().flex_1().min_w_0().child(self.error.clone()))
-                    .child(
-                        tool("error", "x", i18n::t("tip-dismiss"))
+                    .child(crate::widgets::with_tooltip(
+                        "tip-error",
+                        i18n::t("tip-dismiss"),
+                        tool_plain("error", "x")
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    ),
+                    )),
             )
         }
         let wrap_page = |body: Div| {
@@ -3653,11 +3678,13 @@ impl Screen {
                             .text_color(p.text)
                             .child(i18n::t("meta-dialog-title")),
                     )
-                    .child(
-                        tool("close-inspect", "x", i18n::t("action-close"))
+                    .child(crate::widgets::with_tooltip(
+                        "tip-close-inspect",
+                        i18n::t("action-close"),
+                        tool_plain("close-inspect", "x")
                             .xsmall()
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    ),
+                    )),
             )
             // Platform row: unboxed logo to the left of platform name, domain below
             .child(
@@ -3848,11 +3875,13 @@ impl Screen {
                                     .child(i18n::t("no-link-title")),
                             ),
                     )
-                    .child(
-                        tool("close-no-link", "x", i18n::t("action-close"))
+                    .child(crate::widgets::with_tooltip(
+                        "tip-close-no-link",
+                        i18n::t("action-close"),
+                        tool_plain("close-no-link", "x")
                             .xsmall()
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                    ),
+                    )),
             )
             .child(
                 div()
@@ -3993,25 +4022,30 @@ impl Screen {
         let sidebar_el = wrap_dock(
             0,
             self.prefs.status_bar.sidebar,
-            Button::new("sidebar")
-                .ghost()
-                .size(px(24.))
-                .rounded(px(5.))
-                .icon(
-                    icon(if self.collapsed {
-                        "panel-left-open"
-                    } else {
-                        "panel-left-close"
-                    })
-                    .size(px(15.)),
-                )
-                .tooltip(i18n::t(if self.collapsed {
+            crate::widgets::with_action_tooltip(
+                "tip-sb-sidebar",
+                i18n::t(if self.collapsed {
                     "statusbar-expand-sidebar-tooltip"
                 } else {
                     "statusbar-collapse-sidebar-tooltip"
-                }))
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_sidebar(w, cx)))
-                .into_any_element(),
+                }),
+                &ToggleSidebar,
+                Some("ClipX"),
+                Button::new("sidebar")
+                    .ghost()
+                    .size(px(24.))
+                    .rounded(px(5.))
+                    .icon(
+                        icon(if self.collapsed {
+                            "panel-left-open"
+                        } else {
+                            "panel-left-close"
+                        })
+                        .size(px(15.)),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.toggle_sidebar(w, cx))),
+            )
+            .into_any_element(),
         );
         let status_icon = if self.loading && !self.prefs.reduce {
             icon("loader-circle")
@@ -4121,7 +4155,7 @@ impl Screen {
             .bg(p.rail)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
-            .font_family(META_FONT)
+            .font_family(primary_font(cx))
             .text_size(px(SECONDARY))
             .text_color(p.dim)
             .flex_shrink_0()
@@ -4230,7 +4264,7 @@ impl Render for Screen {
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
             .overflow_hidden()
-            .font_family(UI_FONT)
+            .font_family(primary_font(cx))
             .text_size(px(BODY))
             .bg(p.bg)
             .text_color(p.text)

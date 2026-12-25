@@ -372,34 +372,19 @@ fn batch_dropdown(
     apply: impl Fn(&mut BatchDownloadView, usize, &mut Window, &mut Context<BatchDownloadView>)
     + 'static,
 ) -> AnyElement {
-    let weak = cx.weak_entity();
-    let apply = std::rc::Rc::new(apply);
-    Button::new(id.into())
-        .small()
-        .outline()
-        .w_full()
-        .justify_between()
-        .label(label.clone())
-        .icon(icon("chevron-down"))
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.scrollable(true).max_h(px(240.));
-            for (i, item) in options.iter().enumerate() {
-                let weak = weak.clone();
-                let apply = apply.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(item.clone())
-                        .checked(item == &label)
-                        .on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |v, cx| {
-                                apply(v, i, w, cx);
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-        .into_any_element()
+    let p = Palette::for_app(cx);
+    crate::widgets::droplist(
+        id.into(),
+        label,
+        options,
+        None,
+        true,
+        false,
+        px(240.),
+        p,
+        cx,
+        apply,
+    )
 }
 
 fn priority_label(prio: DownloadPriority) -> String {
@@ -1041,7 +1026,7 @@ impl BatchDownloadView {
                     .child(
                         div()
                             .size_full()
-                            .font_family(UI_FONT)
+                            .font_family(primary_font(cx))
                             .text_size(px(13.))
                             .line_height(px(26.))
                             .text_color(p.text)
@@ -1408,16 +1393,17 @@ impl BatchDownloadView {
                                     .overflow_hidden()
                                     .child(caption(folder_str, p).truncate()),
                             )
-                            .child(
+                            .child(crate::widgets::with_tooltip(
+                                format!("tip-{id_prefix}-pick-dir"),
+                                i18n::t("tip-choose-folder"),
                                 Button::new(format!("{id_prefix}-pick-dir"))
                                     .small()
                                     .outline()
                                     .icon(icon("folder-open").small())
-                                    .tooltip(i18n::t("tip-choose-folder"))
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         v.pick_folder(is_global, w, cx)
                                     })),
-                            ),
+                            )),
                         p,
                     )),
             )
@@ -1620,9 +1606,7 @@ impl BatchDownloadView {
                         .text_size(px(10.5))
                         .text_color(p.bad)
                         .child(i18n::t("batch-item-failed"))
-                        .tooltip(move |w, cx| {
-                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                        })
+                        .tooltip(crate::widgets::tooltip(tip.clone()))
                         .into_any_element()
                 }
             };
@@ -1712,29 +1696,31 @@ impl BatchDownloadView {
                         .gap_1()
                         .flex_shrink_0()
                         .when(matches!(item.status, ItemStatus::Failed(_)), |r| {
-                            r.child(
+                            r.child(crate::widgets::with_tooltip(
+                                SharedString::from(format!("tip-batch-retry-{idx}")),
+                                i18n::t("batch-item-retry"),
                                 Button::new(SharedString::from(format!("batch-retry-{idx}")))
                                     .xsmall()
                                     .ghost()
                                     .icon(icon("rotate-cw").size(px(13.)).text_color(p.dim))
-                                    .tooltip(i18n::t("batch-item-retry"))
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         cx.stop_propagation();
                                         v.retry_item(idx, cx);
                                     })),
-                            )
+                            ))
                         })
-                        .child(
+                        .child(crate::widgets::with_tooltip(
+                            SharedString::from(format!("tip-batch-rm-{idx}")),
+                            i18n::t("batch-item-remove"),
                             Button::new(SharedString::from(format!("batch-rm-{idx}")))
                                 .xsmall()
                                 .ghost()
                                 .icon(icon("trash").size(px(13.)).text_color(p.dim))
-                                .tooltip(i18n::t("batch-item-remove"))
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.stop_propagation();
                                     v.remove_item(idx, cx);
                                 })),
-                        ),
+                        )),
                 );
             list = list.child(slot);
         }
@@ -2093,11 +2079,13 @@ impl Render for BatchDownloadView {
                 p.line
             })
             .overflow_hidden()
-            .font_family(UI_FONT)
+            .font_family(primary_font(cx))
             .text_size(px(BODY))
             .bg(p.bg)
             .text_color(p.text)
             .track_focus(&self.focus)
+            .key_context("ClipXBatchWindow")
+            .on_action(cx.listener(|v, _: &Dismiss, w, cx| v.close_window(w, cx)))
             .child(
                 div()
                     .w_full()
