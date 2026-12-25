@@ -2,7 +2,6 @@
 
 ## Navegação
 nav-section-library = Biblioteca
-nav-section-types = Tipos
 nav-section-tools = Ferramentas
 nav-downloads = Downloads
 nav-completed = Concluídos
@@ -110,10 +109,6 @@ filter-failed = Com falha
 search-downloads = Pesquisar downloads
 search-completed = Pesquisar concluídos
 search-history = Pesquisar no histórico
-search-video = Pesquisar vídeos
-search-audio = Pesquisar áudios
-search-playlists = Pesquisar playlists
-search-other = Pesquisar arquivos
 search-terminal = Pesquisar no terminal
 search-converter = Pesquisar conversões
 search-compressor = Pesquisar compressões
@@ -156,14 +151,7 @@ empty-completed-title = Nenhum download concluído
 empty-completed-desc = Os downloads concluídos aparecerão aqui.
 empty-history-title = Nenhum histórico de downloads
 empty-history-desc = Seu histórico de downloads aparecerá aqui.
-empty-video-title = Nenhum vídeo baixado
-empty-video-desc = Os vídeos baixados aparecerão aqui.
-empty-audio-title = Nenhum áudio baixado
-empty-audio-desc = Os áudios extraídos e baixados aparecerão aqui.
 empty-playlists-title = Nenhuma playlist baixada
-empty-playlists-desc = As playlists baixadas aparecerão aqui.
-empty-other-title = Nenhum outro download
-empty-other-desc = Os demais arquivos baixados aparecerão aqui.
 empty-search-title = Nenhum resultado encontrado
 empty-search-desc = Tente pesquisar por outro termo.
 empty-filter-title = Nenhum download correspondente
@@ -591,7 +579,7 @@ history-group-yesterday = Ontem
 history-group-earlier = Datas anteriores
 history-clear-button = Limpar histórico
 dialog-clear-history-title = Limpar histórico de downloads?
-dialog-clear-history-desc = Esta ação limpa apenas o registro cronológico exibido na aba Histórico. Nenhum arquivo do disco será excluído, nenhuma mídia será removida da biblioteca e downloads ativos não serão afetados.
+dialog-clear-history-desc = Isso removerá permanentemente todas as entradas do seu histórico de downloads. Os arquivos baixados não serão excluídos.
 dialog-clear-history-confirm = Limpar histórico
 tip-clear-search = Limpar pesquisa
 

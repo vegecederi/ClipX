@@ -642,12 +642,11 @@ pub fn caption(s: impl Into<SharedString>, p: Palette) -> Div {
         .child(s.into())
 }
 
-/// Shared fixed page header used by every tab in the main ClipX window.
-/// Matches the Sidebar background (`p.rail`) in both Light and Dark themes
-/// with a subtle bottom horizontal divider so scrolled content never overlaps it.
-/// Places an optional leading control (e.g. the inline Downloads URL bar)
-/// immediately to the right of the page title while keeping action buttons
-/// anchored on the right edge.
+/// Shared fixed minimalist page header used by every tab in the main ClipX window.
+/// Blends seamlessly into the content area background (`p.bg`) without a bottom
+/// divider, shadow, or decorative separator while keeping content strictly below it
+/// during scrolling. Places an optional leading control immediately after the title
+/// and anchors action controls on the right edge.
 pub fn page_header_with_leading(
     title: impl Into<SharedString>,
     leading: Option<AnyElement>,
@@ -659,16 +658,19 @@ pub fn page_header_with_leading(
         .h(px(56.))
         .flex_shrink_0()
         .px_5()
+        .pt(px(14.))
+        .pb(px(10.))
         .gap_3()
         .items_center()
-        .bg(p.rail)
-        .border_b_1()
-        .border_color(p.line)
+        .bg(p.bg)
         .child(
             div()
-                .flex_shrink_0()
+                .min_w_0()
+                .truncate()
+                .whitespace_nowrap()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(19.))
+                .text_size(px(20.))
+                .line_height(px(26.))
                 .text_color(p.text)
                 .child(title.into()),
         )
@@ -681,7 +683,7 @@ pub fn page_header_with_leading(
                 row()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_1()
+                    .gap(px(6.))
                     .children(actions),
             )
         })
@@ -865,6 +867,27 @@ fn win_btn(
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     titlebar_action_btn(id, glyph, None, true, p, action)
+}
+
+/// Resolves the active outer corner radii for a ClipX window frame.
+/// Returns square corners when maximized, fullscreen, or server-decorated, and
+/// mirrors `gpui_component::WindowBorder`'s per-edge tiling radii otherwise.
+pub(crate) fn effective_window_radii(
+    maximized_or_fullscreen: bool,
+    radii: Corners<Pixels>,
+) -> Corners<Pixels> {
+    if maximized_or_fullscreen {
+        Corners::default()
+    } else {
+        radii
+    }
+}
+
+pub(crate) fn window_frame_radii(w: &Window, cx: &App) -> Corners<Pixels> {
+    effective_window_radii(
+        w.is_maximized() || w.is_fullscreen(),
+        gpui_component::window_corner_radii(w, cx),
+    )
 }
 
 /// Shared circular window control cluster (`min`, `max`/`restore`, `close`)
@@ -1155,5 +1178,46 @@ mod asset_tests {
             platform_logo_color("icons/platforms/tiktok.svg", light),
             light.text
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn effective_window_radii_respects_maximized_and_tiled_edges() {
+        let tiled = Corners {
+            top_left: px(0.),
+            top_right: px(9.),
+            bottom_left: px(0.),
+            bottom_right: px(9.),
+        };
+        assert_eq!(effective_window_radii(false, tiled), tiled);
+        assert_eq!(effective_window_radii(true, tiled), Corners::default());
+        assert_eq!(
+            effective_window_radii(false, Corners::all(px(9.))),
+            Corners::all(px(9.))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn tooltip_tokens_follow_theme_engine_for_all_builtin_themes() {
+        for id in ThemeId::ALL {
+            let p = Palette::for_theme(id, None);
+            let ft = FloatingTokens::from_palette(p);
+            let spec = id.spec().palette;
+            assert_eq!(p.tooltip_bg, Hsla::from(rgb(spec.tooltip_bg)));
+            assert_eq!(ft.kbd_bg, Hsla::from(rgb(spec.badge_bg)));
+            assert_eq!(ft.popup_border, Hsla::from(rgb(spec.line)));
+            // Tooltip surface must match the theme appearance (no dark tooltips on light themes).
+            let tip_lum = clipx_core::theme::relative_luminance(spec.tooltip_bg);
+            if id.is_dark() {
+                assert!(
+                    tip_lum < 0.25,
+                    "{id:?} dark tooltip_bg too bright: {tip_lum:.2}"
+                );
+            } else {
+                assert!(
+                    tip_lum > 0.70,
+                    "{id:?} light tooltip_bg too dark: {tip_lum:.2}"
+                );
+            }
+        }
     }
 }

@@ -3,7 +3,6 @@
 
 ## Navigation
 nav-section-library = Library
-nav-section-types = Types
 nav-section-tools = Tools
 nav-downloads = Downloads
 nav-completed = Completed
@@ -111,10 +110,6 @@ filter-failed = Failed
 search-downloads = Search downloads
 search-completed = Search completed downloads
 search-history = Search history
-search-video = Search videos
-search-audio = Search audio
-search-playlists = Search playlists
-search-other = Search files
 search-terminal = Search terminal
 search-converter = Search conversions
 search-compressor = Search compressions
@@ -157,14 +152,7 @@ empty-completed-title = No completed downloads
 empty-completed-desc = Completed downloads will appear here.
 empty-history-title = No download history
 empty-history-desc = Your download history will appear here.
-empty-video-title = No video downloads
-empty-video-desc = Video downloads will appear here.
-empty-audio-title = No audio downloads
-empty-audio-desc = Extracted and audio-only downloads will appear here.
 empty-playlists-title = No playlist downloads
-empty-playlists-desc = Playlist downloads will appear here.
-empty-other-title = No other downloads
-empty-other-desc = Other downloaded files will appear here.
 empty-search-title = No results found
 empty-search-desc = Try a different search.
 empty-filter-title = No matching downloads
@@ -592,7 +580,7 @@ history-group-yesterday = Yesterday
 history-group-earlier = Earlier
 history-clear-button = Clear history
 dialog-clear-history-title = Clear download history?
-dialog-clear-history-desc = This clears the chronological log shown in the History tab only. No files on disk will be deleted, no items will be removed from your library, and active downloads will not be affected.
+dialog-clear-history-desc = This will permanently remove all entries from your download history. Downloaded files will not be deleted.
 dialog-clear-history-confirm = Clear history
 tip-clear-search = Clear search
 

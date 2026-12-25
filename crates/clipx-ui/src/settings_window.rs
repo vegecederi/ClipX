@@ -590,12 +590,7 @@ impl Render for SettingsView {
             });
         }
         let p = Palette::for_app(cx);
-        let maximized = w.is_maximized() || w.is_fullscreen();
-        let radii = if maximized {
-            Corners::all(px(0.))
-        } else {
-            Corners::all(px(9.))
-        };
+        let radii = window_frame_radii(w, cx);
         let query = self.search.read(cx).value().to_string();
         let query_lower = query.trim().to_ascii_lowercase();
         let active_page = self.category.page();
@@ -758,6 +753,8 @@ impl Render for SettingsView {
             .flex_shrink_0()
             .h_full()
             .bg(p.rail)
+            .rounded_tl(radii.top_left)
+            .rounded_bl(radii.bottom_left)
             .border_r_1()
             .border_color(p.line)
             .px_3()
@@ -826,6 +823,7 @@ impl Render for SettingsView {
             .h(px(46.))
             .bg(p.bg)
             .border_color(p.line.opacity(0.65))
+            .rounded_tl(px(0.))
             .rounded_tr(radii.top_right)
             .pl(px(24.))
             .window_controls(!cfg!(target_os = "linux"))
@@ -889,19 +887,18 @@ impl Render for SettingsView {
             .h_full()
             .min_h_0()
             .bg(p.bg)
+            .rounded_tr(radii.top_right)
+            .rounded_br(radii.bottom_right)
             .child(header)
             .child(content);
 
         row()
             .relative()
             .size_full()
-            .rounded(radii.top_left)
-            .border_1()
-            .border_color(if maximized {
-                gpui::transparent_black()
-            } else {
-                p.line
-            })
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .overflow_hidden()
             .bg(p.bg)
             .text_color(p.text)

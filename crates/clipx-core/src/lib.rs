@@ -382,8 +382,6 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub library_expanded: bool,
     #[serde(default = "default_true")]
-    pub types_expanded: bool,
-    #[serde(default = "default_true")]
     pub tools_expanded: bool,
     pub metadata: MetadataPrefs,
     pub status_bar: StatusBarLayout,
@@ -470,7 +468,6 @@ impl Default for Settings {
             binaries: PathBuf::new(),
             sidebar_collapsed: false,
             library_expanded: true,
-            types_expanded: true,
             tools_expanded: true,
             metadata: MetadataPrefs::default(),
             status_bar: StatusBarLayout::default(),

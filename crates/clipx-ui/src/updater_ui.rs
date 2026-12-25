@@ -228,7 +228,12 @@ impl Screen {
         downloads + conversions + compressions + inspecting
     }
 
-    pub(crate) fn update_dialog_overlay(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn update_dialog_overlay(
+        &self,
+        p: Palette,
+        radii: Corners<Pixels>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let reduce = self.prefs.reduce;
         let controller = cx.global::<AppController>();
         #[cfg(debug_assertions)]
@@ -810,6 +815,10 @@ impl Screen {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .bg(p.scrim)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .flex()
             .items_center()
             .justify_center()

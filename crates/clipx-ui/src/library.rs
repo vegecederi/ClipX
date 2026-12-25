@@ -1180,10 +1180,6 @@ impl Screen {
                 !j.history_hidden
                     && matches!(j.state, State::Completed | State::Failed | State::Cancelled)
             }
-            Page::Video => j.media_kind() == MediaKind::Video,
-            Page::Audio => j.media_kind() == MediaKind::Audio,
-            Page::Playlists => j.playlist,
-            Page::Other => j.media_kind() == MediaKind::Other,
             Page::Converter | Page::Compressor | Page::Terminal | Page::Settings => false,
         }
     }
@@ -1438,6 +1434,13 @@ impl Screen {
         }
     }
     pub fn clear_history_confirm(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .jobs
+            .iter()
+            .any(|j| self.matches_page(j, Page::History))
+        {
+            return;
+        }
         let tx = self.tx.clone();
         w.open_dialog(cx, move |dialog, _, _| {
             let tx = tx.clone();
@@ -1463,6 +1466,7 @@ impl Screen {
                 .footer(
                     row()
                         .justify_end()
+                        .gap_2()
                         .child(
                             Button::new("cancel-clear-history")
                                 .ghost()
@@ -2581,26 +2585,6 @@ impl Screen {
                         i18n::t("empty-history-title"),
                         i18n::t("empty-history-desc"),
                     ),
-                    Page::Video => (
-                        "film",
-                        i18n::t("empty-video-title"),
-                        i18n::t("empty-video-desc"),
-                    ),
-                    Page::Audio => (
-                        "music",
-                        i18n::t("empty-audio-title"),
-                        i18n::t("empty-audio-desc"),
-                    ),
-                    Page::Playlists => (
-                        "list-video",
-                        i18n::t("empty-playlists-title"),
-                        i18n::t("empty-playlists-desc"),
-                    ),
-                    Page::Other => (
-                        "file",
-                        i18n::t("empty-other-title"),
-                        i18n::t("empty-other-desc"),
-                    ),
                     Page::Converter | Page::Compressor | Page::Terminal | Page::Settings => {
                         ("settings", String::new(), String::new())
                     }
@@ -2692,7 +2676,14 @@ impl Screen {
                     body = body.child(self.history_item(&self.jobs[idx], p, cx));
                 }
             }
-            return body.into_any_element();
+            return div()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .border_t_1()
+                .border_color(p.line)
+                .child(body)
+                .into_any_element();
         }
         let entity = cx.entity();
         let list_el = uniform_list("library", indices.len(), move |range, _, cx| {
@@ -2708,7 +2699,14 @@ impl Screen {
         .track_scroll(&self.scroll)
         .flex_1()
         .size_full();
-        self.wrap_downloads_bg_menu(list_el.into_any_element(), p, cx)
+        let bordered_list = div()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .border_t_1()
+            .border_color(p.line)
+            .child(list_el);
+        self.wrap_downloads_bg_menu(bordered_list.into_any_element(), p, cx)
             .into_any_element()
     }
 
@@ -3547,7 +3545,7 @@ impl Screen {
                     })
                     .into_any_element()
             }
-            Page::Completed | Page::Video | Page::Audio | Page::Playlists | Page::Other => {
+            Page::Completed => {
                 let can_rm = !removable_ids.is_empty();
                 let can_del = !deletable_ids.is_empty();
                 base_area

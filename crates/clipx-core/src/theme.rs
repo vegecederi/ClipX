@@ -293,7 +293,7 @@ pub const THEME_DEFAULT_LIGHT: ThemeSpec = ThemeSpec {
         elevated: 0xffffff,
         input_bg: 0xf6f7fa,
         popover_bg: 0xffffff,
-        tooltip_bg: 0x20232a,
+        tooltip_bg: 0xffffff,
         text: 0x20232a,
         text_secondary: 0x4b5260,
         dim: 0x626976,
@@ -336,7 +336,7 @@ pub const THEME_CATPPUCCIN_LATTE: ThemeSpec = ThemeSpec {
         elevated: 0xf4f5f8,
         input_bg: 0xe6e9ef,
         popover_bg: 0xeff1f5,
-        tooltip_bg: 0x4c4f69,
+        tooltip_bg: 0xf4f5f8,
         text: 0x4c4f69,
         text_secondary: 0x5c5f77,
         dim: 0x6c6f85,
@@ -508,7 +508,7 @@ pub const THEME_GRUVBOX_LIGHT: ThemeSpec = ThemeSpec {
         elevated: 0xfdf5d5,
         input_bg: 0xf2e5bc,
         popover_bg: 0xfbf1c7,
-        tooltip_bg: 0x3c3836,
+        tooltip_bg: 0xfdf5d5,
         text: 0x3c3836,
         text_secondary: 0x504945,
         dim: 0x665c54,
@@ -694,6 +694,9 @@ mod tests {
             let dim_bg = contrast_ratio(p.dim, p.bg);
             let rail_text = contrast_ratio(p.text, p.rail);
             let pop_text = contrast_ratio(p.text, p.popover_bg);
+            let tooltip_text = contrast_ratio(p.text, p.tooltip_bg);
+            let tooltip_secondary = contrast_ratio(p.text_secondary, p.tooltip_bg);
+            let kbd_secondary = contrast_ratio(p.text_secondary, p.badge_bg);
             let accent_fg = contrast_ratio(p.accent_ink, p.accent);
             let ok_bg = contrast_ratio(p.ok, p.bg);
             let warn_bg = contrast_ratio(p.warn, p.bg);
@@ -710,6 +713,18 @@ mod tests {
             assert!(
                 pop_text >= 6.0,
                 "{id:?} text/popover contrast too low: {pop_text:.2}"
+            );
+            assert!(
+                tooltip_text >= 7.0,
+                "{id:?} text/tooltip_bg contrast too low: {tooltip_text:.2}"
+            );
+            assert!(
+                tooltip_secondary >= 4.5,
+                "{id:?} text_secondary/tooltip_bg contrast too low: {tooltip_secondary:.2}"
+            );
+            assert!(
+                kbd_secondary >= 4.5,
+                "{id:?} text_secondary/badge_bg contrast too low: {kbd_secondary:.2}"
             );
             assert!(
                 accent_fg >= 4.5,

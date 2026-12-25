@@ -1056,41 +1056,42 @@ pub(crate) enum Page {
     Downloads,
     Completed,
     History,
-    Video,
-    Audio,
-    Playlists,
-    Other,
     Converter,
     Compressor,
     Terminal,
     Settings,
 }
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 7] = [
         Self::Downloads,
         Self::Completed,
         Self::History,
-        Self::Video,
-        Self::Audio,
-        Self::Playlists,
-        Self::Other,
         Self::Converter,
         Self::Compressor,
         Self::Terminal,
         Self::Settings,
     ];
     pub const LIBRARY: [Self; 3] = [Self::Downloads, Self::Completed, Self::History];
-    pub const TYPES: [Self; 4] = [Self::Video, Self::Audio, Self::Playlists, Self::Other];
     pub const TOOLS: [Self; 3] = [Self::Converter, Self::Compressor, Self::Terminal];
+    /// Resolves any stored page identifier safely, falling back to `Downloads`
+    /// for removed TYPES tabs (`video`, `audio`, `playlists`, `other`) or unknown values.
+    #[allow(dead_code)]
+    pub fn from_stored_or_default(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "completed" => Self::Completed,
+            "history" => Self::History,
+            "converter" => Self::Converter,
+            "compressor" => Self::Compressor,
+            "terminal" => Self::Terminal,
+            "settings" => Self::Settings,
+            _ => Self::Downloads,
+        }
+    }
     pub fn label(self) -> String {
         match self {
             Self::Downloads => i18n::t("nav-downloads"),
             Self::Completed => i18n::t("nav-completed"),
             Self::History => i18n::t("nav-history"),
-            Self::Video => i18n::t("nav-video"),
-            Self::Audio => i18n::t("nav-audio"),
-            Self::Playlists => i18n::t("nav-playlists"),
-            Self::Other => i18n::t("nav-other"),
             Self::Converter => i18n::t("nav-converter"),
             Self::Compressor => i18n::t("nav-compressor"),
             Self::Terminal => i18n::t("nav-terminal"),
@@ -1102,10 +1103,6 @@ impl Page {
             Self::Downloads | Self::Settings => "search-downloads",
             Self::Completed => "search-completed",
             Self::History => "search-history",
-            Self::Video => "search-video",
-            Self::Audio => "search-audio",
-            Self::Playlists => "search-playlists",
-            Self::Other => "search-other",
             Self::Converter => "search-converter",
             Self::Compressor => "search-compressor",
             Self::Terminal => "search-terminal",
@@ -1119,10 +1116,6 @@ impl Page {
             Self::Downloads => "download",
             Self::Completed => "circle-check",
             Self::History => "rotate-ccw-clock",
-            Self::Video => "film",
-            Self::Audio => "music",
-            Self::Playlists => "list-video",
-            Self::Other => "file",
             Self::Converter => "arrow-left-right",
             Self::Compressor => "minimize-2",
             Self::Terminal => "terminal",
@@ -1262,6 +1255,34 @@ impl FilterState {
     }
 }
 
+fn filter_states_for_page(page: Page) -> &'static [State] {
+    match page {
+        Page::Completed => &[],
+        Page::History => &[State::Completed, State::Failed, State::Cancelled],
+        _ => &[
+            State::Queued,
+            State::Downloading,
+            State::Processing,
+            State::Paused,
+            State::Completed,
+            State::Failed,
+            State::Cancelled,
+        ],
+    }
+}
+
+fn filter_state_icon(state: State) -> &'static str {
+    match state {
+        State::Queued => "clock",
+        State::Downloading => "arrow-down",
+        State::Processing => "loader",
+        State::Paused => "pause",
+        State::Completed => "circle-check",
+        State::Failed | State::Interrupted => "circle-alert",
+        State::Cancelled => "circle-x",
+    }
+}
+
 fn count_badge_for_jobs(
     jobs: &[Job],
     recent_completed: usize,
@@ -1278,22 +1299,6 @@ fn count_badge_for_jobs(
                     && matches!(j.state, State::Completed | State::Failed | State::Cancelled)
                     && !seen_history.contains(&j.id)
             })
-            .count(),
-        Page::Video => jobs
-            .iter()
-            .filter(|j| j.state.running() && j.media_kind() == MediaKind::Video)
-            .count(),
-        Page::Audio => jobs
-            .iter()
-            .filter(|j| j.state.running() && j.media_kind() == MediaKind::Audio)
-            .count(),
-        Page::Playlists => jobs
-            .iter()
-            .filter(|j| j.state.running() && j.playlist)
-            .count(),
-        Page::Other => jobs
-            .iter()
-            .filter(|j| j.state.running() && j.media_kind() == MediaKind::Other)
             .count(),
         Page::Converter | Page::Compressor | Page::Terminal | Page::Settings => 0,
     }
@@ -1755,7 +1760,6 @@ impl Screen {
     fn toggle_section(&mut self, section: usize, cx: &mut Context<Self>) {
         match section {
             0 => self.prefs.library_expanded = !self.prefs.library_expanded,
-            1 => self.prefs.types_expanded = !self.prefs.types_expanded,
             _ => self.prefs.tools_expanded = !self.prefs.tools_expanded,
         }
         self.save(cx);
@@ -3067,7 +3071,7 @@ impl Screen {
             .child(body)
             .into_any_element()
     }
-    fn sidebar(&self, small: bool, p: Palette, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, small: bool, p: Palette, radii: Corners<Pixels>, cx: &Context<Self>) -> Div {
         let tools_pages: Vec<Page> = Page::TOOLS
             .iter()
             .copied()
@@ -3085,12 +3089,6 @@ impl Screen {
                 .gap(px(3.))
                 .children(
                     Page::LIBRARY
-                        .iter()
-                        .map(|&pg| self.nav_item(pg, true, true, p, cx)),
-                )
-                .child(div().h(px(1.)).mx_2().my(px(6.)).bg(p.line))
-                .children(
-                    Page::TYPES
                         .iter()
                         .map(|&pg| self.nav_item(pg, true, true, p, cx)),
                 )
@@ -3115,17 +3113,9 @@ impl Screen {
                     p,
                     cx,
                 ))
-                .child(self.nav_section(
-                    1,
-                    i18n::t("nav-section-types").to_uppercase(),
-                    &Page::TYPES,
-                    self.prefs.types_expanded,
-                    p,
-                    cx,
-                ))
                 .when(has_tools, |d| {
                     d.child(self.nav_section(
-                        2,
+                        1,
                         i18n::t("nav-section-tools").to_uppercase(),
                         &tools_pages,
                         self.prefs.tools_expanded,
@@ -3140,6 +3130,9 @@ impl Screen {
             .h_full()
             .w(px(if small { RAIL_SMALL } else { RAIL_W }))
             .bg(p.rail)
+            .when(!self.prefs.status_bar.show_bar, |d| {
+                d.rounded_bl(radii.bottom_left)
+            })
             .border_r_1()
             .border_color(p.line)
             // Fixed top region: New download Split Button
@@ -3151,7 +3144,7 @@ impl Screen {
                     .pb_2()
                     .child(self.split_button(small, p, cx)),
             )
-            // Scrollable center region: LIBRARY, TYPES & optional TOOLS
+            // Scrollable center region: LIBRARY & optional TOOLS
             .child(
                 scroll_content
                     .flex_1()
@@ -3238,7 +3231,23 @@ impl Screen {
                 resolutions.dedup();
 
                 let filter_open = self.open_filter_menu;
+                let filters_active = !active_filter.is_default();
                 let weak_filter_open = cx.weak_entity();
+                let filter_variant = if filters_active {
+                    gpui_component::button::ButtonCustomVariant::new(cx)
+                        .color(p.accent.opacity(0.14))
+                        .foreground(p.accent)
+                        .hover(p.accent.opacity(0.22))
+                        .hover_foreground(p.accent)
+                        .active(p.accent.opacity(0.28))
+                } else {
+                    gpui_component::button::ButtonCustomVariant::new(cx)
+                        .color(gpui::transparent_black())
+                        .foreground(p.text)
+                        .hover(p.hover)
+                        .hover_foreground(p.text)
+                        .active(p.selected)
+                };
                 let filter_btn = div()
                     .id("tip-filter")
                     .relative()
@@ -3248,280 +3257,416 @@ impl Screen {
                     })
                     .child(
                         Button::new("filter")
-                            .ghost()
+                            .custom(filter_variant)
                             .small()
                             .rounded(px(6.))
+                            .border_1()
+                            .border_color(if filters_active {
+                                p.accent.opacity(0.28)
+                            } else {
+                                gpui::transparent_black()
+                            })
                             .icon(icon(if active_count == 0 {
                                 "list-filter"
                             } else {
                                 "funnel"
                             }))
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                                let f = active_filter.clone();
-                                let w_base = weak.clone();
-                                // 1. Media type (only on mixed-type pages)
-                                if matches!(
-                                    current_page,
-                                    Page::Downloads | Page::Completed | Page::History
-                                ) {
-                                    menu = menu.label(i18n::t("filter-group-type"));
-                                    for (val, label) in [
-                                        (None, i18n::t("filter-all-types")),
-                                        (Some(MediaTypeFilter::Video), i18n::t("nav-video")),
-                                        (Some(MediaTypeFilter::Audio), i18n::t("nav-audio")),
-                                        (Some(MediaTypeFilter::Playlist), i18n::t("nav-playlists")),
-                                        (Some(MediaTypeFilter::Other), i18n::t("nav-other")),
+                            .dropdown_menu_with_anchor(
+                                Anchor::TopRight,
+                                move |mut menu, window, cx| {
+                                    let f = active_filter.clone();
+                                    let w_base = weak.clone();
+                                    let primary = primary_font(cx);
+                                    let secondary = secondary_font(cx);
+                                    let avail_h =
+                                        (f32::from(window.viewport_size().height) - 96.).max(260.);
+                                    menu = menu
+                                        .min_w(px(268.))
+                                        .max_w(px(320.))
+                                        .max_h(px(avail_h))
+                                        .check_side(gpui_component::Side::Right);
+
+                                    let add_heading =
+                                        |m: gpui_component::menu::PopupMenu, key: &'static str| {
+                                            let sec = secondary.clone();
+                                            let title = i18n::t(key).to_uppercase();
+                                            m.item(
+                                                PopupMenuItem::element(move |_, _| {
+                                                    div()
+                                                        .w_full()
+                                                        .pt(px(3.))
+                                                        .pb(px(1.))
+                                                        .font_family(sec.clone())
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.dim)
+                                                        .child(title.clone())
+                                                })
+                                                .disabled(true),
+                                            )
+                                        };
+
+                                    type MenuClick =
+                                        Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+                                    let add_row =
+                                        |m: gpui_component::menu::PopupMenu,
+                                         label: String,
+                                         glyph: &'static str,
+                                         checked: bool,
+                                         click: MenuClick| {
+                                            let prim = primary.clone();
+                                            let lbl_for_a11y = label.clone();
+                                            m.item(
+                                                PopupMenuItem::element(move |_, _| {
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .pl(px(2.))
+                                                        .font_family(prim.clone())
+                                                        .text_size(px(12.5))
+                                                        .font_weight(if checked {
+                                                            FontWeight::MEDIUM
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .text_color(if checked {
+                                                            p.accent
+                                                        } else {
+                                                            p.text
+                                                        })
+                                                        .child(label.clone())
+                                                })
+                                                .icon(icon(glyph).size(px(14.)).text_color(
+                                                    if checked { p.accent } else { p.dim },
+                                                ))
+                                                .checked(checked)
+                                                .accessibility_label(lbl_for_a11y)
+                                                .on_click(click),
+                                            )
+                                        };
+
+                                    // 1. Media type
+                                    menu = add_heading(menu, "filter-group-type");
+                                    for (val, label, glyph) in [
+                                        (None, i18n::t("filter-all-types"), "layers"),
+                                        (
+                                            Some(MediaTypeFilter::Video),
+                                            i18n::t("nav-video"),
+                                            "film",
+                                        ),
+                                        (
+                                            Some(MediaTypeFilter::Audio),
+                                            i18n::t("nav-audio"),
+                                            "music",
+                                        ),
+                                        (
+                                            Some(MediaTypeFilter::Playlist),
+                                            i18n::t("nav-playlists"),
+                                            "list-video",
+                                        ),
+                                        (
+                                            Some(MediaTypeFilter::Other),
+                                            i18n::t("nav-other"),
+                                            "file",
+                                        ),
                                     ] {
                                         let w = w_base.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(label)
-                                                .checked(f.kind == val)
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = w.update(cx, |s, cx| {
-                                                        s.filter.kind = val;
-                                                        s.selected.clear();
-                                                        cx.notify();
-                                                    });
-                                                }),
+                                        menu = add_row(
+                                            menu,
+                                            label,
+                                            glyph,
+                                            f.kind == val,
+                                            Box::new(move |_, _, cx| {
+                                                let _ = w.update(cx, |s, cx| {
+                                                    s.filter.kind = val;
+                                                    s.selected.clear();
+                                                    cx.notify();
+                                                });
+                                            }),
                                         );
                                     }
-                                    menu = menu.separator();
-                                }
 
-                                // 2. File format (when multiple formats exist or filter active)
-                                if formats.len() > 1 || f.format.is_some() {
-                                    menu = menu.label(i18n::t("filter-group-format"));
-                                    let w = w_base.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(i18n::t("filter-all-formats"))
-                                            .checked(f.format.is_none())
-                                            .on_click(move |_, _, cx| {
+                                    // 2. File format (when multiple formats exist or filter active)
+                                    if formats.len() > 1 || f.format.is_some() {
+                                        menu = add_heading(menu.separator(), "filter-group-format");
+                                        let w = w_base.clone();
+                                        menu = add_row(
+                                            menu,
+                                            i18n::t("filter-all-formats"),
+                                            "file",
+                                            f.format.is_none(),
+                                            Box::new(move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.format = None;
                                                     s.selected.clear();
                                                     cx.notify();
                                                 });
                                             }),
-                                    );
-                                    for fmt in &formats {
-                                        let w = w_base.clone();
-                                        let val = fmt.to_ascii_lowercase();
-                                        let checked = f.format.as_deref() == Some(val.as_str());
-                                        menu = menu.item(
-                                            PopupMenuItem::new(fmt.clone())
-                                                .checked(checked)
-                                                .on_click(move |_, _, cx| {
+                                        );
+                                        for fmt in &formats {
+                                            let w = w_base.clone();
+                                            let val = fmt.to_ascii_lowercase();
+                                            let checked = f.format.as_deref() == Some(val.as_str());
+                                            menu = add_row(
+                                                menu,
+                                                fmt.clone(),
+                                                "file",
+                                                checked,
+                                                Box::new(move |_, _, cx| {
                                                     let _ = w.update(cx, |s, cx| {
                                                         s.filter.format = Some(val.clone());
                                                         s.selected.clear();
                                                         cx.notify();
                                                     });
                                                 }),
-                                        );
+                                            );
+                                        }
                                     }
-                                    menu = menu.separator();
-                                }
 
-                                // 3. Download state (relevant subset per page)
-                                let states: &[State] = match current_page {
-                                    Page::Completed => &[],
-                                    Page::History => {
-                                        &[State::Completed, State::Failed, State::Cancelled]
-                                    }
-                                    _ => &[
-                                        State::Queued,
-                                        State::Downloading,
-                                        State::Processing,
-                                        State::Paused,
-                                        State::Completed,
-                                        State::Failed,
-                                        State::Cancelled,
-                                    ],
-                                };
-                                if !states.is_empty() {
-                                    menu = menu.label(i18n::t("filter-group-state"));
-                                    let w = w_base.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(i18n::t("filter-all-states"))
-                                            .checked(f.state.is_none())
-                                            .on_click(move |_, _, cx| {
+                                    // 3. Download state (relevant subset per tab)
+                                    let states = filter_states_for_page(current_page);
+                                    if !states.is_empty() {
+                                        menu = add_heading(menu.separator(), "filter-group-state");
+                                        let w = w_base.clone();
+                                        menu = add_row(
+                                            menu,
+                                            i18n::t("filter-all-states"),
+                                            "list-filter",
+                                            f.state.is_none(),
+                                            Box::new(move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.state = None;
                                                     s.selected.clear();
                                                     cx.notify();
                                                 });
                                             }),
-                                    );
-                                    for &st in states {
-                                        let w = w_base.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(state_label(st))
-                                                .checked(f.state == Some(st))
-                                                .on_click(move |_, _, cx| {
+                                        );
+                                        for &st in states {
+                                            let w = w_base.clone();
+                                            menu = add_row(
+                                                menu,
+                                                state_label(st),
+                                                filter_state_icon(st),
+                                                f.state == Some(st),
+                                                Box::new(move |_, _, cx| {
                                                     let _ = w.update(cx, |s, cx| {
                                                         s.filter.state = Some(st);
                                                         s.selected.clear();
                                                         cx.notify();
                                                     });
                                                 }),
-                                        );
+                                            );
+                                        }
                                     }
-                                    menu = menu.separator();
-                                }
 
-                                // 4. Source platform (dynamic)
-                                if platforms.len() > 1 || f.platform.is_some() {
-                                    menu = menu.label(i18n::t("filter-group-platform"));
-                                    let w = w_base.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(i18n::t("filter-all-platforms"))
-                                            .checked(f.platform.is_none())
-                                            .on_click(move |_, _, cx| {
+                                    // 4. Source platform (dynamic)
+                                    if platforms.len() > 1 || f.platform.is_some() {
+                                        menu =
+                                            add_heading(menu.separator(), "filter-group-platform");
+                                        let w = w_base.clone();
+                                        menu = add_row(
+                                            menu,
+                                            i18n::t("filter-all-platforms"),
+                                            "globe",
+                                            f.platform.is_none(),
+                                            Box::new(move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.platform = None;
                                                     s.selected.clear();
                                                     cx.notify();
                                                 });
                                             }),
-                                    );
-                                    for plat in &platforms {
-                                        let w = w_base.clone();
-                                        let val = plat.clone();
-                                        let checked = f.platform.as_deref() == Some(val.as_str());
-                                        menu = menu.item(
-                                            PopupMenuItem::new(plat.clone())
-                                                .checked(checked)
-                                                .on_click(move |_, _, cx| {
+                                        );
+                                        for plat in &platforms {
+                                            let w = w_base.clone();
+                                            let val = plat.clone();
+                                            let checked =
+                                                f.platform.as_deref() == Some(val.as_str());
+                                            menu = add_row(
+                                                menu,
+                                                plat.clone(),
+                                                "globe",
+                                                checked,
+                                                Box::new(move |_, _, cx| {
                                                     let _ = w.update(cx, |s, cx| {
                                                         s.filter.platform = Some(val.clone());
                                                         s.selected.clear();
                                                         cx.notify();
                                                     });
                                                 }),
-                                        );
+                                            );
+                                        }
                                     }
-                                    menu = menu.separator();
-                                }
 
-                                // 5. Resolution (hidden on Audio page)
-                                if current_page != Page::Audio
-                                    && (resolutions.len() > 1 || f.resolution.is_some())
-                                {
-                                    menu = menu.label(i18n::t("filter-group-resolution"));
-                                    let w = w_base.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(i18n::t("filter-all-resolutions"))
-                                            .checked(f.resolution.is_none())
-                                            .on_click(move |_, _, cx| {
+                                    // 5. Resolution (hidden when filtered to Audio unless set)
+                                    if f.kind != Some(MediaTypeFilter::Audio)
+                                        && (resolutions.len() > 1 || f.resolution.is_some())
+                                    {
+                                        menu = add_heading(
+                                            menu.separator(),
+                                            "filter-group-resolution",
+                                        );
+                                        let w = w_base.clone();
+                                        menu = add_row(
+                                            menu,
+                                            i18n::t("filter-all-resolutions"),
+                                            "film",
+                                            f.resolution.is_none(),
+                                            Box::new(move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.resolution = None;
                                                     s.selected.clear();
                                                     cx.notify();
                                                 });
                                             }),
-                                    );
-                                    for &h in &resolutions {
-                                        let w = w_base.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(format!("{h}p"))
-                                                .checked(f.resolution == Some(h))
-                                                .on_click(move |_, _, cx| {
+                                        );
+                                        for &h in &resolutions {
+                                            let w = w_base.clone();
+                                            menu = add_row(
+                                                menu,
+                                                format!("{h}p"),
+                                                "film",
+                                                f.resolution == Some(h),
+                                                Box::new(move |_, _, cx| {
                                                     let _ = w.update(cx, |s, cx| {
                                                         s.filter.resolution = Some(h);
                                                         s.selected.clear();
                                                         cx.notify();
                                                     });
                                                 }),
-                                        );
+                                            );
+                                        }
                                     }
-                                    menu = menu.separator();
-                                }
 
-                                // 5b. History period filter (History page only)
-                                if current_page == Page::History {
-                                    menu = menu.label(i18n::t("filter-group-period"));
-                                    for (val, label) in [
-                                        (HistoryPeriod::All, i18n::t("history-period-all")),
-                                        (HistoryPeriod::Today, i18n::t("history-period-today")),
-                                        (
-                                            HistoryPeriod::Yesterday,
-                                            i18n::t("history-period-yesterday"),
-                                        ),
-                                        (HistoryPeriod::Last7Days, i18n::t("history-period-7d")),
-                                        (HistoryPeriod::Last30Days, i18n::t("history-period-30d")),
-                                        (HistoryPeriod::Earlier, i18n::t("history-period-earlier")),
-                                    ] {
-                                        let w = w_base.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(label)
-                                                .checked(f.period == val)
-                                                .on_click(move |_, _, cx| {
+                                    // 6. History period filter (History page only)
+                                    if current_page == Page::History {
+                                        menu = add_heading(menu.separator(), "filter-group-period");
+                                        for (val, label) in [
+                                            (HistoryPeriod::All, i18n::t("history-period-all")),
+                                            (HistoryPeriod::Today, i18n::t("history-period-today")),
+                                            (
+                                                HistoryPeriod::Yesterday,
+                                                i18n::t("history-period-yesterday"),
+                                            ),
+                                            (
+                                                HistoryPeriod::Last7Days,
+                                                i18n::t("history-period-7d"),
+                                            ),
+                                            (
+                                                HistoryPeriod::Last30Days,
+                                                i18n::t("history-period-30d"),
+                                            ),
+                                            (
+                                                HistoryPeriod::Earlier,
+                                                i18n::t("history-period-earlier"),
+                                            ),
+                                        ] {
+                                            let w = w_base.clone();
+                                            menu = add_row(
+                                                menu,
+                                                label,
+                                                "rotate-ccw-clock",
+                                                f.period == val,
+                                                Box::new(move |_, _, cx| {
                                                     let _ = w.update(cx, |s, cx| {
                                                         s.filter.period = val;
                                                         s.selected.clear();
                                                         cx.notify();
                                                     });
                                                 }),
-                                        );
+                                            );
+                                        }
                                     }
-                                    menu = menu.separator();
-                                }
 
-                                // 6. Sort by & Direction
-                                menu = menu.label(i18n::t("filter-group-sort"));
-                                for (key, label) in [
-                                    (SortKey::Added, i18n::t("filter-sort-added")),
-                                    (SortKey::Name, i18n::t("filter-sort-name")),
-                                    (SortKey::Size, i18n::t("filter-sort-size")),
-                                    (SortKey::Duration, i18n::t("filter-sort-duration")),
-                                ] {
-                                    let w = w_base.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(label).checked(f.sort == key).on_click(
-                                            move |_, _, cx| {
+                                    // 7. Sort by & Direction
+                                    menu = add_heading(menu.separator(), "filter-group-sort");
+                                    for (key, label, glyph) in [
+                                        (
+                                            SortKey::Added,
+                                            i18n::t("filter-sort-added"),
+                                            "rotate-ccw-clock",
+                                        ),
+                                        (SortKey::Name, i18n::t("filter-sort-name"), "list-filter"),
+                                        (SortKey::Size, i18n::t("filter-sort-size"), "file"),
+                                        (
+                                            SortKey::Duration,
+                                            i18n::t("filter-sort-duration"),
+                                            "clock",
+                                        ),
+                                    ] {
+                                        let w = w_base.clone();
+                                        menu = add_row(
+                                            menu,
+                                            label,
+                                            glyph,
+                                            f.sort == key,
+                                            Box::new(move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.sort = key;
                                                     cx.notify();
                                                 });
-                                            },
-                                        ),
-                                    );
-                                }
-                                menu = menu.separator();
-                                for (asc, label) in [
-                                    (true, i18n::t("filter-order-asc")),
-                                    (false, i18n::t("filter-order-desc")),
-                                ] {
-                                    let w = w_base.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(label)
-                                            .checked(f.ascending == asc)
-                                            .on_click(move |_, _, cx| {
+                                            }),
+                                        );
+                                    }
+                                    menu = menu.separator();
+                                    for (asc, label, glyph) in [
+                                        (true, i18n::t("filter-order-asc"), "arrow-up"),
+                                        (false, i18n::t("filter-order-desc"), "arrow-down"),
+                                    ] {
+                                        let w = w_base.clone();
+                                        menu = add_row(
+                                            menu,
+                                            label,
+                                            glyph,
+                                            f.ascending == asc,
+                                            Box::new(move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.ascending = asc;
                                                     cx.notify();
                                                 });
                                             }),
-                                    );
-                                }
+                                        );
+                                    }
 
-                                // 7. Reset filters
-                                if !f.is_default() {
+                                    // 8. Reset filters (always visible at bottom, enabled when changed)
+                                    let can_reset = !f.is_default();
                                     let w = w_base.clone();
-                                    menu = menu.separator().item(
-                                        PopupMenuItem::new(i18n::t("filter-reset"))
-                                            .icon(icon("rotate-ccw").small())
-                                            .on_click(move |_, _, cx| {
+                                    let prim = primary.clone();
+                                    let reset_label = i18n::t("filter-reset");
+                                    menu.separator().item(
+                                        PopupMenuItem::element(move |_, _| {
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .pl(px(2.))
+                                                .font_family(prim.clone())
+                                                .text_size(px(12.5))
+                                                .text_color(if can_reset {
+                                                    p.text
+                                                } else {
+                                                    p.text_disabled
+                                                })
+                                                .child(reset_label.clone())
+                                        })
+                                        .icon(icon("rotate-ccw").size(px(14.)).text_color(
+                                            if can_reset { p.dim } else { p.text_disabled },
+                                        ))
+                                        .disabled(!can_reset)
+                                        .accessibility_label(i18n::t("filter-reset"))
+                                        .on_click(
+                                            move |_, _, cx| {
                                                 let _ = w.update(cx, |s, cx| {
                                                     s.filter.reset();
                                                     s.selected.clear();
                                                     cx.notify();
                                                 });
-                                            }),
-                                    );
-                                }
-                                menu
-                            })
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
                             .on_open_change(move |open, _, cx| {
                                 let _ = weak_filter_open.update(cx, |s, cx| {
                                     s.open_filter_menu = *open;
@@ -3624,7 +3769,12 @@ impl Screen {
             self.save(cx);
         }
     }
-    fn metadata_overlay(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
+    fn metadata_overlay(
+        &self,
+        p: Palette,
+        radii: Corners<Pixels>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let url = &self.inspect_url;
         let domain = clipx_downloader::url_host(url)
             .map(|h| h.trim_start_matches("www.").to_string())
@@ -3838,6 +3988,10 @@ impl Screen {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .bg(p.scrim)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .flex()
             .items_center()
             .justify_center()
@@ -4096,11 +4250,7 @@ impl Screen {
 impl Render for Screen {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_app(cx);
-        let radii = if w.is_maximized() || w.is_fullscreen() {
-            Corners::default()
-        } else {
-            gpui_component::window_corner_radii(w, cx)
-        };
+        let radii = window_frame_radii(w, cx);
         let auto_collapsed = w.viewport_size().width < px(SIDEBAR_AUTO_COLLAPSE_PX);
         self.auto_collapsed = auto_collapsed;
         let small = self.collapsed || auto_collapsed;
@@ -4139,7 +4289,7 @@ impl Render for Screen {
             && self.editing.is_none()
             && !w.has_active_dialog(cx)
             && self.page != Page::Settings;
-        let rail = self.sidebar(small, p, cx);
+        let rail = self.sidebar(small, p, radii, cx);
         let rail = rail
             .with_spring(
                 "rail-width",
@@ -4254,9 +4404,11 @@ impl Render for Screen {
             .when(self.prefs.status_bar.show_bar, |d| {
                 d.child(self.status(p, radii, cx))
             })
-            .when(self.loading, |d| d.child(self.metadata_overlay(p, cx)))
+            .when(self.loading, |d| {
+                d.child(self.metadata_overlay(p, radii, cx))
+            })
             .when(update_modal_open, |d| {
-                d.child(self.update_dialog_overlay(p, cx))
+                d.child(self.update_dialog_overlay(p, radii, cx))
             })
             .when_some(
                 theme_reveal::overlay(
@@ -4357,23 +4509,6 @@ mod tests {
             count_badge_for_jobs(&jobs, 0, &seen_history, Page::History),
             3
         );
-        // Types count active jobs per category (playlist counted independently)
-        assert_eq!(
-            count_badge_for_jobs(&jobs, 0, &seen_history, Page::Video),
-            1
-        );
-        assert_eq!(
-            count_badge_for_jobs(&jobs, 0, &seen_history, Page::Audio),
-            1
-        );
-        assert_eq!(
-            count_badge_for_jobs(&jobs, 0, &seen_history, Page::Playlists),
-            1
-        );
-        assert_eq!(
-            count_badge_for_jobs(&jobs, 0, &seen_history, Page::Other),
-            0
-        );
 
         // Marking History as seen clears its badge
         seen_history.extend([4, 5, 6]);
@@ -4381,6 +4516,43 @@ mod tests {
             count_badge_for_jobs(&jobs, 0, &seen_history, Page::History),
             0
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn removed_type_pages_fall_back_to_downloads() {
+        assert_eq!(Page::from_stored_or_default("Video"), Page::Downloads);
+        assert_eq!(Page::from_stored_or_default("audio"), Page::Downloads);
+        assert_eq!(Page::from_stored_or_default("Playlists"), Page::Downloads);
+        assert_eq!(Page::from_stored_or_default("other"), Page::Downloads);
+        assert_eq!(Page::from_stored_or_default("unknown"), Page::Downloads);
+        assert_eq!(Page::from_stored_or_default("completed"), Page::Completed);
+        assert_eq!(Page::from_stored_or_default("History"), Page::History);
+        assert_eq!(Page::from_stored_or_default("terminal"), Page::Terminal);
+    }
+
+    #[::core::prelude::v1::test]
+    fn filter_states_and_reset_respect_page_relevance() {
+        assert!(filter_states_for_page(Page::Completed).is_empty());
+        assert_eq!(
+            filter_states_for_page(Page::History),
+            &[State::Completed, State::Failed, State::Cancelled]
+        );
+        assert_eq!(filter_states_for_page(Page::Downloads).len(), 7);
+
+        let mut f = FilterState::default();
+        assert!(f.is_default());
+        assert_eq!(f.active_count(), 0);
+        f.kind = Some(MediaTypeFilter::Video);
+        f.state = Some(State::Downloading);
+        f.sort = SortKey::Size;
+        f.ascending = true;
+        assert!(!f.is_default());
+        assert_eq!(f.active_count(), 2);
+        f.reset();
+        assert!(f.is_default());
+        assert_eq!(f.active_count(), 0);
+        assert_eq!(f.sort, SortKey::Added);
+        assert!(!f.ascending);
     }
 
     #[::core::prelude::v1::test]
@@ -4397,14 +4569,14 @@ mod tests {
     fn page_navigation_cycles_through_all_sections() {
         assert_eq!(Page::Downloads.prev_visible(false), Page::Settings);
         assert_eq!(Page::Settings.next_visible(false), Page::Downloads);
-        assert_eq!(Page::History.next_visible(false), Page::Video);
-        assert_eq!(Page::Other.next_visible(false), Page::Compressor);
+        assert_eq!(Page::History.next_visible(false), Page::Compressor);
         assert_eq!(Page::Compressor.next_visible(false), Page::Terminal);
         assert_eq!(Page::Terminal.next_visible(false), Page::Settings);
-        assert_eq!(Page::Other.next_visible(true), Page::Compressor);
-        assert_eq!(Page::Compressor.next_visible(true), Page::Terminal);
-        assert_eq!(Page::Terminal.next_visible(true), Page::Settings);
-        assert_eq!(Page::Other.next_visible_tools(true, true), Page::Converter);
+        assert_eq!(Page::History.next_visible(true), Page::Compressor);
+        assert_eq!(
+            Page::History.next_visible_tools(true, true),
+            Page::Converter
+        );
         assert_eq!(
             Page::Converter.next_visible_tools(true, true),
             Page::Compressor
@@ -4447,10 +4619,6 @@ mod tests {
             "Search completed downloads"
         );
         assert_eq!(Page::History.search_placeholder(), "Search history");
-        assert_eq!(Page::Video.search_placeholder(), "Search videos");
-        assert_eq!(Page::Audio.search_placeholder(), "Search audio");
-        assert_eq!(Page::Playlists.search_placeholder(), "Search playlists");
-        assert_eq!(Page::Other.search_placeholder(), "Search files");
         assert_eq!(Page::Terminal.search_placeholder(), "Search terminal");
         assert_eq!(Page::Converter.search_placeholder(), "Search conversions");
         assert_eq!(Page::Compressor.search_placeholder(), "Search compressions");
@@ -4459,10 +4627,6 @@ mod tests {
         assert_eq!(Page::Downloads.search_placeholder(), "Pesquisar downloads");
         assert_eq!(Page::Completed.search_placeholder(), "Pesquisar concluídos");
         assert_eq!(Page::History.search_placeholder(), "Pesquisar no histórico");
-        assert_eq!(Page::Video.search_placeholder(), "Pesquisar vídeos");
-        assert_eq!(Page::Audio.search_placeholder(), "Pesquisar áudios");
-        assert_eq!(Page::Playlists.search_placeholder(), "Pesquisar playlists");
-        assert_eq!(Page::Other.search_placeholder(), "Pesquisar arquivos");
         assert_eq!(Page::Terminal.search_placeholder(), "Pesquisar no terminal");
         assert_eq!(Page::Converter.search_placeholder(), "Pesquisar conversões");
         assert_eq!(

@@ -2448,12 +2448,7 @@ impl Render for NewDownloadView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_app(cx);
         let reduce = cx.global::<AppController>().prefs.reduce;
-        let maximized = w.is_maximized() || w.is_fullscreen();
-        let radii = if maximized {
-            Corners::default()
-        } else {
-            gpui_component::window_corner_radii(w, cx)
-        };
+        let radii = window_frame_radii(w, cx);
         let stage = self.stage.clone();
         let scroll = self.scroll.clone();
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(w);
@@ -2577,13 +2572,10 @@ impl Render for NewDownloadView {
         col()
             .relative()
             .size_full()
-            .rounded(radii.top_left)
-            .border_1()
-            .border_color(if maximized {
-                gpui::transparent_black()
-            } else {
-                p.line
-            })
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .overflow_hidden()
             .bg(p.bg)
             .text_color(p.text)
@@ -2715,6 +2707,8 @@ impl Render for NewDownloadView {
                     .border_t_1()
                     .border_color(p.line)
                     .bg(p.rail)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
                     .justify_between()
                     .items_center()
                     .child(
