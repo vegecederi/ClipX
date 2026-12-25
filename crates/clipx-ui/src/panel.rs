@@ -421,20 +421,22 @@ impl Screen {
                                     .w(px(128.))
                                     .h(px(64.))
                                     .object_fit(ObjectFit::Contain)
-                                    .with_fallback(|| {
+                                    .with_fallback(move || {
                                         static LOGGED: std::sync::Once = std::sync::Once::new();
                                         LOGGED.call_once(|| {
                                             eprintln!(
                                                 "ClipX: failed to load or rasterize official logo assets/full.svg"
                                             );
                                         });
+                                        let logo_ink: Hsla =
+                                            rgb(ThemeId::DefaultDark.spec().palette.text).into();
                                         div()
                                             .w(px(128.))
                                             .h(px(64.))
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_color(rgb(0xffffff))
+                                            .text_color(logo_ink)
                                             .font_weight(FontWeight::BOLD)
                                             .child("ClipX")
                                             .into_any_element()

@@ -1,4 +1,5 @@
 mod clipboard;
+mod compressor;
 mod converter;
 mod design;
 mod download_window;
@@ -7,7 +8,7 @@ mod panel;
 mod settings;
 mod settings_window;
 mod terminal;
-use clipx_converter::{ConverterClient, ConverterRequest};
+use clipx_converter::{CompressorClient, CompressorRequest, ConverterClient, ConverterRequest};
 use clipx_core::*;
 use clipx_downloader::{Client, Event, Request, ToolDiagnostics, media::SmartPlan};
 use clipx_platform::TrayEvent;
@@ -28,6 +29,17 @@ use std::{
 use terminal::{TerminalBuffer, TerminalSourceFilter};
 
 const SIDEBAR_AUTO_COLLAPSE_PX: f32 = 820.;
+const URL_BAR_INLINE_MIN_W: f32 = 540.;
+const URL_BAR_INLINE_SEARCH_MIN_W: f32 = 720.;
+
+fn url_bar_fits_inline(searching: bool, main_w: f32) -> bool {
+    main_w
+        >= if searching {
+            URL_BAR_INLINE_SEARCH_MIN_W
+        } else {
+            URL_BAR_INLINE_MIN_W
+        }
+}
 
 actions!(
     clipx,
@@ -120,6 +132,8 @@ impl NotificationItem {
 struct AppController {
     tx: async_channel::Sender<Request>,
     converter_tx: async_channel::Sender<ConverterRequest>,
+    compressor_tx: async_channel::Sender<CompressorRequest>,
+    tool_watch_tx: clipx_downloader::monitor::WatchSender<Vec<clipx_downloader::monitor::Target>>,
     prefs: Settings,
     jobs: Vec<Job>,
     versions: String,
@@ -335,8 +349,12 @@ fn show_or_open_window(cx: &mut App) {
     .detach();
 }
 
-fn apply_accent_to_theme(light: bool, custom_rgb: Option<u32>, active: bool, cx: &mut App) {
-    let p = Palette::with_accent(light, custom_rgb);
+fn apply_theme_to_app(theme_id: ThemeId, custom_rgb: Option<u32>, active: bool, cx: &mut App) {
+    let prev_theme = cx.try_global::<ActiveTheme>().map(|t| t.0);
+    let prev_accent = cx.try_global::<AccentOverride>().and_then(|a| a.0);
+    let changed = prev_theme != Some(theme_id) || prev_accent != custom_rgb;
+    let p = Palette::for_theme(theme_id, custom_rgb);
+    cx.set_global(ActiveTheme(theme_id));
     cx.set_global(AccentOverride(custom_rgb));
     Theme::update(cx, |t| {
         t.font_family = UI_FONT.into();
@@ -348,12 +366,45 @@ fn apply_accent_to_theme(light: bool, custom_rgb: Option<u32>, active: bool, cx:
         t.motion.duration_slow = Duration::from_millis(240);
         t.window_radius = px(9.);
         t.window_border = if active { p.line } else { p.line.opacity(0.6) };
+
+        // Core surfaces & typography
+        t.background = p.bg;
+        t.foreground = p.text;
+        t.popover = p.popover_bg;
+        t.popover_foreground = p.text;
+        t.muted = p.badge_bg;
+        t.muted_foreground = p.dim;
+        t.overlay = p.scrim;
+        t.title_bar = p.rail;
+        t.title_bar_border = p.line;
+        t.status_bar = p.rail;
+        t.status_bar_border = p.line;
+        t.sidebar = p.rail;
+        t.sidebar_foreground = p.text;
+        t.sidebar_border = p.line;
+        t.sidebar_primary = p.accent;
+        t.sidebar_primary_foreground = p.ink;
+        t.sidebar_accent = p.hover;
+        t.sidebar_accent_foreground = p.text;
+
+        // Borders, inputs & scrollbars
+        t.border = p.line;
+        t.input = p.line;
+        t.caret = p.accent;
+        t.selection = p.selected;
+        t.scrollbar = p.scrollbar_track;
+        t.scrollbar_thumb = p.scrollbar_thumb;
+        t.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
+
+        // Primary, secondary & interactive states
         t.primary = p.accent;
         t.primary_hover = p.accent_hover;
         t.primary_active = p.accent_pressed;
         t.primary_foreground = p.ink;
         t.accent = p.hover;
         t.accent_foreground = p.text;
+        t.secondary = p.rail;
+        t.secondary_foreground = p.text;
         t.secondary_hover = p.hover;
         t.secondary_active = p.selected;
         t.button_foreground = p.text;
@@ -367,18 +418,68 @@ fn apply_accent_to_theme(light: bool, custom_rgb: Option<u32>, active: bool, cx:
         t.button_secondary_hover = p.hover;
         t.button_secondary_active = p.selected;
         t.button_secondary_foreground = p.text;
+        t.switch = p.line;
+        t.switch_thumb = p.elevated;
+        t.colors.list = p.bg;
+        t.list_even = p.bg;
+        t.list_head = p.rail;
         t.list_hover = p.hover;
         t.list_active = p.selected;
+        t.list_active_border = p.line_active;
+        t.list_highlight_foreground = p.accent;
+
+        // Semantic feedback colors
+        t.danger = p.bad;
+        t.danger_hover = p.bad.opacity(0.88);
+        t.danger_active = p.bad.opacity(0.76);
+        t.danger_foreground = p.on_danger;
+        t.warning = p.warn;
+        t.warning_hover = p.warn.opacity(0.88);
+        t.warning_active = p.warn.opacity(0.76);
+        t.warning_foreground = p.ink;
+        t.success = p.ok;
+        t.success_hover = p.ok.opacity(0.88);
+        t.success_active = p.ok.opacity(0.76);
+        t.success_foreground = p.ink;
+        t.info = p.info;
+        t.info_hover = p.info.opacity(0.88);
+        t.info_active = p.info.opacity(0.76);
+        t.info_foreground = p.ink;
+
+        // Sync gpui-component ThemeTokens explicitly for components reading tokens directly.
+        t.tokens.background = p.bg.into();
+        t.tokens.foreground = p.text.into();
+        t.tokens.popover = p.popover_bg.into();
+        t.tokens.popover_foreground = p.text.into();
+        t.tokens.border = p.line.into();
+        t.tokens.input = p.line.into();
+        t.tokens.muted = p.badge_bg.into();
+        t.tokens.muted_foreground = p.dim.into();
         t.tokens.accent = p.hover.into();
         t.tokens.accent_foreground = p.text.into();
         t.tokens.button_hover = p.hover.into();
         t.tokens.button_active = p.selected.into();
+        t.tokens.button_primary = p.accent.into();
         t.tokens.button_primary_hover = p.accent_hover.into();
         t.tokens.button_primary_active = p.accent_pressed.into();
+        t.tokens.button_primary_foreground = p.ink.into();
+        t.tokens.button_secondary = p.rail.into();
         t.tokens.button_secondary_hover = p.hover.into();
         t.tokens.button_secondary_active = p.selected.into();
+        t.tokens.button_secondary_foreground = p.text.into();
+        t.tokens.secondary = p.rail.into();
+        t.tokens.secondary_foreground = p.text.into();
         t.tokens.secondary_hover = p.hover.into();
         t.tokens.secondary_active = p.selected.into();
+        t.tokens.scrollbar = p.scrollbar_track.into();
+        t.tokens.scrollbar_thumb = p.scrollbar_thumb.into();
+        t.tokens.scrollbar_thumb_hover = p.scrollbar_thumb_hover.into();
+        t.tokens.selection = p.selected.into();
+        t.tokens.caret = p.accent.into();
+        t.tokens.danger = p.bad.into();
+        t.tokens.warning = p.warn.into();
+        t.tokens.success = p.ok.into();
+        t.tokens.info = p.info.into();
         t.ring = p.accent;
         t.link = p.accent;
         t.link_hover = p.accent_hover;
@@ -386,21 +487,27 @@ fn apply_accent_to_theme(light: bool, custom_rgb: Option<u32>, active: bool, cx:
         t.slider_bar = p.accent;
         t.progress_bar = p.accent;
     });
+    if changed {
+        cx.refresh_windows();
+    }
 }
 
 fn theme(s: &Settings, w: &mut Window, cx: &mut App) {
     let locale = i18n::set_language_pref(&s.language);
     gpui_component::set_locale(locale.code());
-    let mode = match s.theme.as_str() {
-        "Light" => ThemeMode::Light,
-        "Automatic" => w.appearance().into(),
-        _ => ThemeMode::Dark,
+    let pref = ThemePreference::parse(&s.theme);
+    let system_dark = ThemeMode::from(w.appearance()).is_dark();
+    let theme_id = pref.resolve(system_dark);
+    let mode = if theme_id.is_dark() {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
     };
     if Theme::global(cx).is_dark() != mode.is_dark() {
         Theme::change(mode, Some(w), cx);
     }
     let custom_rgb = parse_hex_color(&s.accent);
-    apply_accent_to_theme(!mode.is_dark(), custom_rgb, w.is_window_active(), cx);
+    apply_theme_to_app(theme_id, custom_rgb, w.is_window_active(), cx);
     cx.set_reduce_motion(s.reduce);
     if cx.has_global::<AppController>() {
         cx.global_mut::<AppController>().prefs = s.clone();
@@ -590,7 +697,58 @@ fn finish_converter_event(cx: &mut App, ev: clipx_converter::ConverterEvent) {
     }
 }
 
-pub fn run(client: Client, converter: ConverterClient) {
+fn finish_compressor_event(cx: &mut App, ev: clipx_converter::CompressorEvent) {
+    let (win_handle, screen_weak) = {
+        let c = cx.global::<AppController>();
+        (c.window, c.screen.clone())
+    };
+    if let (Some(handle), Some(screen)) = (win_handle, screen_weak) {
+        let _ = handle.update(cx, |_, w, cx| {
+            let _ = screen.update(cx, |s, cx| s.receive_compressor(ev, w, cx));
+        });
+    }
+}
+
+fn finish_tool_monitor_event(
+    cx: &mut App,
+    target: clipx_downloader::monitor::Target,
+    status: clipx_downloader::monitor::Status,
+) {
+    let (win_handle, screen_weak) = {
+        let c = cx.global::<AppController>();
+        (c.window, c.screen.clone())
+    };
+    if let (Some(handle), Some(screen)) = (win_handle, screen_weak) {
+        let _ = handle.update(cx, |_, _, cx| {
+            let _ = screen.update(cx, |s, cx| {
+                // Positive IDs belong to Converter; negative IDs belong to Compressor.
+                if target.id > 0 {
+                    s.converter.send(ConverterRequest::SetAvailability(
+                        target.id,
+                        status.availability,
+                    ));
+                } else if target.id < 0 {
+                    s.compressor.send(CompressorRequest::SetAvailability(
+                        -target.id,
+                        status.availability,
+                    ));
+                }
+                cx.notify();
+            });
+        });
+    }
+}
+
+pub fn run(
+    client: Client,
+    converter: ConverterClient,
+    compressor: CompressorClient,
+    tool_watch_tx: clipx_downloader::monitor::WatchSender<Vec<clipx_downloader::monitor::Target>>,
+    tool_watch_rx: async_channel::Receiver<(
+        clipx_downloader::monitor::Target,
+        clipx_downloader::monitor::Status,
+    )>,
+) {
     gpui_platform::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit)
@@ -629,10 +787,15 @@ pub fn run(client: Client, converter: ConverterClient) {
             gpui_component::set_locale(locale.code());
             let rx = client.rx;
             let conv_rx = converter.rx;
+            let cmp_rx = compressor.rx;
+            let init_theme_id = ThemePreference::parse(&client.settings.theme).resolve(true);
+            cx.set_global(ActiveTheme(init_theme_id));
             cx.set_global(AccentOverride(parse_hex_color(&client.settings.accent)));
             cx.set_global(AppController {
                 tx: client.tx,
                 converter_tx: converter.tx,
+                compressor_tx: compressor.tx,
+                tool_watch_tx,
                 prefs: client.settings,
                 jobs: client.jobs,
                 versions: i18n::t("tool-checking"),
@@ -662,6 +825,18 @@ pub fn run(client: Client, converter: ConverterClient) {
                 }
             })
             .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(ev) = cmp_rx.recv().await {
+                    cx.update(|cx| finish_compressor_event(cx, ev));
+                }
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                while let Ok((target, status)) = tool_watch_rx.recv().await {
+                    cx.update(|cx| finish_tool_monitor_event(cx, target, status));
+                }
+            })
+            .detach();
         });
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -675,11 +850,12 @@ pub(crate) enum Page {
     Playlists,
     Other,
     Converter,
+    Compressor,
     Terminal,
     Settings,
 }
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Downloads,
         Self::Queue,
         Self::Completed,
@@ -689,12 +865,13 @@ impl Page {
         Self::Playlists,
         Self::Other,
         Self::Converter,
+        Self::Compressor,
         Self::Terminal,
         Self::Settings,
     ];
     pub const LIBRARY: [Self; 4] = [Self::Downloads, Self::Queue, Self::Completed, Self::History];
     pub const TYPES: [Self; 4] = [Self::Video, Self::Audio, Self::Playlists, Self::Other];
-    pub const TOOLS: [Self; 2] = [Self::Converter, Self::Terminal];
+    pub const TOOLS: [Self; 3] = [Self::Converter, Self::Compressor, Self::Terminal];
     pub fn label(self) -> String {
         match self {
             Self::Downloads => i18n::t("nav-downloads"),
@@ -706,6 +883,7 @@ impl Page {
             Self::Playlists => i18n::t("nav-playlists"),
             Self::Other => i18n::t("nav-other"),
             Self::Converter => i18n::t("nav-converter"),
+            Self::Compressor => i18n::t("nav-compressor"),
             Self::Terminal => i18n::t("nav-terminal"),
             Self::Settings => i18n::t("nav-settings"),
         }
@@ -721,6 +899,7 @@ impl Page {
             Self::Playlists => "search-playlists",
             Self::Other => "search-other",
             Self::Converter => "search-converter",
+            Self::Compressor => "search-compressor",
             Self::Terminal => "search-terminal",
         }
     }
@@ -738,6 +917,7 @@ impl Page {
             Self::Playlists => "list-video",
             Self::Other => "file",
             Self::Converter => "arrow-left-right",
+            Self::Compressor => "minimize-2",
             Self::Terminal => "terminal",
             Self::Settings => "settings",
         }
@@ -905,7 +1085,7 @@ fn count_badge_for_jobs(
             .iter()
             .filter(|j| j.state.running() && j.media_kind() == MediaKind::Other)
             .count(),
-        Page::Converter | Page::Terminal | Page::Settings => 0,
+        Page::Converter | Page::Compressor | Page::Terminal | Page::Settings => 0,
     }
 }
 
@@ -925,6 +1105,7 @@ struct Screen {
     terminal_auto_paused: bool,
     terminal_unread: bool,
     converter: converter::ConverterUi,
+    compressor: compressor::CompressorUi,
     focus: FocusHandle,
     inspect_focus: FocusHandle,
     url: Field,
@@ -945,11 +1126,14 @@ struct Screen {
     hovered_section: Option<usize>,
     hovered_new_main: bool,
     pressed_new_main: bool,
+    hovered_new_chevron: bool,
+    pressed_new_chevron: bool,
     new_menu_open: bool,
     open_playlist_popover: Option<i64>,
     open_more_menu: Option<i64>,
     open_filter_menu: bool,
     open_alerts_menu: bool,
+    url_bar_expanded: bool,
 
     recent_completed: usize,
     completed_badge_visible: bool,
@@ -987,11 +1171,12 @@ fn focus(field: &Field, w: &mut Window, cx: &mut App) {
 }
 impl Screen {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (tx, converter_tx, prefs, jobs, versions, tools, alerts, seen_history) = {
+        let (tx, converter_tx, compressor_tx, prefs, jobs, versions, tools, alerts, seen_history) = {
             let c = cx.global::<AppController>();
             (
                 c.tx.clone(),
                 c.converter_tx.clone(),
+                c.compressor_tx.clone(),
                 c.prefs.clone(),
                 c.jobs.clone(),
                 c.versions.clone(),
@@ -1001,21 +1186,22 @@ impl Screen {
             )
         };
         let converter = converter::ConverterUi::new(converter_tx, &prefs);
+        let compressor = compressor::CompressorUi::new(compressor_tx);
         let mut field = |s: String| cx.new(|cx| InputState::new(w, cx).placeholder(s));
         let url = field(i18n::t("action-paste-url-placeholder"));
         let search = field(Page::Downloads.search_placeholder());
         let playlist_popover_search = field(i18n::t("playlist-popover-search"));
         let name = field(i18n::t("placeholder-filename"));
         let rename = field(i18n::t("placeholder-filename"));
-        let light = !Theme::global(cx).is_dark();
+        let cur_theme_id = active_theme_id(cx);
         let initial_accent = if prefs.accent.is_empty() {
-            default_accent_hex(light).to_string()
+            default_accent_hex(cur_theme_id).to_string()
         } else {
             prefs.accent.clone()
         };
         let accent_input = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder(default_accent_hex(light))
+                .placeholder(default_accent_hex(cur_theme_id))
                 .default_value(initial_accent)
         });
         let speed_init = prefs.speed_limit.to_string();
@@ -1071,7 +1257,7 @@ impl Screen {
                     }
                 } else if let Some(rgb) = parse_hex_color(trimmed) {
                     let formatted = format_hex_color(rgb);
-                    let default_hex = default_accent_hex(!Theme::global(cx).is_dark());
+                    let default_hex = default_accent_hex(active_theme_id(cx));
                     let next = if formatted.eq_ignore_ascii_case(default_hex) {
                         String::new()
                     } else {
@@ -1132,8 +1318,15 @@ impl Screen {
         let weak = cx.weak_entity();
         w.observe_window_appearance(move |w, cx| {
             let _ = weak.update(cx, |s, cx| {
-                if s.prefs.theme == "Automatic" {
+                if ThemePreference::parse(&s.prefs.theme) == ThemePreference::System {
                     theme(&s.prefs, w, cx);
+                    if s.prefs.accent.is_empty() {
+                        let def_hex = default_accent_hex(active_theme_id(cx));
+                        s.accent_input.update(cx, |input, cx| {
+                            input.set_placeholder(def_hex, w, cx);
+                            input.set_value(def_hex, w, cx);
+                        });
+                    }
                     cx.notify()
                 }
             });
@@ -1169,6 +1362,7 @@ impl Screen {
             terminal_auto_paused: false,
             terminal_unread: false,
             converter,
+            compressor,
             focus: handle,
             inspect_focus: cx.focus_handle(),
             url,
@@ -1189,11 +1383,14 @@ impl Screen {
             hovered_section: None,
             hovered_new_main: false,
             pressed_new_main: false,
+            hovered_new_chevron: false,
+            pressed_new_chevron: false,
             new_menu_open: false,
             open_playlist_popover: None,
             open_more_menu: None,
             open_filter_menu: false,
             open_alerts_menu: false,
+            url_bar_expanded: false,
 
             recent_completed: 0,
             completed_badge_visible: false,
@@ -1518,19 +1715,11 @@ impl Screen {
                     NewDownloadBehavior::Smart if !m.playlist => {
                         self.start_smart_from_media(*m, w, cx);
                     }
-                    NewDownloadBehavior::Custom => {
-                        download_window::open_download_window(
-                            *m,
-                            PathBuf::new(),
-                            download_window::WizardStep::Configure,
-                            cx,
-                        );
-                    }
                     _ => {
                         download_window::open_download_window(
                             *m,
                             PathBuf::new(),
-                            download_window::WizardStep::Method,
+                            download_window::WizardStep::Configure,
                             cx,
                         );
                     }
@@ -1825,6 +2014,11 @@ impl Screen {
                 self.send(Request::Dismiss)
             } else if self.searching {
                 self.searching = false
+            } else if self.page == Page::Downloads
+                && self.url_bar_expanded
+                && !self.is_url_bar_inline(w)
+            {
+                self.url_bar_expanded = false;
             } else {
                 self.selected.clear();
                 self.selection_anchor = None;
@@ -1868,12 +2062,87 @@ impl Screen {
         w.focus(&self.focus, cx);
         cx.notify()
     }
+    fn main_content_width(&self, w: &Window) -> f32 {
+        let auto_collapsed = w.viewport_size().width < px(SIDEBAR_AUTO_COLLAPSE_PX);
+        let small = self.collapsed || auto_collapsed;
+        let rail_w = if small { RAIL_SMALL } else { RAIL_W };
+        (f32::from(w.viewport_size().width) - rail_w).max(280.)
+    }
+    fn is_url_bar_inline(&self, w: &Window) -> bool {
+        url_bar_fits_inline(self.searching, self.main_content_width(w))
+    }
     fn focus_url_bar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.prefs.show_url_bar {
-            self.prefs.show_url_bar = true;
-            self.save(cx);
+        if !self.is_url_bar_inline(w) {
+            self.url_bar_expanded = true;
         }
         focus(&self.url, w, cx);
+        cx.notify();
+    }
+    fn url_bar_element(
+        &self,
+        inline: bool,
+        main_w: f32,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let detected_url_platform = detect_platform(&self.url.read(cx).value());
+        let url_leading_icon = match detected_url_platform {
+            Some(info) => Icon::default()
+                .path(info.icon_path)
+                .size(px(18.))
+                .text_color(p.accent),
+            None => icon("link").size(px(16.)).text_color(p.dim),
+        };
+        let inline_w = if self.searching {
+            (main_w - 450.).clamp(220., 360.)
+        } else {
+            (main_w - 260.).clamp(220., 360.)
+        };
+        row()
+            .id("url-bar")
+            .hover(|d| d.border_color(p.dim))
+            .in_focus(|d| d.border_color(p.accent))
+            .when(inline, |d| {
+                d.w(px(inline_w)).flex_shrink_0().h(px(34.)).mr_1().bg(p.bg)
+            })
+            .when(!inline, |d| {
+                d.mx_5().my_2().h(px(38.)).flex_shrink_0().bg(p.rail)
+            })
+            .px_2()
+            .gap_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.line)
+            .child(url_leading_icon)
+            .child(
+                div().flex_1().min_w_0().child(clipboard::input(
+                    &self.url,
+                    Input::new(&self.url)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false),
+                )),
+            )
+            .child(
+                tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))
+                    .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
+            )
+            .child(div().h(px(18.)).w(px(1.)).bg(p.line))
+            .when_else(
+                self.loading,
+                |d| {
+                    d.child(
+                        tool("stop", "x", i18n::t("tip-cancel-lookup"))
+                            .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                    )
+                },
+                |d| {
+                    d.child(
+                        tool("go", "arrow-right", i18n::t("tip-fetch-metadata"))
+                            .on_click(cx.listener(|s, _, w, cx| s.inspect(w, cx))),
+                    )
+                },
+            )
     }
     fn new_download(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Downloads {
@@ -1893,6 +2162,29 @@ impl Screen {
 }
 
 impl Screen {
+    pub(crate) fn sync_tool_monitor(&self, cx: &App) {
+        if !cx.has_global::<AppController>() {
+            return;
+        }
+        let mut targets =
+            Vec::with_capacity(self.converter.jobs.len() + self.compressor.jobs.len());
+        for j in &self.converter.jobs {
+            targets.push(clipx_downloader::monitor::Target::for_path(
+                j.id,
+                j.source.path.clone(),
+            ));
+        }
+        for j in &self.compressor.jobs {
+            targets.push(clipx_downloader::monitor::Target::for_path(
+                -j.id,
+                j.source.path.clone(),
+            ));
+        }
+        cx.global::<AppController>()
+            .tool_watch_tx
+            .send_replace(targets);
+    }
+
     fn split_button(&self, small: bool, p: Palette, cx: &Context<Self>) -> AnyElement {
         let reduce = self.prefs.reduce;
         if small {
@@ -1939,10 +2231,10 @@ impl Screen {
                         cx.notify()
                     }),
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.unified_download(w, cx)))
+                .on_click(cx.listener(|s, _, w, cx| s.custom_download(w, cx)))
                 .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        s.unified_download(w, cx);
+                        s.custom_download(w, cx);
                     }
                 }))
                 .child(icon("plus").small())
@@ -1963,68 +2255,206 @@ impl Screen {
                 .into_any_element();
         }
 
+        let weak_menu = cx.weak_entity();
+        let weak_open = cx.weak_entity();
+        let menu_open = self.new_menu_open;
+        let chevron = MenuTrigger::new(
+            div()
+                .id("new-chevron")
+                .w(px(36.))
+                .h(px(36.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_r(px(18.))
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .focus(|d| d.border_1().border_color(p.text))
+                .bg(if menu_open || self.pressed_new_chevron {
+                    p.accent_pressed
+                } else if self.hovered_new_chevron {
+                    p.accent_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .when(!menu_open, |d| {
+                    d.tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new(i18n::t("action-new-download"))
+                            .build(w, cx)
+                    })
+                })
+                .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
+                    s.hovered_new_chevron = *hovered;
+                    cx.notify();
+                }))
+                // Do not stop propagation here: BasePopover wraps MenuTrigger and handles
+                // toggle_open + stop_propagation on its own on_mouse_down handler.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.pressed_new_chevron = true;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.pressed_new_chevron = false;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.pressed_new_chevron = false;
+                        cx.notify();
+                    }),
+                )
+                .child(icon("chevron-down").xsmall().with_spring(
+                    "new-chevron-rot",
+                    section_spring(if menu_open { std::f32::consts::PI } else { 0. }, reduce),
+                    |i, rad| i.rotate(Radians(rad)),
+                )),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let w_smart = weak_menu.clone();
+            let w_custom = weak_menu.clone();
+            let batch_label = i18n::t("action-batch-download");
+            let batch_soon = i18n::t("action-batch-download-soon");
+            menu.min_w(px(210.))
+                .item(
+                    PopupMenuItem::new(i18n::t("action-smart-download"))
+                        .icon(icon("zap").small())
+                        .on_click(move |_, w, cx| {
+                            let _ = w_smart.update(cx, |s, cx| s.smart_download(w, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(i18n::t("action-custom-download"))
+                        .icon(icon("sliders-horizontal").small())
+                        .on_click(move |_, w, cx| {
+                            let _ = w_custom.update(cx, |s, cx| s.custom_download(w, cx));
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::element(move |_, _| {
+                        row()
+                            .id("new-menu-batch-disabled")
+                            .w_full()
+                            .justify_between()
+                            .gap_3()
+                            .text_color(p.dim.opacity(0.5))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(p.dim.opacity(0.5))
+                                    .child(batch_label.clone()),
+                            )
+                            .tooltip({
+                                let value = batch_soon.clone();
+                                move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(value.clone())
+                                        .build(w, cx)
+                                }
+                            })
+                    })
+                    .icon(icon("layers").small().text_color(p.dim.opacity(0.5)))
+                    .disabled(true),
+                )
+        })
+        .on_open_change(move |open, _, cx| {
+            let _ = weak_open.update(cx, |s, cx| {
+                s.new_menu_open = *open;
+                s.pressed_new_chevron = false;
+                cx.notify();
+            });
+        });
+
         row()
-            .id("new-main")
             .w_full()
             .h(px(36.))
-            .px_3()
-            .gap(px(8.))
-            .justify_center()
+            .gap_0()
             .rounded(px(18.))
-            .bg(if self.pressed_new_main {
-                p.accent_pressed
-            } else if self.hovered_new_main {
-                p.accent_hover
-            } else {
-                p.accent
-            })
+            .overflow_hidden()
+            .bg(p.accent)
             .text_color(p.ink)
-            .cursor_pointer()
-            .focusable()
-            .tab_stop(true)
-            .focus(|d| d.border_1().border_color(p.text))
-            .tooltip(|w, cx| {
-                gpui_component::tooltip::Tooltip::new(i18n::t("action-new-download")).build(w, cx)
-            })
-            .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
-                s.hovered_new_main = *hovered;
-                cx.notify()
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.pressed_new_main = true;
-                    cx.notify()
-                }),
+            .child(
+                row()
+                    .id("new-main")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl_3()
+                    .pr_2()
+                    .gap(px(8.))
+                    .justify_center()
+                    .rounded_l(px(18.))
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .focus(|d| d.border_1().border_color(p.text))
+                    .bg(if self.pressed_new_main {
+                        p.accent_pressed
+                    } else if self.hovered_new_main {
+                        p.accent_hover
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new(i18n::t("action-custom-download"))
+                            .build(w, cx)
+                    })
+                    .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
+                        s.hovered_new_main = *hovered;
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            s.pressed_new_main = true;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            s.pressed_new_main = false;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            s.pressed_new_main = false;
+                            cx.notify();
+                        }),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.custom_download(w, cx)))
+                    .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            s.custom_download(w, cx);
+                        }
+                    }))
+                    .child(icon("plus").small().flex_shrink_0())
+                    .child(
+                        div()
+                            .truncate()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(i18n::t("action-new-download")),
+                    ),
             )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.pressed_new_main = false;
-                    cx.notify()
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.pressed_new_main = false;
-                    cx.notify()
-                }),
-            )
-            .on_click(cx.listener(|s, _, w, cx| s.unified_download(w, cx)))
-            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
-                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                    s.unified_download(w, cx);
-                }
-            }))
-            .child(icon("plus").small().flex_shrink_0())
             .child(
                 div()
-                    .truncate()
-                    .whitespace_nowrap()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(i18n::t("action-new-download")),
+                    .w(px(1.))
+                    .h(px(20.))
+                    .flex_shrink_0()
+                    .bg(p.ink.opacity(0.22)),
             )
+            .child(chevron)
             .into_any_element()
     }
     fn nav_item(
@@ -2414,9 +2844,14 @@ impl Screen {
         let current_page = self.page;
         let is_listing_page = !matches!(
             current_page,
-            Page::Settings | Page::Terminal | Page::Converter
+            Page::Settings | Page::Terminal | Page::Converter | Page::Compressor
         );
+        let url_bar_inline =
+            current_page == Page::Downloads && url_bar_fits_inline(self.searching, main_w);
         let mut header_actions: Vec<AnyElement> = Vec::new();
+        if url_bar_inline {
+            header_actions.push(self.url_bar_element(true, main_w, p, cx).into_any_element());
+        }
         if self.page != Page::Settings {
             if self.searching {
                 header_actions.push(
@@ -2773,21 +3208,26 @@ impl Screen {
                         )
                     });
                 header_actions.push(filter_btn.into_any_element());
-                if current_page == Page::Downloads {
-                    let showing = self.prefs.show_url_bar;
+                if current_page == Page::Downloads && !url_bar_fits_inline(self.searching, main_w) {
+                    let expanded = self.url_bar_expanded;
                     header_actions.push(
                         tool(
                             "toggle-url-bar",
-                            if showing { "link-2" } else { "link-2-off" },
-                            i18n::t(if showing {
+                            "link",
+                            i18n::t(if expanded {
                                 "tip-hide-link-bar"
                             } else {
                                 "tip-show-link-bar"
                             }),
                         )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.prefs.show_url_bar = !s.prefs.show_url_bar;
-                            s.save(cx);
+                        .when(expanded, |b| b.bg(p.selected).text_color(p.accent))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.url_bar_expanded = !s.url_bar_expanded;
+                            if s.url_bar_expanded {
+                                focus(&s.url, w, cx);
+                            } else {
+                                w.focus(&s.focus, cx);
+                            }
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -2810,6 +3250,32 @@ impl Screen {
         }
         let header = page_header(self.page.label(), p, header_actions);
         let mut area = col().flex_1().min_h_0().w_full().overflow_hidden();
+        if current_page == Page::Downloads && !url_bar_inline {
+            let expanded = self.url_bar_expanded;
+            let drawer = self.url_bar_element(false, main_w, p, cx);
+            area = area.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .relative()
+                    .bg(p.bg)
+                    .child(drawer)
+                    .when(!expanded, |d| {
+                        d.child(div().absolute().size_full().block_mouse_except_scroll())
+                    })
+                    .with_spring(
+                        ("url-bar-vis", 0usize),
+                        link_bar_spring(if expanded { 1. } else { 0. }, self.prefs.reduce),
+                        move |d, t| {
+                            let t = t.clamp(0., 1.);
+                            d.h(px(54. * t))
+                                .opacity(t)
+                                .when(t > 0.05, |d| d.border_b_1().border_color(p.line))
+                        },
+                    ),
+            );
+        }
         if !self.error.is_empty() {
             area = area.child(
                 row()
@@ -2829,7 +3295,7 @@ impl Screen {
                 self.inspect_mode == InspectMode::Smart || self.smart_url.is_some();
             if is_smart_notice {
                 let smart_lbl = i18n::t("action-smart-download");
-                let light = p.bg.l > 0.5;
+                let light = !p.is_dark;
                 let reduce = self.prefs.reduce;
                 let title_el = if self.loading && !reduce {
                     smart_gradient_label(&smart_lbl, light, 0.0)
@@ -2901,83 +3367,11 @@ impl Screen {
         if self.page == Page::Converter {
             return wrap_page(area.child(self.converter_view(main_w, p, cx)));
         }
+        if self.page == Page::Compressor {
+            return wrap_page(area.child(self.compressor_view(main_w, p, cx)));
+        }
         if self.page == Page::Terminal {
             return wrap_page(area.child(self.terminal_view(p, cx)));
-        }
-        if self.page == Page::Downloads {
-            let show_url_bar = self.prefs.show_url_bar;
-            let detected_url_platform = detect_platform(&self.url.read(cx).value());
-            let url_leading_icon = match detected_url_platform {
-                Some(info) => Icon::default()
-                    .path(info.icon_path)
-                    .size(px(18.))
-                    .text_color(p.accent),
-                None => icon("link").size(px(16.)).text_color(p.dim),
-            };
-            let url_bar = row()
-                .id("url-bar")
-                .hover(|d| d.border_color(p.dim))
-                .in_focus(|d| d.border_color(p.accent))
-                .mx_5()
-                .mt_3()
-                .mb_3()
-                .px_2()
-                .gap_1()
-                .h(px(41.))
-                .flex_shrink_0()
-                .bg(p.rail)
-                .rounded(px(6.))
-                .border_1()
-                .border_color(p.line)
-                .child(url_leading_icon)
-                .child(
-                    div().flex_1().min_w_0().child(clipboard::input(
-                        &self.url,
-                        Input::new(&self.url)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false),
-                    )),
-                )
-                .child(
-                    tool("paste", "clipboard-paste", i18n::t("tip-paste-url"))
-                        .on_click(cx.listener(|s, _, w, cx| s.paste(false, w, cx))),
-                )
-                .child(div().h(px(18.)).w(px(1.)).bg(p.line))
-                .when_else(
-                    self.loading,
-                    |d| {
-                        d.child(
-                            tool("stop", "x", i18n::t("tip-cancel-lookup"))
-                                .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                        )
-                    },
-                    |d| {
-                        d.child(
-                            tool("go", "arrow-right", i18n::t("tip-fetch-metadata"))
-                                .on_click(cx.listener(|s, _, w, cx| s.inspect(w, cx))),
-                        )
-                    },
-                );
-            area = area.child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .relative()
-                    .child(url_bar)
-                    .when(!show_url_bar, |d| {
-                        d.child(div().absolute().size_full().block_mouse_except_scroll())
-                    })
-                    .with_spring(
-                        ("url-bar-vis", 0usize),
-                        link_bar_spring(if show_url_bar { 1. } else { 0. }, self.prefs.reduce),
-                        |d, t| {
-                            let t = t.clamp(0., 1.);
-                            d.h(px(65. * t)).opacity(t)
-                        },
-                    ),
-            );
         }
         wrap_page(area.child(self.list(p, cx)))
     }
@@ -3111,12 +3505,7 @@ impl Screen {
                 }),
         );
 
-        let light = p.bg.l > 0.5;
-        let warn_color: Hsla = if light {
-            rgb(0xb7791f).into()
-        } else {
-            rgb(0xeab308).into()
-        };
+        let warn_color: Hsla = p.warn;
         gpui_component::popover::Popover::new("tb-notifications-popover")
             .appearance(false)
             .anchor(Anchor::TopRight)
@@ -3391,7 +3780,7 @@ impl Screen {
         };
         let is_smart = self.inspect_mode == InspectMode::Smart;
         let is_pl = is_playlist_url(url);
-        let light = p.bg.l > 0.5;
+        let light = !p.is_dark;
         let reduce = self.prefs.reduce;
         let current_stage = self.inspect_stage;
 
@@ -3613,7 +4002,7 @@ impl Screen {
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .bg(rgb(0x000000).opacity(if light { 0.30 } else { 0.52 }))
+            .bg(p.scrim)
             .flex()
             .items_center()
             .justify_center()
@@ -3765,7 +4154,7 @@ impl Screen {
             self.prefs.status_bar.status,
             if is_smart_active {
                 let smart_lbl = i18n::t("action-smart-download");
-                let light = p.bg.l > 0.5;
+                let light = !p.is_dark;
                 let reduce = self.prefs.reduce;
                 let title_el = if !reduce {
                     smart_gradient_label(&smart_lbl, light, 0.0)
@@ -3935,10 +4324,18 @@ impl Render for Screen {
             .when(!modal_open, |d| {
                 d.on_action(cx.listener(|s, _: &NewDownload, w, cx| s.new_download(w, cx)))
                     .on_action(cx.listener(|s, _: &ToggleSidebar, w, cx| s.toggle_sidebar(w, cx)))
-                    .on_action(cx.listener(|s, _: &ToggleUrlBar, _, cx| {
+                    .on_action(cx.listener(|s, _: &ToggleUrlBar, w, cx| {
                         if s.page == Page::Downloads {
-                            s.prefs.show_url_bar = !s.prefs.show_url_bar;
-                            s.save(cx);
+                            if s.is_url_bar_inline(w) {
+                                focus(&s.url, w, cx);
+                            } else {
+                                s.url_bar_expanded = !s.url_bar_expanded;
+                                if s.url_bar_expanded {
+                                    focus(&s.url, w, cx);
+                                } else {
+                                    w.focus(&s.focus, cx);
+                                }
+                            }
                             cx.notify();
                         }
                     }))
@@ -4162,16 +4559,26 @@ mod tests {
         assert_eq!(Page::Downloads.prev_visible(false), Page::Settings);
         assert_eq!(Page::Settings.next_visible(false), Page::Downloads);
         assert_eq!(Page::History.next_visible(false), Page::Video);
-        assert_eq!(Page::Other.next_visible(false), Page::Settings);
-        assert_eq!(Page::Other.next_visible(true), Page::Terminal);
+        assert_eq!(Page::Other.next_visible(false), Page::Compressor);
+        assert_eq!(Page::Compressor.next_visible(false), Page::Settings);
+        assert_eq!(Page::Other.next_visible(true), Page::Compressor);
+        assert_eq!(Page::Compressor.next_visible(true), Page::Terminal);
         assert_eq!(Page::Terminal.next_visible(true), Page::Settings);
         assert_eq!(Page::Other.next_visible_tools(true, true), Page::Converter);
         assert_eq!(
             Page::Converter.next_visible_tools(true, true),
+            Page::Compressor
+        );
+        assert_eq!(
+            Page::Compressor.next_visible_tools(true, true),
             Page::Terminal
         );
         assert_eq!(
             Page::Converter.next_visible_tools(true, false),
+            Page::Compressor
+        );
+        assert_eq!(
+            Page::Compressor.next_visible_tools(true, false),
             Page::Settings
         );
     }
@@ -4207,6 +4614,7 @@ mod tests {
         assert_eq!(Page::Other.search_placeholder(), "Search files");
         assert_eq!(Page::Terminal.search_placeholder(), "Search terminal");
         assert_eq!(Page::Converter.search_placeholder(), "Search conversions");
+        assert_eq!(Page::Compressor.search_placeholder(), "Search compressions");
 
         i18n::set_locale(i18n::Locale::PtBr);
         assert_eq!(Page::Downloads.search_placeholder(), "Pesquisar downloads");
@@ -4219,5 +4627,9 @@ mod tests {
         assert_eq!(Page::Other.search_placeholder(), "Pesquisar arquivos");
         assert_eq!(Page::Terminal.search_placeholder(), "Pesquisar no terminal");
         assert_eq!(Page::Converter.search_placeholder(), "Pesquisar conversões");
+        assert_eq!(
+            Page::Compressor.search_placeholder(),
+            "Pesquisar compressões"
+        );
     }
 }

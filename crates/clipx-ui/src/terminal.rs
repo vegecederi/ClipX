@@ -327,16 +327,10 @@ impl TerminalBuffer {
     }
 }
 
-fn terminal_line_color(line: &TerminalLine, p: Palette, is_dark: bool) -> Hsla {
+fn terminal_line_color(line: &TerminalLine, p: Palette) -> Hsla {
     match line.level {
         TerminalLevel::Error => p.bad,
-        TerminalLevel::Warning => {
-            if is_dark {
-                rgb(0xf5c06a).into()
-            } else {
-                rgb(0x8a5a00).into()
-            }
-        }
+        TerminalLevel::Warning => p.warn,
         TerminalLevel::Debug => p.dim,
         TerminalLevel::Info => match line.stream {
             TerminalStream::App => p.accent,
@@ -649,7 +643,6 @@ impl Screen {
         let font_size_f32 = font_size_px as f32;
         let font_size = px(font_size_f32);
         let line_height = px((font_size_f32 * 1.45).round());
-        let is_dark = Theme::global(cx).is_dark();
 
         let toolbar = row()
             .px_5()
@@ -871,7 +864,7 @@ impl Screen {
                         };
                         let seq = line.seq;
                         let selected = s.terminal_selected.contains(&seq);
-                        let color = terminal_line_color(line, p, is_dark);
+                        let color = terminal_line_color(line, p);
                         let text = if show_prefix {
                             format!("[{}] {}", line.session_label, line.text)
                         } else {
@@ -943,7 +936,7 @@ impl Screen {
                                     let line = s.terminal.lines.get(idx)?;
                                     let seq = line.seq;
                                     let selected = s.terminal_selected.contains(&seq);
-                                    let color = terminal_line_color(line, p, is_dark);
+                                    let color = terminal_line_color(line, p);
                                     let text = if show_prefix {
                                         format!("[{}] {}", line.session_label, line.text)
                                     } else {
@@ -1182,9 +1175,9 @@ mod tests {
             level: TerminalLevel::Error,
             ..stderr_info.clone()
         };
-        assert_eq!(terminal_line_color(&stderr_info, p, true), p.text);
-        assert_ne!(terminal_line_color(&stderr_warn, p, true), p.bad);
-        assert_ne!(terminal_line_color(&stderr_warn, p, true), p.text);
-        assert_eq!(terminal_line_color(&stderr_err, p, true), p.bad);
+        assert_eq!(terminal_line_color(&stderr_info, p), p.text);
+        assert_ne!(terminal_line_color(&stderr_warn, p), p.bad);
+        assert_ne!(terminal_line_color(&stderr_warn, p), p.text);
+        assert_eq!(terminal_line_color(&stderr_err, p), p.bad);
     }
 }

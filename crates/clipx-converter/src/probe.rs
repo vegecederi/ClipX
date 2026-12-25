@@ -118,6 +118,7 @@ pub struct SourceMediaInfo {
     pub bitrate_kbps: Option<u32>,
     pub has_video: bool,
     pub has_attached_pic: bool,
+    pub has_alpha: bool,
     pub has_audio: bool,
     pub has_subtitles: bool,
     pub subtitle_codecs: Vec<String>,
@@ -311,6 +312,16 @@ pub fn parse_ffprobe_source(root: &Value, path: &Path) -> SourceMediaInfo {
                     }
                     if !info.has_video {
                         info.has_video = true;
+                        let pix_fmt = s["pix_fmt"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        info.has_alpha = matches!(
+                            pix_fmt.as_str(),
+                            "rgba" | "bgra" | "argb" | "abgr" | "pal8" | "ya8" | "ya16le"
+                        ) || pix_fmt.starts_with("yuva")
+                            || pix_fmt.starts_with("rgba")
+                            || pix_fmt.starts_with("gbrap");
                         info.video_codec = s["codec_name"]
                             .as_str()
                             .unwrap_or_default()

@@ -126,32 +126,33 @@ impl AssetSource for Assets {
         gpui_kit_assets::AllAssets.list(path)
     }
 }
-pub const DEFAULT_DARK_ACCENT: u32 = 0xaac4ff;
-pub const DEFAULT_LIGHT_ACCENT: u32 = 0x355ece;
+pub use clipx_core::theme::{ThemeId, ThemePreference, mix_rgb};
 
-pub fn default_accent_hex(light: bool) -> &'static str {
-    if light { "#355ECE" } else { "#AAC4FF" }
-}
+pub struct ActiveTheme(pub ThemeId);
+impl Global for ActiveTheme {}
 
 pub struct AccentOverride(pub Option<u32>);
 impl Global for AccentOverride {}
 
-fn srgb_to_linear(channel: u8) -> f32 {
-    let c = channel as f32 / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
+pub fn active_theme_id(cx: &App) -> ThemeId {
+    if let Some(active) = cx.try_global::<ActiveTheme>() {
+        return active.0;
+    }
+    if Theme::global(cx).is_dark() {
+        ThemeId::DefaultDark
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+        ThemeId::DefaultLight
     }
 }
 
+pub fn default_accent_hex(theme_id: ThemeId) -> &'static str {
+    theme_id.default_accent_hex()
+}
+
 /// Computes an accessible foreground color (`ink`) for any `#RRGGBB` accent color.
+#[cfg(test)]
 pub fn contrasting_ink(rgb_hex: u32) -> Hsla {
-    let r = ((rgb_hex >> 16) & 0xff) as u8;
-    let g = ((rgb_hex >> 8) & 0xff) as u8;
-    let b = (rgb_hex & 0xff) as u8;
-    let luminance =
-        0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b);
+    let luminance = clipx_core::theme::relative_luminance(rgb_hex);
     if luminance > 0.36 {
         rgb(0x111622).into()
     } else {
@@ -160,115 +161,141 @@ pub fn contrasting_ink(rgb_hex: u32) -> Hsla {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub struct Palette {
+    pub id: ThemeId,
+    pub is_dark: bool,
+    // Surfaces
     pub bg: Hsla,
     pub rail: Hsla,
     pub console_bg: Hsla,
+    pub elevated: Hsla,
+    pub input_bg: Hsla,
+    pub popover_bg: Hsla,
+    pub tooltip_bg: Hsla,
+    pub scrim: Hsla,
+    // Borders & scrollbars
     pub line: Hsla,
+    pub line_subtle: Hsla,
+    pub line_active: Hsla,
+    pub scrollbar_track: Hsla,
+    pub scrollbar_thumb: Hsla,
+    pub scrollbar_thumb_hover: Hsla,
+    // Interactive states
     pub hover: Hsla,
     pub selected: Hsla,
+    // Typography
     pub text: Hsla,
+    pub text_secondary: Hsla,
     pub dim: Hsla,
+    pub text_disabled: Hsla,
     pub muted_icon: Hsla,
+    pub placeholder: Hsla,
+    // Badges
     pub badge_bg: Hsla,
     pub badge_text: Hsla,
+    // Accent & primary action
     pub accent: Hsla,
     pub accent_hover: Hsla,
     pub accent_pressed: Hsla,
     #[allow(dead_code)]
     pub accent_disabled: Hsla,
     pub ink: Hsla,
+    // Semantic status colors
     pub ok: Hsla,
+    pub warn: Hsla,
     pub bad: Hsla,
+    pub info: Hsla,
+    pub downloading: Hsla,
+    pub queued: Hsla,
+    pub paused: Hsla,
+    pub completed: Hsla,
+    pub failed: Hsla,
+    pub deleted: Hsla,
+    pub on_danger: Hsla,
 }
 impl Palette {
     pub fn for_app(cx: &App) -> Self {
-        let light = !Theme::global(cx).is_dark();
+        let theme_id = active_theme_id(cx);
         let override_rgb = cx.try_global::<AccentOverride>().and_then(|a| a.0);
-        Self::with_accent(light, override_rgb)
+        Self::for_theme(theme_id, override_rgb)
     }
-    pub fn with_accent(light: bool, custom_rgb: Option<u32>) -> Self {
-        let [
-            bg,
-            rail,
-            console_bg,
-            line,
-            hover,
-            selected,
-            text,
-            dim,
-            muted_icon,
-            badge_bg,
-            badge_text,
-            default_accent,
-            default_ink,
-            ok,
-            bad,
-        ] = if light {
-            [
-                0xffffff,
-                0xf6f7fa,
-                0xf1f3f7,
-                0xe2e4ea,
-                0xe2e6ef,
-                0xd1d8e6,
-                0x20232a,
-                0x626976,
-                0x7c8391,
-                0xe4e8f0,
-                0x4b5260,
-                DEFAULT_LIGHT_ACCENT,
-                0xffffff,
-                0x137555,
-                0xb33940,
-            ]
-        } else {
-            [
-                0x17181b,
-                0x121316,
-                0x0e0f12,
-                0x2c2e34,
-                0x2f333d,
-                0x3d424f,
-                0xedeef2,
-                0xa1a6b1,
-                0x6d727e,
-                0x22242a,
-                0xb4b9c5,
-                DEFAULT_DARK_ACCENT,
-                0x14213b,
-                0x80d8b0,
-                0xff938f,
-            ]
-        }
-        .map(|c| rgb(c).into());
-        let (accent, ink) = match custom_rgb {
-            Some(c) => (rgb(c).into(), contrasting_ink(c)),
-            None => (default_accent, default_ink),
+
+    pub fn for_theme(theme_id: ThemeId, custom_rgb: Option<u32>) -> Self {
+        let spec = theme_id.spec();
+        let s = spec.palette;
+        let is_dark = spec.appearance.is_dark();
+        let (accent_u32, ink_u32) = match custom_rgb {
+            Some(c) => {
+                let lum = clipx_core::theme::relative_luminance(c);
+                let ink = if lum > 0.36 { 0x111622 } else { 0xffffff };
+                (c, ink)
+            }
+            None => (s.accent, s.accent_ink),
         };
-        let accent_hover = accent.opacity(0.88);
-        let accent_pressed = accent.opacity(0.76);
+        let accent: Hsla = rgb(accent_u32).into();
+        let ink: Hsla = rgb(ink_u32).into();
+        // Opaque hover/pressed tones remain visibly distinct even when layered over `p.accent`.
+        let accent_hover: Hsla = rgb(mix_rgb(accent_u32, ink_u32, 0.14)).into();
+        let accent_pressed: Hsla = rgb(mix_rgb(accent_u32, ink_u32, 0.24)).into();
         let accent_disabled = accent.opacity(0.42);
+        let text: Hsla = rgb(s.text).into();
         Self {
-            bg,
-            rail,
-            console_bg,
-            line,
-            hover,
-            selected,
+            id: theme_id,
+            is_dark,
+            bg: rgb(s.bg).into(),
+            rail: rgb(s.rail).into(),
+            console_bg: rgb(s.console_bg).into(),
+            elevated: rgb(s.elevated).into(),
+            input_bg: rgb(s.input_bg).into(),
+            popover_bg: rgb(s.popover_bg).into(),
+            tooltip_bg: rgb(s.tooltip_bg).into(),
+            scrim: rgb(0x000000)
+                .opacity(if is_dark { 0.52 } else { 0.30 })
+                .into(),
+            line: rgb(s.line).into(),
+            line_subtle: rgb(s.line_subtle).into(),
+            line_active: rgb(s.line_active).into(),
+            scrollbar_track: gpui::transparent_black(),
+            scrollbar_thumb: rgb(s.scrollbar_thumb).into(),
+            scrollbar_thumb_hover: rgb(s.scrollbar_thumb_hover).into(),
+            hover: rgb(s.hover).into(),
+            selected: rgb(s.selected).into(),
             text,
-            dim,
-            muted_icon,
-            badge_bg,
-            badge_text,
+            text_secondary: rgb(s.text_secondary).into(),
+            dim: rgb(s.dim).into(),
+            text_disabled: text.opacity(0.45),
+            muted_icon: rgb(s.muted_icon).into(),
+            placeholder: rgb(s.placeholder).into(),
+            badge_bg: rgb(s.badge_bg).into(),
+            badge_text: rgb(s.badge_text).into(),
             accent,
             accent_hover,
             accent_pressed,
             accent_disabled,
             ink,
-            ok,
-            bad,
+            ok: rgb(s.ok).into(),
+            warn: rgb(s.warn).into(),
+            bad: rgb(s.bad).into(),
+            info: rgb(s.info).into(),
+            downloading: rgb(s.downloading).into(),
+            queued: rgb(s.queued).into(),
+            paused: rgb(s.paused).into(),
+            completed: rgb(s.completed).into(),
+            failed: rgb(s.failed).into(),
+            deleted: rgb(s.deleted).into(),
+            on_danger: rgb(s.on_danger).into(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_accent(light: bool, custom_rgb: Option<u32>) -> Self {
+        let id = if light {
+            ThemeId::DefaultLight
+        } else {
+            ThemeId::DefaultDark
+        };
+        Self::for_theme(id, custom_rgb)
     }
 }
 
@@ -503,6 +530,23 @@ pub fn page_header(title: impl Into<SharedString>, p: Palette, actions: Vec<AnyE
             )
         })
 }
+
+/// Shared conditional bottom action bar for tool pages (Converter, Compressor).
+/// Right-aligned action container with subtle top divider matching the Sidebar surface.
+pub fn tool_action_bar(p: Palette) -> Div {
+    row()
+        .w_full()
+        .flex_shrink_0()
+        .flex_wrap()
+        .justify_end()
+        .px_5()
+        .py_3()
+        .gap_2()
+        .border_t_1()
+        .border_color(p.line)
+        .bg(p.rail)
+        .items_center()
+}
 pub fn primary(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -539,7 +583,7 @@ fn win_btn(
 ) -> impl IntoElement {
     let hover_bg = if danger { p.bad.opacity(0.88) } else { p.hover };
     let active_bg = if danger { p.bad } else { p.selected };
-    let hover_fg: Hsla = if danger { rgb(0xffffff).into() } else { p.text };
+    let hover_fg: Hsla = if danger { p.on_danger } else { p.text };
     div()
         .id(id)
         .size(px(24.))

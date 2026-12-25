@@ -763,6 +763,83 @@ fn job_thumbnail(job: &Job, width: f32, height: f32, p: Palette, reduce: bool) -
         .into_any_element()
 }
 
+/// Shared thumbnail renderer matching the Library's exact `Deleted` state:
+/// desaturated grayscale cross-fade, reduced opacity, and centered `file-x` icon.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn media_availability_thumbnail(
+    id: i64,
+    path: &std::path::Path,
+    fallback_glyph: &'static str,
+    deleted: bool,
+    width: f32,
+    height: f32,
+    reduce: bool,
+    p: Palette,
+) -> AnyElement {
+    let path = path.to_path_buf();
+    thumbnail_frame(width, height, p)
+        .with_spring(
+            ("tool-deleted-thumb", id as usize),
+            section_spring(if deleted { 1. } else { 0. }, reduce),
+            move |d, t| {
+                let t = t.clamp(0., 1.);
+                let opacity = 1. - 0.65 * t;
+                let gray = opacity * t;
+                let color = opacity * (1. - t) / (1. - gray);
+                d.when(!path.as_os_str().is_empty() && t < 1., |d| {
+                    d.child(thumbnail_image(&path).opacity(color))
+                })
+                .when(!path.as_os_str().is_empty() && t > 0., |d| {
+                    d.child(
+                        thumbnail_image(&path)
+                            .absolute()
+                            .inset_0()
+                            .grayscale(true)
+                            .opacity(gray),
+                    )
+                })
+                .when(path.as_os_str().is_empty() && t < 1., |d| {
+                    d.child(
+                        div()
+                            .opacity(1. - t)
+                            .child(icon(fallback_glyph).size(px(18.))),
+                    )
+                })
+                .when(t > 0., |d| {
+                    d.child(
+                        row()
+                            .absolute()
+                            .inset_0()
+                            .justify_center()
+                            .opacity(t)
+                            .child(icon("file-x").size(px(16.)).text_color(p.text)),
+                    )
+                })
+            },
+        )
+        .into_any_element()
+}
+
+/// Shared `Deleted` pill badge matching the main Library slots.
+pub(crate) fn deleted_badge(id: impl Into<ElementId>, p: Palette) -> impl IntoElement {
+    row()
+        .id(id)
+        .flex_shrink_0()
+        .h(px(18.))
+        .px(px(5.))
+        .gap(px(4.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(p.deleted.opacity(0.28))
+        .text_color(p.deleted)
+        .text_size(px(11.))
+        .tooltip(|w, cx| {
+            gpui_component::tooltip::Tooltip::new(i18n::t("tip-deleted-file")).build(w, cx)
+        })
+        .child(icon("trash").size(px(11.)))
+        .child(i18n::t("state-deleted"))
+}
+
 fn job_title(job: &Job, p: Palette, badge_id: &'static str) -> Div {
     let id = job.id as usize;
     let deleted = job.availability == Availability::Deleted;
@@ -832,7 +909,7 @@ impl Screen {
             Page::Audio => j.media_kind() == MediaKind::Audio,
             Page::Playlists => j.playlist,
             Page::Other => j.media_kind() == MediaKind::Other,
-            Page::Converter | Page::Terminal | Page::Settings => false,
+            Page::Converter | Page::Compressor | Page::Terminal | Page::Settings => false,
         }
     }
     pub fn visible(&self, cx: &App) -> Vec<usize> {
@@ -2202,7 +2279,7 @@ impl Screen {
                         i18n::t("empty-other-title"),
                         i18n::t("empty-other-desc"),
                     ),
-                    Page::Converter | Page::Terminal | Page::Settings => {
+                    Page::Converter | Page::Compressor | Page::Terminal | Page::Settings => {
                         ("settings", String::new(), String::new())
                     }
                 }

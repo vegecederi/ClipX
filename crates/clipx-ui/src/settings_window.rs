@@ -374,15 +374,13 @@ impl Render for SettingsView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = &cx.global::<AppController>().prefs;
         let reduce = prefs.reduce;
-        let custom_rgb = parse_hex_color(&prefs.accent);
         if self.last_lang != prefs.language {
             self.last_lang = prefs.language.clone();
             self.search.update(cx, |s, cx| {
                 s.set_placeholder(i18n::t("settings-search-placeholder"), w, cx)
             });
         }
-        let light = !Theme::global(cx).is_dark();
-        let p = Palette::with_accent(light, custom_rgb);
+        let p = Palette::for_app(cx);
         let maximized = w.is_maximized() || w.is_fullscreen();
         let radii = if maximized {
             Corners::all(px(0.))

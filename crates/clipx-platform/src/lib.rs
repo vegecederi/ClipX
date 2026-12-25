@@ -184,6 +184,11 @@ pub fn default_converted_dir() -> PathBuf {
     default_downloads_dir().join("Converted")
 }
 
+/// Resolves the default compressed media folder (`Documents/ClipX/Compressed`) without I/O.
+pub fn default_compressed_dir() -> PathBuf {
+    default_downloads_dir().join("Compressed")
+}
+
 pub fn directories() -> (PathBuf, PathBuf) {
     static INIT_DOCS: std::sync::Once = std::sync::Once::new();
     let home = dirs::home_dir().unwrap_or_default();

@@ -7,15 +7,16 @@ use std::{
     time::Duration,
 };
 use tokio::sync::watch;
+pub use tokio::sync::watch::Sender as WatchSender;
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Target {
+pub struct Target {
     pub id: i64,
     files: Vec<(Option<usize>, PathBuf)>,
 }
 
 #[derive(PartialEq, Eq, Clone)]
-pub(super) struct Status {
+pub struct Status {
     pub availability: Availability,
     pub tracks: HashSet<usize>,
 }
@@ -34,6 +35,13 @@ impl Target {
             vec![(None, job.file.clone())]
         };
         Some(Self { id: job.id, files })
+    }
+
+    pub fn for_path(id: i64, path: PathBuf) -> Self {
+        Self {
+            id,
+            files: vec![(None, path)],
+        }
     }
 
     pub fn matches(&self, job: &Job) -> bool {
@@ -145,13 +153,32 @@ impl Monitor {
     }
 }
 
+/// Starts a single shared file watcher backed by the same `Monitor` engine
+/// used for Downloads, allowing Converter and Compressor to track external
+/// deletions and reappearances without creating duplicate monitor systems.
+pub fn start_paths() -> (
+    watch::Sender<Vec<Target>>,
+    async_channel::Receiver<(Target, Status)>,
+) {
+    start_targets(Vec::new())
+}
+
 pub(super) fn start(
     jobs: &[Job],
 ) -> (
     watch::Sender<Vec<Target>>,
     async_channel::Receiver<(Target, Status)>,
 ) {
-    let (tracking, mut updates) = watch::channel(targets(jobs));
+    start_targets(targets(jobs))
+}
+
+fn start_targets(
+    initial: Vec<Target>,
+) -> (
+    watch::Sender<Vec<Target>>,
+    async_channel::Receiver<(Target, Status)>,
+) {
+    let (tracking, mut updates) = watch::channel(initial);
     let (changes, results) = async_channel::unbounded();
     let (wake, events) = async_channel::bounded(1);
     tokio::spawn(async move {

@@ -180,6 +180,7 @@ fn converter_select_button(
 struct ConverterMenuData {
     id: i64,
     state: ConverterState,
+    deleted: bool,
     file_name: String,
     source_path: PathBuf,
     output_path: Option<PathBuf>,
@@ -195,6 +196,7 @@ fn populate_converter_menu(
     let id = data.id;
     let p = data.p;
     let state = data.state;
+    let deleted = data.deleted;
     let src_folder = data
         .source_path
         .parent()
@@ -231,15 +233,17 @@ fn populate_converter_menu(
             .on_click(move |_, _, _| clipx_platform::open(fold.clone())),
         );
     }
-    m = m
-        .item(
+    if !deleted {
+        m = m.item(
             PopupMenuItem::element(move |_, _| {
                 library::menu_row(i18n::t("conv-open-source-folder"), "", p)
             })
             .icon(icon("folder").small())
             .accessibility_label(i18n::t("conv-open-source-folder"))
             .on_click(move |_, _, _| clipx_platform::open(src_folder.clone())),
-        )
+        );
+    }
+    m = m
         .separator()
         .item(
             PopupMenuItem::element(move |_, _| library::menu_row(i18n::t("conv-copy-name"), "", p))
@@ -270,7 +274,7 @@ fn populate_converter_menu(
         );
     }
     m = m.separator();
-    if matches!(state, ConverterState::Failed | ConverterState::Cancelled) {
+    if matches!(state, ConverterState::Failed | ConverterState::Cancelled) && !deleted {
         let w = data.weak.clone();
         m = m.item(
             PopupMenuItem::element(move |_, _| library::menu_row(i18n::t("conv-retry"), "", p))
@@ -399,6 +403,7 @@ impl Screen {
                 } else {
                     self.converter.selected.get_or_insert(job.id);
                     self.converter.jobs.push(*job);
+                    self.sync_tool_monitor(cx);
                 }
                 self.sync_converter_progress_visibility(w, cx);
             }
@@ -426,6 +431,7 @@ impl Screen {
             }
             ConverterEvent::JobRemoved(id) => {
                 self.converter.jobs.retain(|j| j.id != id);
+                self.sync_tool_monitor(cx);
                 if self.converter.selected == Some(id) {
                     self.converter.selected = self.converter.jobs.first().map(|j| j.id);
                 }
@@ -791,13 +797,21 @@ impl Screen {
                     .child(caption(i18n::t("empty-search-desc"), p))
                     .into_any_element()
             } else {
+                let last_idx = visible_jobs.len().saturating_sub(1);
                 let rows: Vec<AnyElement> = visible_jobs
                     .into_iter()
-                    .map(|job| self.converter_job_row(job, p, main_w, cx))
+                    .enumerate()
+                    .map(|(i, job)| {
+                        self.converter_job_row(job, i == 0, i == last_idx, p, main_w, cx)
+                    })
                     .collect();
                 col()
                     .w_full()
-                    .gap(px(6.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.bg)
+                    .overflow_hidden()
                     .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, cx| {
                         s.converter.drag_active = false;
                         let files = paths.paths().to_vec();
@@ -853,7 +867,12 @@ impl Screen {
             .h(px(34.))
             .px_3()
             .rounded(px(7.))
-            .disabled(!caps.available || !selected.is_some_and(|j| !j.state.is_active()))
+            .disabled(
+                !caps.available
+                    || !selected.is_some_and(|j| {
+                        !j.state.is_active() && j.availability == Availability::Available
+                    }),
+            )
             .label(i18n::t("conv-convert-selected"))
             .on_click(cx.listener(|s, _, _, _| {
                 if let Some(id) = s.converter.selected {
@@ -863,35 +882,34 @@ impl Screen {
         let convert_btn = Button::new("conv-start-all")
             .primary()
             .h(px(34.))
-            .px_3()
+            .px_4()
             .rounded(px(7.))
-            .disabled(!has_startable || !caps.available)
+            .disabled(
+                !caps.available
+                    || !conv.jobs.iter().any(|j| {
+                        j.availability == Availability::Available && j.state.is_startable()
+                    }),
+            )
+            .icon(icon("arrow-left-right").size(px(14.)))
             .label(i18n::t("conv-convert-all"))
             .on_click(cx.listener(|s, _, _, _| {
                 let batch = s
                     .converter
                     .jobs
                     .iter()
-                    .filter(|j| j.state.is_startable())
+                    .filter(|j| j.availability == Availability::Available && j.state.is_startable())
                     .map(|j| (j.id, j.config.clone()))
                     .collect();
                 s.converter.send(ConverterRequest::StartBatch(batch));
             }));
 
-        let footer = row()
-            .w_full()
-            .flex_shrink_0()
-            .flex_wrap()
-            .justify_end()
-            .px_3()
-            .py_3()
-            .gap_2()
-            .border_t_1()
-            .border_color(p.line)
-            .bg(p.rail)
-            .when_some(progress_bar_el, |d, bar| {
-                d.child(div().flex_1().min_w(px(70.)).child(bar))
-            })
+        let _ = (
+            has_startable,
+            overall_progress,
+            show_overall_bar,
+            progress_bar_el,
+        );
+        let footer = tool_action_bar(p)
             .when(active_jobs > 0, |d| {
                 d.child(
                     Button::new("conv-cancel-all")
@@ -1533,6 +1551,8 @@ impl Screen {
     fn converter_job_row(
         &self,
         job: &ConverterJob,
+        is_first: bool,
+        is_last: bool,
         p: Palette,
         main_w: f32,
         cx: &Context<Self>,
@@ -1540,6 +1560,7 @@ impl Screen {
         let reduce = self.prefs.reduce;
         let id = job.id;
         let state = job.state;
+        let deleted = job.availability == Availability::Deleted;
         let weak = cx.weak_entity();
         let (status_glyph, status_color) = match state {
             ConverterState::Pending => ("clock", p.dim),
@@ -1577,20 +1598,16 @@ impl Screen {
         } else {
             (94., 54.)
         };
-        let thumb: AnyElement = if thumb_path.as_os_str().is_empty() {
-            row()
-                .justify_center()
-                .w(px(thumb_w))
-                .h(px(thumb_h))
-                .flex_shrink_0()
-                .rounded(px(5.))
-                .bg(p.hover)
-                .text_color(p.dim)
-                .child(icon(source_media_glyph(job)).size(px(18.)))
-                .into_any_element()
-        } else {
-            library::thumbnail(thumb_path, thumb_w, thumb_h, p).into_any_element()
-        };
+        let thumb = library::media_availability_thumbnail(
+            id,
+            thumb_path,
+            source_media_glyph(job),
+            deleted,
+            thumb_w,
+            thumb_h,
+            reduce,
+            p,
+        );
 
         let mut status_parts = vec![conv_state_label(state)];
         if state == ConverterState::Converting {
@@ -1623,6 +1640,7 @@ impl Screen {
         let menu_data = ConverterMenuData {
             id,
             state,
+            deleted,
             file_name: job.source.file_name.clone(),
             source_path: job.source.path.clone(),
             output_path: out_path.clone(),
@@ -1663,7 +1681,7 @@ impl Screen {
                     .tooltip(i18n::t("conv-open-folder"))
                     .on_click(move |_, _, _| clipx_platform::open(out_folder.clone())),
             );
-        } else if matches!(state, ConverterState::Failed | ConverterState::Cancelled) {
+        } else if matches!(state, ConverterState::Failed | ConverterState::Cancelled) && !deleted {
             actions = actions.child(
                 Button::new(("conv-retry", id as usize))
                     .ghost()
@@ -1719,14 +1737,20 @@ impl Screen {
                     )
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(13.5))
-                            .text_color(p.text)
+                            .when_else(
+                                job.availability == Availability::Deleted,
+                                |d| d.line_through().text_color(p.dim),
+                                |d| d.flex_1().text_color(p.text),
+                            )
                             .child(job.source.file_name.clone()),
-                    ),
+                    )
+                    .when(job.availability == Availability::Deleted, |d| {
+                        d.child(library::deleted_badge(("conv-deleted", id as usize), p))
+                    }),
             )
             .child(caption(format_source_meta(job), p).truncate())
             .child(
@@ -1758,24 +1782,8 @@ impl Screen {
             });
 
         let selected = self.converter.selected == Some(id);
-        row()
-            .id(("conv-job", id as usize))
-            .relative()
+        let content = row()
             .w_full()
-            .rounded(px(10.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(p.line)
-            .cursor_pointer()
-            .when_else(
-                selected,
-                |d| d.bg(p.selected).child(selection_indicator(p)),
-                |d| d.bg(p.rail).hover(|d| d.bg(p.hover)),
-            )
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.converter.selected = Some(id);
-                cx.notify();
-            }))
             .min_h(px(90.))
             .pl(px(15.))
             .pr_3()
@@ -1784,7 +1792,36 @@ impl Screen {
             .items_center()
             .when(main_w >= 320., |d| d.child(thumb))
             .child(info)
-            .child(actions)
+            .child(actions);
+
+        div()
+            .id(("conv-job", id as usize))
+            .relative()
+            .w_full()
+            .overflow_hidden()
+            .when(is_first, |d| d.rounded_t(px(9.)))
+            .when(is_last, |d| d.rounded_b(px(9.)))
+            .when(!is_last, |d| d.border_b_1().border_color(p.line))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(p.selected))
+            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.converter.selected = Some(id);
+                cx.notify();
+            }))
+            .child(content)
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(10.))
+                        .bottom(px(10.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(p.accent),
+                )
+            })
             .context_menu(move |menu, _, _| populate_converter_menu(menu, &more_data_ctx))
             .into_any_element()
     }

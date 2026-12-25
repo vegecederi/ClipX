@@ -1,4 +1,4 @@
-mod monitor;
+pub mod monitor;
 mod process;
 mod ytdlp_update;
 use anyhow::Result;

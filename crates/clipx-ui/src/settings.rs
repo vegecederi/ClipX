@@ -251,22 +251,34 @@ impl Screen {
             }
 
             SettingsPage::Appearance => {
-                let theme_codes = ["Dark", "Light", "Automatic"];
-                let theme_labels = vec![
-                    i18n::t("pref-theme-dark"),
-                    i18n::t("pref-theme-light"),
-                    i18n::t("pref-auto"),
-                ];
-                let theme_current = match prefs.theme.as_str() {
-                    "Light" => i18n::t("pref-theme-light"),
-                    "Automatic" => i18n::t("pref-auto"),
-                    _ => i18n::t("pref-theme-dark"),
+                let mut theme_codes: Vec<&'static str> = vec![clipx_core::theme::THEME_SYSTEM];
+                let mut theme_labels: Vec<String> = vec![i18n::t("pref-theme-system")];
+                for id in ThemeId::ALL {
+                    theme_codes.push(id.id());
+                    let label = match id {
+                        ThemeId::DefaultDark => i18n::t("pref-theme-default-dark"),
+                        ThemeId::DefaultLight => i18n::t("pref-theme-default-light"),
+                        other => other.display_name().to_string(),
+                    };
+                    theme_labels.push(label);
+                }
+                let current_pref = ThemePreference::parse(&prefs.theme);
+                let default_pref = ThemePreference::parse(&defaults.theme);
+                let theme_current = match current_pref {
+                    ThemePreference::System => i18n::t("pref-theme-system"),
+                    ThemePreference::Theme(ThemeId::DefaultDark) => {
+                        i18n::t("pref-theme-default-dark")
+                    }
+                    ThemePreference::Theme(ThemeId::DefaultLight) => {
+                        i18n::t("pref-theme-default-light")
+                    }
+                    ThemePreference::Theme(other) => other.display_name().to_string(),
                 };
                 let theme_row = Self::preference(
                     "theme",
                     i18n::t("pref-theme"),
                     None,
-                    prefs.theme != defaults.theme,
+                    current_pref != default_pref,
                     choices(
                         "theme",
                         theme_current,
@@ -275,14 +287,28 @@ impl Screen {
                         move |s, i, w, cx| {
                             s.prefs.theme = theme_codes[i].into();
                             theme(&s.prefs, w, cx);
+                            if s.prefs.accent.is_empty() {
+                                let def_hex = default_accent_hex(active_theme_id(cx));
+                                s.accent_input.update(cx, |input, cx| {
+                                    input.set_placeholder(def_hex, w, cx);
+                                    input.set_value(def_hex, w, cx);
+                                });
+                            }
                             s.save(cx);
                         },
                     ),
                     p,
                     cx,
                     |s, w, cx| {
-                        s.prefs.theme = "Dark".into();
+                        s.prefs.theme = ThemeId::DefaultDark.id().into();
                         theme(&s.prefs, w, cx);
+                        if s.prefs.accent.is_empty() {
+                            let def_hex = default_accent_hex(active_theme_id(cx));
+                            s.accent_input.update(cx, |input, cx| {
+                                input.set_placeholder(def_hex, w, cx);
+                                input.set_value(def_hex, w, cx);
+                            });
+                        }
                     },
                 );
                 let accent_row = Self::preference(
@@ -295,8 +321,12 @@ impl Screen {
                     cx,
                     |s, w, cx| {
                         s.prefs.accent.clear();
-                        let light = !Theme::global(cx).is_dark();
-                        set(&s.accent_input, default_accent_hex(light).into(), w, cx);
+                        theme(&s.prefs, w, cx);
+                        let def_hex = default_accent_hex(active_theme_id(cx));
+                        s.accent_input.update(cx, |input, cx| {
+                            input.set_placeholder(def_hex, w, cx);
+                            input.set_value(def_hex, w, cx);
+                        });
                     },
                 );
                 let meta_disabled = !prefs.metadata.show_technical;

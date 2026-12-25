@@ -1,4 +1,5 @@
 pub mod i18n;
+pub mod theme;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -357,7 +358,7 @@ impl Default for Settings {
             quality: 1080,
             clipboard: false,
             notifications: true,
-            theme: "Dark".into(),
+            theme: theme::ThemeId::DefaultDark.id().into(),
             accent: String::new(),
             reduce: false,
             minimize: false,

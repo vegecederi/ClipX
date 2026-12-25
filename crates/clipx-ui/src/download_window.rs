@@ -3,7 +3,6 @@ use gpui_component::switch::Switch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WizardStep {
-    Method,
     Configure,
     Review,
 }
@@ -11,9 +10,8 @@ pub(crate) enum WizardStep {
 impl WizardStep {
     fn index(self) -> usize {
         match self {
-            Self::Method => 0,
-            Self::Configure => 1,
-            Self::Review => 2,
+            Self::Configure => 0,
+            Self::Review => 1,
         }
     }
 }
@@ -22,7 +20,6 @@ pub(crate) struct NewDownloadView {
     pub media: Media,
     pub thumb: PathBuf,
     pub step: WizardStep,
-    pub smart_selected: bool,
     pub playlist_mode: PlaylistMode,
     pub playlist_selected: HashSet<usize>,
     pub playlist_thumbs: HashMap<usize, PathBuf>,
@@ -109,29 +106,6 @@ fn section_header(title: impl Into<SharedString>, p: Palette) -> Div {
         .child(title.into())
 }
 
-fn radio_circle(selected: bool, border_color: Hsla, dot_color: Hsla) -> Div {
-    // Exact integer box geometry (18 = 1 border + 4 pad + 8 dot + 4 pad + 1 border)
-    // avoids fractional half-pixel rounding drift in GPUI flexbox.
-    div()
-        .relative()
-        .size(px(18.))
-        .flex_shrink_0()
-        .rounded_full()
-        .border_1()
-        .border_color(border_color)
-        .when(selected, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(4.))
-                    .left(px(4.))
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(dot_color),
-            )
-        })
-}
-
 impl NewDownloadView {
     pub fn new(
         media: Media,
@@ -156,7 +130,6 @@ impl NewDownloadView {
             media,
             thumb,
             step: start_step,
-            smart_selected: true,
             playlist_mode: PlaylistMode::All,
             playlist_selected: HashSet::new(),
             playlist_thumbs: HashMap::new(),
@@ -189,7 +162,6 @@ impl NewDownloadView {
         self.media = media;
         self.thumb = thumb;
         self.step = start_step;
-        self.smart_selected = true;
         self.error.clear();
         self.organize_by_type = prefs.organize_by_type;
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -203,7 +175,6 @@ impl NewDownloadView {
         } else {
             prefs.folder.clone()
         };
-        self.smart_selected = !self.media.playlist;
         self.sub.clear();
         self.playlist_mode = if self.media.playlist {
             PlaylistMode::All
@@ -345,25 +316,6 @@ impl NewDownloadView {
         temp_prefs.destination_for(&self.folder, kind, playlist.then_some(name))
     }
 
-    fn start_smart(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.media.playlist {
-            // For playlists, route straight to Configure so the user sees playlist scope clearly.
-            self.smart_selected = false;
-            self.step = WizardStep::Configure;
-            self.scroll.set_offset(point(px(0.), px(0.)));
-            cx.notify();
-            return;
-        }
-        let screen = self.screen.clone();
-        let media = self.media.clone();
-        let thumb = self.thumb.clone();
-        let _ = screen.update(cx, |s, cx| {
-            s.thumb = thumb;
-            s.start_smart_from_media(media, w, cx);
-        });
-        self.close_window(w, cx);
-    }
-
     fn enqueue_custom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let name = filename(&self.name.read(cx).value());
         if name.is_empty() {
@@ -418,16 +370,6 @@ impl NewDownloadView {
 
     fn advance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match self.step {
-            WizardStep::Method => {
-                if self.smart_selected && !self.media.playlist {
-                    self.start_smart(w, cx);
-                } else {
-                    self.smart_selected = false;
-                    self.step = WizardStep::Configure;
-                    self.scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
-            }
             WizardStep::Configure => {
                 let (playlist, _, _, sel_count) = self.effective_playlist_spec();
                 if playlist && self.playlist_mode == PlaylistMode::Selected && sel_count == 0 {
@@ -446,11 +388,7 @@ impl NewDownloadView {
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
         self.error.clear();
-        self.step = match self.step {
-            WizardStep::Method => WizardStep::Method,
-            WizardStep::Configure => WizardStep::Method,
-            WizardStep::Review => WizardStep::Configure,
-        };
+        self.step = WizardStep::Configure;
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -458,9 +396,8 @@ impl NewDownloadView {
     fn step_indicator(&self, p: Palette) -> Div {
         let current = self.step.index();
         let steps = [
-            (0usize, i18n::t("wizard-step-method")),
-            (1usize, i18n::t("wizard-step-configure")),
-            (2usize, i18n::t("wizard-step-review")),
+            (0usize, i18n::t("wizard-step-configure")),
+            (1usize, i18n::t("wizard-step-review")),
         ];
         let mut bar = row()
             .w_full()
@@ -521,7 +458,7 @@ impl NewDownloadView {
                             .child(label),
                     ),
             );
-            if ix < 2 {
+            if ix < 1 {
                 bar = bar.child(div().flex_1().h(px(1.)).bg(if done {
                     p.ok.opacity(0.5)
                 } else {
@@ -532,7 +469,7 @@ impl NewDownloadView {
         bar
     }
 
-    fn render_method_step(&self, p: Palette, light: bool, reduce: bool, cx: &Context<Self>) -> Div {
+    fn media_summary_card(&self, p: Palette) -> Div {
         let m = &self.media;
         let platform_info = detect_platform(&m.url);
         let platform_label = platform_info
@@ -551,8 +488,7 @@ impl NewDownloadView {
                 &[("count", m.entries.len().into())],
             ));
         }
-
-        let summary_card = row()
+        row()
             .w_full()
             .flex_shrink_0()
             .p_4()
@@ -602,220 +538,13 @@ impl NewDownloadView {
                     .when(!meta_parts.is_empty(), |d| {
                         d.child(caption(meta_parts.join("  ·  "), p).whitespace_normal())
                     }),
-            );
-
-        let smart_disabled = m.playlist;
-        let smart_active = !smart_disabled && self.smart_selected;
-        let smart_card = if smart_disabled {
-            row()
-                .id("wiz-card-smart-disabled")
-                .w_full()
-                .flex_shrink_0()
-                .min_h(px(68.))
-                .px_4()
-                .py(px(14.))
-                .gap_3()
-                .items_center()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.rail.opacity(0.65))
-                .opacity(0.55)
-                .cursor_default()
-                .child(
-                    div()
-                        .size(px(30.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(p.bg)
-                        .border_1()
-                        .border_color(p.line)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("zap").size(px(14.)).text_color(p.dim)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.dim)
-                                .child(i18n::t("action-smart-download")),
-                        )
-                        .child(
-                            caption(i18n::t("smart-playlist-disabled-desc"), p).whitespace_normal(),
-                        ),
-                )
-                .child(
-                    div()
-                        .size(px(18.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("lock").size(px(14.)).text_color(p.dim)),
-                )
-                .into_any_element()
-        } else {
-            let smart_lbl = i18n::t("action-smart-download");
-            let smart_title = if !reduce {
-                smart_gradient_label(&smart_lbl, light, 0.0)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .with_animation(
-                        "wiz-smart-shimmer",
-                        Animation::new(Duration::from_millis(1800)).repeat(),
-                        move |_, delta| smart_gradient_label(&smart_lbl, light, delta),
-                    )
-                    .into_any_element()
-            } else {
-                smart_gradient_label(&smart_lbl, light, 0.0)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .into_any_element()
-            };
-            row()
-                .id("wiz-card-smart")
-                .w_full()
-                .flex_shrink_0()
-                .min_h(px(68.))
-                .px_4()
-                .py(px(14.))
-                .gap_3()
-                .items_center()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(if smart_active {
-                    smart_gradient_color(0.4, light)
-                } else {
-                    smart_gradient_color(0.3, light).opacity(0.45)
-                })
-                .bg(if smart_active {
-                    smart_gradient_color(0.2, light).opacity(0.08)
-                } else {
-                    p.rail
-                })
-                .cursor_pointer()
-                .hover(|d| d.bg(p.hover))
-                .active(|d| d.bg(p.selected))
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.smart_selected = true;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .size(px(30.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(smart_glow_zap("wiz-smart-zap", light, smart_active, reduce)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(smart_title)
-                        .child(
-                            caption(i18n::t("action-smart-download-desc"), p).whitespace_normal(),
-                        ),
-                )
-                .child(radio_circle(
-                    smart_active,
-                    if smart_active {
-                        smart_gradient_color(0.6, light)
-                    } else {
-                        p.dim.opacity(0.5)
-                    },
-                    smart_gradient_color(0.6, light),
-                ))
-                .into_any_element()
-        };
-
-        let custom_active = !smart_active;
-        let custom_card = row()
-            .id("wiz-card-custom")
-            .w_full()
-            .flex_shrink_0()
-            .min_h(px(68.))
-            .px_4()
-            .py(px(14.))
-            .gap_3()
-            .items_center()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(if custom_active { p.accent } else { p.line })
-            .bg(if custom_active { p.selected } else { p.rail })
-            .cursor_pointer()
-            .hover(|d| d.bg(p.hover))
-            .on_click(cx.listener(|v, _, _, cx| {
-                v.smart_selected = false;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(p.bg)
-                    .border_1()
-                    .border_color(p.line)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        icon("sliders-horizontal")
-                            .size(px(14.))
-                            .text_color(if custom_active { p.accent } else { p.dim }),
-                    ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(i18n::t("action-custom-download")),
-                    )
-                    .child(caption(i18n::t("action-custom-download-desc"), p).whitespace_normal()),
-            )
-            .child(radio_circle(
-                custom_active,
-                if custom_active {
-                    p.accent
-                } else {
-                    p.dim.opacity(0.5)
-                },
-                p.accent,
-            ));
-
-        vblock().gap_4().child(summary_card).child(
-            vblock()
-                .gap(px(10.))
-                .child(caption(i18n::t("panel-choose-mode"), p))
-                .child(smart_card)
-                .child(custom_card),
-        )
     }
 
     fn render_configure_step(&self, p: Palette, cx: &Context<Self>) -> Div {
         let m = &self.media;
         let f = &m.formats[self.format];
-        let mut body = vblock().gap_5();
+        let mut body = vblock().gap_5().child(self.media_summary_card(p));
 
         // 1. Playlist content (only for playlist URLs)
         if m.playlist || is_playlist_url(&m.url) {
@@ -1386,7 +1115,6 @@ impl NewDownloadView {
 impl Render for NewDownloadView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_app(cx);
-        let light = !Theme::global(cx).is_dark();
         let reduce = cx.global::<AppController>().prefs.reduce;
         let maximized = w.is_maximized() || w.is_fullscreen();
         let radii = if maximized {
@@ -1395,7 +1123,6 @@ impl Render for NewDownloadView {
             gpui_component::window_corner_radii(w, cx)
         };
         let step_body = match self.step {
-            WizardStep::Method => self.render_method_step(p, light, reduce, cx),
             WizardStep::Configure => self.render_configure_step(p, cx),
             WizardStep::Review => self.render_review_step(p, cx),
         };
@@ -1411,18 +1138,12 @@ impl Render for NewDownloadView {
             step_body.into_any_element()
         };
         let primary_label = match self.step {
-            WizardStep::Method if self.smart_selected && !self.media.playlist => {
-                i18n::t("action-download")
-            }
             WizardStep::Review => i18n::t("action-download"),
-            _ => i18n::t("wizard-continue"),
+            WizardStep::Configure => i18n::t("wizard-continue"),
         };
-        let primary_icon = if matches!(self.step, WizardStep::Review)
-            || (self.step == WizardStep::Method && self.smart_selected && !self.media.playlist)
-        {
-            "download"
-        } else {
-            "arrow-right"
+        let primary_icon = match self.step {
+            WizardStep::Review => "download",
+            WizardStep::Configure => "arrow-right",
         };
         let scroll = self.scroll.clone();
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(w);
@@ -1513,7 +1234,7 @@ impl Render for NewDownloadView {
                     .child(
                         row()
                             .gap_2()
-                            .when(self.step != WizardStep::Method, |d| {
+                            .when(self.step == WizardStep::Review, |d| {
                                 d.child(
                                     Button::new("wiz-back")
                                         .outline()

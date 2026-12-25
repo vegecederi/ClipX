@@ -3,7 +3,7 @@ use crate::probe::{
     FfmpegCapabilities, SourceMediaInfo, detect_capabilities, extract_thumbnail, probe_media,
 };
 use anyhow::Result;
-use clipx_core::{AccelMode, Settings, filename};
+use clipx_core::{AccelMode, Availability, Settings, filename};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -42,6 +42,7 @@ pub struct ConverterJob {
     pub source: SourceMediaInfo,
     pub config: ConversionConfig,
     pub state: ConverterState,
+    pub availability: Availability,
     pub progress: f32,
     pub speed: Option<String>,
     pub elapsed_secs: u64,
@@ -56,6 +57,7 @@ pub struct ConverterJob {
 pub enum ConverterRequest {
     AddFiles(Vec<PathBuf>, ConversionConfig),
     RemoveJob(i64),
+    SetAvailability(i64, Availability),
     StartAll(ConversionConfig),
     StartBatch(Vec<(i64, ConversionConfig)>),
     StartOne(i64, ConversionConfig),
@@ -539,6 +541,9 @@ impl WorkerState {
         join_set: &mut JoinSet<JobOutcome>,
     ) {
         for job in &mut self.jobs {
+            if job.availability != Availability::Available {
+                continue;
+            }
             if !(job.state.is_startable()
                 || allow_completed && job.state == ConverterState::Completed)
             {
@@ -910,6 +915,7 @@ pub fn start(
                                             source: info,
                                             config: cfg,
                                             state: ConverterState::Pending,
+                                            availability: Availability::Available,
                                             progress: 0.0,
                                             speed: None,
                                             elapsed_secs: 0,
@@ -960,6 +966,19 @@ pub fn start(
                             state.jobs.retain(|j| j.id != id);
                             let _ = ev_tx.try_send(ConverterEvent::JobRemoved(id));
                         }
+                        ConverterRequest::SetAvailability(id, availability) => {
+                            if let Some(job) = state.jobs.iter_mut().find(|j| j.id == id) {
+                                job.availability = availability;
+                                if availability != Availability::Available {
+                                    if let Some(cancel) = state.running.get(&id) {
+                                        cancel.notify_waiters();
+                                    } else if job.state == ConverterState::Queued {
+                                        job.state = ConverterState::Cancelled;
+                                    }
+                                }
+                                state.emit_job(id);
+                            }
+                        }
                         ConverterRequest::StartAll(cfg) => {
                             let batch = state.jobs.iter().map(|job| (job.id, cfg.clone())).collect();
                             state.enqueue(batch, false, &mut join_set);
@@ -999,6 +1018,7 @@ pub fn start(
                         }
                         ConverterRequest::Retry(id) => {
                             if let Some(job) = state.jobs.iter_mut().find(|j| j.id == id)
+                                && job.availability == Availability::Available
                                 && matches!(job.state, ConverterState::Failed | ConverterState::Cancelled)
                             {
                                 job.state = ConverterState::Queued;

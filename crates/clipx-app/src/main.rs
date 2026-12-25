@@ -27,7 +27,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clipx_platform::directories().0,
     );
     let conv_tx = converter.tx.clone();
-    clipx_ui::run(session.client, converter);
+    let compressor = clipx_converter::start_compressor(
+        &rt,
+        session.client.settings.clone(),
+        clipx_platform::directories().0,
+    );
+    let cmp_tx = compressor.tx.clone();
+    let (tool_watch_tx, tool_watch_rx) =
+        rt.block_on(async { clipx_downloader::monitor::start_paths() });
+    clipx_ui::run(
+        session.client,
+        converter,
+        compressor,
+        tool_watch_tx,
+        tool_watch_rx,
+    );
+    let _ = cmp_tx.try_send(clipx_converter::CompressorRequest::Quit);
     let _ = conv_tx.try_send(clipx_converter::ConverterRequest::Quit);
     let _ = tx.try_send(clipx_downloader::Request::Quit);
     rt.block_on(session.worker)?;
