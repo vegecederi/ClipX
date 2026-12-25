@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="212" viewBox="0 0 960 212" role="img" aria-label="ClipX — Your media. Your way.">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="960" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E121B"/>
+      <stop offset="55%" stop-color="#131926"/>
+      <stop offset="100%" stop-color="#0F141F"/>
+    </linearGradient>
+    <radialGradient id="glow-left" cx="12%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#37B8EF" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#37B8EF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-right" cx="88%" cy="22%" r="38%">
+      <stop offset="0%" stop-color="#7864DF" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#7864DF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brand-line" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#37B8EF"/>
+      <stop offset="33%" stop-color="#7864DF"/>
+      <stop offset="66%" stop-color="#F3A63B"/>
+      <stop offset="100%" stop-color="#35C49A"/>
+    </linearGradient>
+    <clipPath id="banner-clip">
+      <rect x="0" y="0" width="960" height="212" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#banner-clip)">
+    <rect x="0" y="0" width="960" height="212" fill="url(#bg-grad)"/>
+    <rect x="0" y="0" width="960" height="212" fill="url(#glow-left)"/>
+    <rect x="0" y="0" width="960" height="212" fill="url(#glow-right)"/>
+
+    <!-- Official ClipX logo (untouched geometry from assets/icons/app/clipx.svg) -->
+    <g transform="translate(56, 48) scale(0.4453125)">
+      <path fill="#37B8EF" d="M24 48 Q17 41 24 34 L43 15 Q50 8 57 15 L119 77 L119 111 L85 111 Z"/>
+      <path fill="#7864DF" d="M137 77 L199 15 Q206 8 213 15 L232 34 Q239 41 232 48 L171 111 L137 111 Z"/>
+      <path fill="#F3A63B" d="M24 208 L85 145 L119 145 L119 179 L57 241 Q50 248 43 241 L24 222 Q17 215 24 208 Z"/>
+      <path fill="#35C49A" d="M137 145 L171 145 L232 208 Q239 215 232 222 L213 241 Q206 248 199 241 L137 179 Z"/>
+      <path fill="#1689C5" d="M85 111 L119 77 L119 111 Z"/>
+      <path fill="#5343B6" d="M137 77 L171 111 L137 111 Z"/>
+      <path fill="#CE7926" d="M85 145 L119 145 L119 179 Z"/>
+      <path fill="#169B79" d="M137 145 L171 145 L137 179 Z"/>
+      <path fill="#536477" d="M121 104 Q121 100 125 100 H131 Q135 100 135 104 V126 L145 116 Q148 113 151 116 L155 120 Q158 123 155 126 L131 150 Q128 153 125 150 L101 126 Q98 123 101 120 L105 116 Q108 113 111 116 L121 126 Z"/>
+    </g>
+
+    <!-- Brand title and slogan -->
+    <text x="204" y="108" fill="#F4F6FB" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="56" font-weight="700" letter-spacing="-0.025em">ClipX</text>
+    <text x="206" y="142" fill="#9AA7BE" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="400" letter-spacing="0.005em">Your media. Your way.</text>
+
+    <!-- Top-right subtle OPEN SOURCE label -->
+    <rect x="808" y="28" width="118" height="26" rx="13" fill="#172030" stroke="#2B364A" stroke-width="1"/>
+    <text x="867" y="44.8" text-anchor="middle" fill="#A5B4CC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" letter-spacing="0.11em">OPEN SOURCE</text>
+
+    <!-- Subtle bottom gradient line using the four official ClipX colors -->
+    <rect x="0" y="208" width="960" height="4" fill="url(#brand-line)"/>
+  </g>
+
+  <rect x="0.75" y="0.75" width="958.5" height="210.5" rx="15.25" fill="none" stroke="#263042" stroke-width="1.5"/>
+</svg>

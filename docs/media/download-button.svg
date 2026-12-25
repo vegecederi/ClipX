@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="224" height="50" viewBox="0 0 224 50" role="img" aria-label="Download ClipX">
-  <rect x="0.75" y="0.75" width="222.5" height="48.5" rx="10" fill="#2ea043" stroke="#248537" stroke-width="1.5"/>
-  <g transform="translate(29, 14)" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M11 2v12"/>
-    <path d="m6 9 5 5 5-5"/>
-    <path d="M3 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
-  </g>
-  <text x="61" y="30.5" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="600" letter-spacing="-0.01em">Download ClipX</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="54" viewBox="0 0 232 54" role="img" aria-labelledby="title">
+<title id="title">Download ClipX</title>
+<defs><linearGradient id="green" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#27974e"/><stop offset="1" stop-color="#19733b"/></linearGradient></defs>
+<rect x="1" y="3" width="230" height="50" rx="12" fill="#092d19" opacity=".65"/>
+<rect x="1" y="1" width="230" height="49" rx="11" fill="url(#green)" stroke="#45b86b" stroke-width="1.2"/>
+<rect x="2.5" y="2.5" width="227" height="46" rx="9.5" fill="none" stroke="#fff" stroke-opacity=".07"/>
+<rect x="13" y="10" width="32" height="31" rx="7" fill="#fff" fill-opacity=".12"/>
+<g fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M29 17v13m-5-5 5 5 5-5M21 30v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/><path d="m207 22 4 4-4 4" opacity=".65"/></g>
+<text x="57" y="31" fill="#fff" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif" font-size="15" font-weight="600">Download ClipX</text>
 </svg>
