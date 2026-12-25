@@ -1509,6 +1509,8 @@ impl Screen {
                     cx,
                     |_, _, _| {},
                 );
+                let (built_with_sec, build_info_sec, credits_sec) = self.about_sections(p, cx);
+                // Item 0: Centered About header card · 1: Updates · 2: Built with · 3: Build information · 4: Project and credits
                 vec![
                     self.about_header_card(p),
                     flat_group!(i18n::t("settings-section-updates"), |d: Div| {
@@ -1537,7 +1539,9 @@ impl Screen {
                         ));
                         d
                     }),
-                    self.about_details(p, cx),
+                    built_with_sec,
+                    build_info_sec,
+                    credits_sec,
                 ]
             }
         }

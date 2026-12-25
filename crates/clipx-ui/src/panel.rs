@@ -365,7 +365,9 @@ impl Screen {
                     .child(version_line),
             )
     }
-    pub(crate) fn about_details(&self, p: Palette, cx: &Context<Self>) -> Div {
+    /// Returns About's detail sections separately so the Settings Scroll Spy and
+    /// subcategory anchor navigation track each heading directly by item index.
+    pub(crate) fn about_sections(&self, p: Palette, cx: &Context<Self>) -> (Div, Div, Div) {
         let t = &self.tools;
         let report = self.system_info_report();
         let built_with: [(&str, String, String); 7] = [
@@ -446,10 +448,10 @@ impl Screen {
                 .child(label.to_uppercase())
         };
 
-        col()
+        let built_with_sec = col()
             .flex_shrink_0()
+            .w_full()
             .gap_2()
-            // Built with
             .child(sub(i18n::t("about-built-with")))
             .child(
                 col()
@@ -457,31 +459,37 @@ impl Screen {
                     .border_1()
                     .border_color(p.line)
                     .bg(p.rail)
-                    .children(built_with.into_iter().enumerate().map(|(i, (name, purpose, ver))| {
-                        row()
-                            .px_3()
-                            .py(px(7.))
-                            .justify_between()
-                            .gap_2()
-                            .when(i > 0, |d| d.border_t_1().border_color(p.line))
-                            .child(
-                                row()
-                                    .gap_3()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .w(px(132.))
-                                            .flex_shrink_0()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_size(px(13.))
-                                            .child(name),
-                                    )
-                                    .child(caption(purpose, p)),
-                            )
-                            .child(caption(ver, p).flex_shrink_0())
-                    })),
-            )
-            // Build information
+                    .children(built_with.into_iter().enumerate().map(
+                        |(i, (name, purpose, ver))| {
+                            row()
+                                .px_3()
+                                .py(px(7.))
+                                .justify_between()
+                                .gap_2()
+                                .when(i > 0, |d| d.border_t_1().border_color(p.line))
+                                .child(
+                                    row()
+                                        .gap_3()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .w(px(132.))
+                                                .flex_shrink_0()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_size(px(13.))
+                                                .child(name),
+                                        )
+                                        .child(caption(purpose, p)),
+                                )
+                                .child(caption(ver, p).flex_shrink_0())
+                        },
+                    )),
+            );
+
+        let build_info_sec = col()
+            .flex_shrink_0()
+            .w_full()
+            .gap_2()
             .child(
                 row()
                     .justify_between()
@@ -531,8 +539,12 @@ impl Screen {
                                     .child(v),
                             )
                     })),
-            )
-            // Project and credits
+            );
+
+        let credits_sec = col()
+            .flex_shrink_0()
+            .w_full()
+            .gap_2()
             .child(sub(i18n::t("about-project-credits")))
             .child(
                 col()
@@ -578,6 +590,8 @@ impl Screen {
                         .label(i18n::t("about-quit"))
                         .on_click(|_, _, cx| request_quit(cx)),
                 ),
-            )
+            );
+
+        (built_with_sec, build_info_sec, credits_sec)
     }
 }
