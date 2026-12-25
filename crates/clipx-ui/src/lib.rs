@@ -2269,9 +2269,65 @@ impl Screen {
                     )
                 },
                 |d| {
+                    let weak = cx.weak_entity();
                     d.child(
-                        tool("go", "arrow-right", i18n::t("tip-fetch-metadata"))
-                            .on_click(cx.listener(|s, _, w, cx| s.inspect(w, cx))),
+                        Button::new("go")
+                            .ghost()
+                            .xsmall()
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .text_color(p.dim)
+                            .icon(icon("chevron-down").size(px(14.)))
+                            .tooltip(i18n::t("tip-download-options"))
+                            .dropdown_menu(move |menu, _, _| {
+                                let w_smart = weak.clone();
+                                let w_custom = weak.clone();
+                                menu.min_w(px(200.))
+                                    .item(
+                                        PopupMenuItem::new(i18n::t("action-smart-download"))
+                                            .icon(icon("zap").small())
+                                            .on_click(move |_, w, cx| {
+                                                let _ = w_smart.update(cx, |s, cx| {
+                                                    let raw = s.url.read(cx).value().to_string();
+                                                    let trimmed = raw.trim().to_owned();
+                                                    if trimmed.is_empty()
+                                                        || !clipx_downloader::valid(&trimmed)
+                                                    {
+                                                        s.show_no_link_dialog(w, cx);
+                                                    } else {
+                                                        s.start_inspect_url(
+                                                            trimmed,
+                                                            InspectMode::Smart,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(i18n::t("action-custom-download"))
+                                            .icon(icon("sliders-horizontal").small())
+                                            .on_click(move |_, w, cx| {
+                                                let _ = w_custom.update(cx, |s, cx| {
+                                                    let raw = s.url.read(cx).value().to_string();
+                                                    let trimmed = raw.trim().to_owned();
+                                                    if trimmed.is_empty()
+                                                        || !clipx_downloader::valid(&trimmed)
+                                                    {
+                                                        s.show_no_link_dialog(w, cx);
+                                                    } else {
+                                                        s.start_inspect_url(
+                                                            trimmed,
+                                                            InspectMode::Manual,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            }),
+                                    )
+                            }),
                     )
                 },
             )
@@ -3034,10 +3090,9 @@ impl Screen {
         );
         let url_bar_inline =
             current_page == Page::Downloads && url_bar_fits_inline(self.searching, main_w);
+        let header_leading =
+            url_bar_inline.then(|| self.url_bar_element(true, main_w, p, cx).into_any_element());
         let mut header_actions: Vec<AnyElement> = Vec::new();
-        if url_bar_inline {
-            header_actions.push(self.url_bar_element(true, main_w, p, cx).into_any_element());
-        }
         if self.page != Page::Settings {
             if self.searching {
                 header_actions.push(
@@ -3432,7 +3487,7 @@ impl Screen {
                 }
             }
         }
-        let header = page_header(self.page.label(), p, header_actions);
+        let header = page_header_with_leading(self.page.label(), header_leading, p, header_actions);
         let mut area = col().flex_1().min_h_0().w_full().overflow_hidden();
         if current_page == Page::Downloads && !url_bar_inline {
             let expanded = self.url_bar_expanded;

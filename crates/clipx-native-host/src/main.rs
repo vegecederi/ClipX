@@ -449,9 +449,17 @@ mod tests {
             .build()
             .unwrap();
         let dir = std::env::temp_dir().join(format!("clipx-nh-e2e-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("clipx.sock");
+        #[cfg(unix)]
+        let sock = {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.join("clipx.sock")
+        };
+        #[cfg(windows)]
+        let sock = {
+            let _ = &dir;
+            PathBuf::from(format!(r"\\.\pipe\clipx-nh-e2e-{}", std::process::id()))
+        };
 
         let clipx_platform::SingleInstance::Primary { guard, rx } =
             clipx_platform::acquire_single_instance_at(&rt, sock.clone()).unwrap()

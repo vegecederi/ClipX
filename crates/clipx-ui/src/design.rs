@@ -505,7 +505,15 @@ pub fn caption(s: impl Into<SharedString>, p: Palette) -> Div {
 /// Shared fixed page header used by every tab in the main ClipX window.
 /// Matches the Sidebar background (`p.rail`) in both Light and Dark themes
 /// with a subtle bottom horizontal divider so scrolled content never overlaps it.
-pub fn page_header(title: impl Into<SharedString>, p: Palette, actions: Vec<AnyElement>) -> Div {
+/// Places an optional leading control (e.g. the inline Downloads URL bar)
+/// immediately to the right of the page title while keeping action buttons
+/// anchored on the right edge.
+pub fn page_header_with_leading(
+    title: impl Into<SharedString>,
+    leading: Option<AnyElement>,
+    p: Palette,
+    actions: Vec<AnyElement>,
+) -> Div {
     row()
         .w_full()
         .h(px(56.))
@@ -518,14 +526,16 @@ pub fn page_header(title: impl Into<SharedString>, p: Palette, actions: Vec<AnyE
         .border_color(p.line)
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
+                .flex_shrink_0()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(19.))
                 .text_color(p.text)
                 .child(title.into()),
         )
+        .when_some(leading, |d, el| {
+            d.child(div().ml_1().flex_shrink_0().child(el))
+        })
+        .child(div().flex_1().min_w_0())
         .when(!actions.is_empty(), |d| {
             d.child(
                 row()

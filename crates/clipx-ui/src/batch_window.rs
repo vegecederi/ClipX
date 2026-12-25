@@ -115,8 +115,10 @@ struct BatchUrlThemeColors {
 }
 
 /// Suppresses all line numbers and reserves zero width so only the inline
-/// platform logo appears next to each valid URL (modern input, not code editor).
-struct NoLineNumbers;
+/// platform logo appears next to each valid URL with an 8 px gap.
+struct NoLineNumbers {
+    icons: Rc<RefCell<Vec<Option<SharedString>>>>,
+}
 
 impl EditorLineNumberRenderer for NoLineNumbers {
     fn measure_line_numbers(
@@ -125,7 +127,8 @@ impl EditorLineNumberRenderer for NoLineNumbers {
         _body_style: &TextStyle,
         _window: &Window,
     ) -> (Pixels, Pixels) {
-        (px(0.), px(0.))
+        let has_icons = self.icons.borrow().iter().any(|x| x.is_some());
+        (px(0.), if has_icons { px(8.) } else { px(0.) })
     }
 
     fn shape_line_number(
@@ -1043,8 +1046,11 @@ impl BatchDownloadView {
                             .line_height(px(26.))
                             .text_color(p.text)
                             .child(
-                                BaseEditor::new(&self.links_input)
-                                    .with_line_number_renderer(NoLineNumbers),
+                                BaseEditor::new(&self.links_input).with_line_number_renderer(
+                                    NoLineNumbers {
+                                        icons: self.url_icons.clone(),
+                                    },
+                                ),
                             ),
                     ),
             )
