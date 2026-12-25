@@ -12,6 +12,7 @@ clipx-converter={path="../clipx-converter"}
 clipx-platform={path="../clipx-platform"}
 clipx-ui={path="../clipx-ui"}
 clipx-downloader={path="../clipx-downloader"}
+clipx-updater={path="../clipx-updater"}
 tracing-subscriber="0.3"
 tokio={version="1",features=["rt-multi-thread"]}
 

@@ -581,26 +581,23 @@ pub fn primary(
         .child(label)
 }
 /// Unified action button style used across all primary and secondary titlebars.
-/// Adapts hover/pressed states directly to semantic Theme Engine tokens.
+/// Every button shares identical dimensions, radius, icon size, and theme-driven
+/// hover/pressed states (including the Close button).
 fn titlebar_action_btn(
     id: &'static str,
     glyph: &str,
-    danger: bool,
     tooltip_key: Option<&'static str>,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let hover_bg = if danger { p.bad } else { p.action_hover };
-    let active_bg = if danger {
-        p.bad.opacity(0.85)
-    } else {
-        p.action_active
-    };
-    let hover_fg: Hsla = if danger { p.on_danger } else { p.text };
+    let hover_bg = p.action_hover;
+    let active_bg = p.action_active;
+    let hover_fg: Hsla = p.text;
     div()
         .id(id)
-        .size(px(28.))
-        .rounded(px(6.))
+        .w(px(28.))
+        .h(px(28.))
+        .rounded_full()
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -633,11 +630,10 @@ fn titlebar_action_btn(
 fn win_btn(
     id: &'static str,
     glyph: &str,
-    danger: bool,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    titlebar_action_btn(id, glyph, danger, None, p, action)
+    titlebar_action_btn(id, glyph, None, p, action)
 }
 
 #[allow(dead_code)]
@@ -656,7 +652,6 @@ pub fn title_with_actions(
     let settings_btn = titlebar_action_btn(
         "tb-settings-btn",
         "settings",
-        false,
         Some("tip-titlebar-settings"),
         p,
         on_settings_click,
@@ -688,17 +683,14 @@ pub fn title_with_actions(
             .child(row().gap(px(4.)).pr_2().child(settings_btn).when(
                 cfg!(target_os = "linux"),
                 |r| {
-                    r.child(win_btn("min", "minus", false, p, |w, _| {
-                        w.minimize_window()
-                    }))
-                    .child(win_btn(
-                        "max",
-                        if max { "copy" } else { "square" },
-                        false,
-                        p,
-                        |w, _| w.zoom_window(),
-                    ))
-                    .child(win_btn("close", "x", true, p, close))
+                    r.child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
+                        .child(win_btn(
+                            "max",
+                            if max { "copy" } else { "square" },
+                            p,
+                            |w, _| w.zoom_window(),
+                        ))
+                        .child(win_btn("close", "x", p, close))
                 },
             ));
     div()
@@ -733,17 +725,14 @@ pub fn minimal_title_with_close(
                 row()
                     .gap(px(4.))
                     .pr_2()
-                    .child(win_btn("min", "minus", false, p, |w, _| {
-                        w.minimize_window()
-                    }))
+                    .child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn("close", "x", true, p, on_close)),
+                    .child(win_btn("close", "x", p, on_close)),
             )
         });
     div()
@@ -790,17 +779,14 @@ pub fn title_with_close(
                 row()
                     .gap(px(4.))
                     .pr_2()
-                    .child(win_btn("min", "minus", false, p, |w, _| {
-                        w.minimize_window()
-                    }))
+                    .child(win_btn("min", "minus", p, |w, _| w.minimize_window()))
                     .child(win_btn(
                         "max",
                         if max { "copy" } else { "square" },
-                        false,
                         p,
                         |w, _| w.zoom_window(),
                     ))
-                    .child(win_btn("close", "x", true, p, on_close)),
+                    .child(win_btn("close", "x", p, on_close)),
             )
         });
     div()

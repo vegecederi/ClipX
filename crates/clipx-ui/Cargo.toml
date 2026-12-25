@@ -13,6 +13,7 @@ clipx-converter={path="../clipx-converter"}
 clipx-downloader={path="../clipx-downloader"}
 clipx-media={path="../clipx-media"}
 clipx-platform={path="../clipx-platform"}
+clipx-updater={path="../clipx-updater"}
 gpui="0.3"
 gpui-component="1.1"
 gpui-kit-assets={version="1.1", features=['bundled']}

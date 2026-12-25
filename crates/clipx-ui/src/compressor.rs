@@ -799,11 +799,9 @@ impl Screen {
                     )
                 });
 
-            let last_idx = visible_jobs.len().saturating_sub(1);
             let rows: Vec<AnyElement> = visible_jobs
                 .iter()
-                .enumerate()
-                .map(|(i, job)| self.compressor_job_row(job, i == 0, i == last_idx, main_w, p, cx))
+                .map(|job| self.compressor_job_row(job, main_w, p, cx))
                 .collect();
 
             col()
@@ -814,10 +812,7 @@ impl Screen {
                 .child(
                     col()
                         .w_full()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(p.line)
-                        .overflow_hidden()
+                        .gap(px(6.))
                         .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, cx| {
                             s.compressor.drag_active = false;
                             s.add_files_to_compressor(paths.paths().to_vec(), false, w, cx);
@@ -1933,8 +1928,6 @@ impl Screen {
     fn compressor_job_row(
         &self,
         job: &CompressorJob,
-        is_first: bool,
-        is_last: bool,
         main_w: f32,
         p: Palette,
         cx: &Context<Self>,
@@ -2185,12 +2178,15 @@ impl Screen {
             .id(("cmp-job", id as usize))
             .relative()
             .w_full()
-            .overflow_hidden()
-            .when(is_first, |d| d.rounded_t(px(9.)))
-            .when(is_last, |d| d.rounded_b(px(9.)))
-            .when(!is_last, |d| d.border_b_1().border_color(p.line))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if selected {
+                p.accent.opacity(0.45)
+            } else {
+                p.line
+            })
+            .bg(if selected { p.selected } else { p.rail })
             .cursor_pointer()
-            .when(selected, |d| d.bg(p.selected))
             .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.compressor.selected = Some(id);

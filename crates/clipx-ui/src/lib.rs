@@ -1,3 +1,4 @@
+mod batch_window;
 mod clipboard;
 mod compressor;
 mod converter;
@@ -9,11 +10,13 @@ mod settings;
 mod settings_window;
 mod terminal;
 mod theme_reveal;
+mod updater_ui;
 use clipx_compressor::{CompressorClient, CompressorRequest};
 use clipx_converter::{ConverterClient, ConverterRequest};
 use clipx_core::*;
 use clipx_downloader::{Client, Event, Request, ToolDiagnostics, media::SmartPlan};
 use clipx_platform::TrayEvent;
+use clipx_updater::{ReleaseMetadata, UpdateState, UpdaterClient};
 use design::*;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -69,6 +72,10 @@ struct AppController {
     tx: async_channel::Sender<Request>,
     converter_tx: async_channel::Sender<ConverterRequest>,
     compressor_tx: async_channel::Sender<CompressorRequest>,
+    updater: UpdaterClient,
+    update_state: UpdateState,
+    last_update_meta: Option<ReleaseMetadata>,
+    update_dialog_open: bool,
     tool_watch_tx: clipx_downloader::monitor::WatchSender<Vec<clipx_downloader::monitor::Target>>,
     prefs: Settings,
     jobs: Vec<Job>,
@@ -80,10 +87,16 @@ struct AppController {
     settings_ui: settings_window::SettingsUiState,
     download_window: Option<WindowHandle<Root>>,
     download_view: Option<WeakEntity<download_window::NewDownloadView>>,
+    batch_window: Option<WindowHandle<Root>>,
+    batch_view: Option<WeakEntity<batch_window::BatchDownloadView>>,
+    notified_batches: HashSet<String>,
+    #[cfg(debug_assertions)]
+    update_preview_open: bool,
     screen: Option<WeakEntity<Screen>>,
     opening: bool,
     pending_quit_confirm: bool,
     pending_tray_download: Option<InspectMode>,
+    pending_url_download: Option<(InspectMode, String)>,
 }
 impl Global for AppController {}
 
@@ -259,11 +272,21 @@ fn show_or_open_window(cx: &mut App) {
                     controller.window = Some(handle);
                     let confirm_quit = std::mem::take(&mut controller.pending_quit_confirm);
                     let pending_dl = controller.pending_tray_download.take();
+                    let pending_url = controller.pending_url_download.take();
                     let screen_weak = controller.screen.clone();
                     #[cfg(not(target_os = "linux"))]
                     cx.activate(true);
                     if confirm_quit {
                         open_quit_dialog(handle, cx);
+                    } else if let (Some((mode, url)), Some(screen)) =
+                        (pending_url, screen_weak.clone())
+                    {
+                        let _ = handle.update(cx, |_, w, cx| {
+                            let _ = screen.update(cx, |s, cx| {
+                                s.page(Page::Downloads, w, cx);
+                                s.start_inspect_url(url, mode, w, cx);
+                            });
+                        });
                     } else if let (Some(mode), Some(screen)) = (pending_dl, screen_weak) {
                         let _ = handle.update(cx, |_, w, cx| {
                             let _ = screen.update(cx, |s, cx| {
@@ -276,6 +299,7 @@ fn show_or_open_window(cx: &mut App) {
                     controller.screen = None;
                     controller.pending_quit_confirm = false;
                     controller.pending_tray_download = None;
+                    controller.pending_url_download = None;
                     eprintln!("Could not open ClipX window: {e:#}");
                 }
             }
@@ -511,6 +535,9 @@ fn apply_theme_to_app(
     }
     cx.set_global(ActiveTheme(theme_id));
     cx.set_global(AccentOverride(custom_rgb));
+    clipx_platform::set_live_theme_snapshot(clipx_core::native_ipc::ThemeSnapshot::from_theme_id(
+        theme_id, custom_rgb, reduce,
+    ));
     // Start at the interpolated palette when animating so frame 0 preserves the previous theme.
     let initial_p = theme_reveal::current_interpolated_palette(cx).unwrap_or(target_p);
     sync_gpui_theme_colors(initial_p, active, cx);
@@ -564,6 +591,34 @@ fn dispatch_tray_download(mode: InspectMode, cx: &mut App) {
     show_or_open_window(cx);
 }
 
+fn dispatch_url_download(mode: InspectMode, url: String, cx: &mut App) {
+    let Some(clean) = clipx_core::native_ipc::validate_http_url(&url) else {
+        tracing::warn!(%url, "Rejected invalid URL received from native IPC");
+        return;
+    };
+    let existing = {
+        let c = cx.global::<AppController>();
+        (c.window, c.screen.clone())
+    };
+    if let (Some(handle), Some(screen)) = existing
+        && handle
+            .update(cx, |_, w, cx| {
+                #[cfg(not(target_os = "linux"))]
+                cx.activate(true);
+                w.activate_window();
+                let _ = screen.update(cx, |s, cx| {
+                    s.page(Page::Downloads, w, cx);
+                    s.start_inspect_url(clean.clone(), mode, w, cx);
+                });
+            })
+            .is_ok()
+    {
+        return;
+    }
+    cx.global_mut::<AppController>().pending_url_download = Some((mode, clean));
+    show_or_open_window(cx);
+}
+
 fn dispatch_app_event(event: Event, cx: &mut App) {
     match event {
         Event::Tray(TrayEvent::Show) => {
@@ -574,6 +629,12 @@ fn dispatch_app_event(event: Event, cx: &mut App) {
         }
         Event::Tray(TrayEvent::CustomDownload) => {
             dispatch_tray_download(InspectMode::Manual, cx);
+        }
+        Event::Tray(TrayEvent::SmartDownloadUrl(url)) => {
+            dispatch_url_download(InspectMode::Smart, url, cx);
+        }
+        Event::Tray(TrayEvent::CustomDownloadUrl(url)) => {
+            dispatch_url_download(InspectMode::Manual, url, cx);
         }
         Event::Tray(TrayEvent::Settings) => {
             settings_window::open_settings_window(cx);
@@ -761,6 +822,7 @@ pub fn run(
     client: Client,
     converter: ConverterClient,
     compressor: CompressorClient,
+    updater: UpdaterClient,
     tool_watch_tx: clipx_downloader::monitor::WatchSender<Vec<clipx_downloader::monitor::Target>>,
     tool_watch_rx: async_channel::Receiver<(
         clipx_downloader::monitor::Target,
@@ -820,13 +882,26 @@ pub fn run(
             let rx = client.rx;
             let conv_rx = converter.rx;
             let cmp_rx = compressor.rx;
+            let upd_rx = updater.rx.clone();
             let init_theme_id = ThemePreference::parse(&client.settings.theme).resolve(true);
+            let init_accent = parse_hex_color(&client.settings.accent);
+            clipx_platform::set_live_theme_snapshot(
+                clipx_core::native_ipc::ThemeSnapshot::from_theme_id(
+                    init_theme_id,
+                    init_accent,
+                    client.settings.reduce,
+                ),
+            );
             cx.set_global(ActiveTheme(init_theme_id));
-            cx.set_global(AccentOverride(parse_hex_color(&client.settings.accent)));
+            cx.set_global(AccentOverride(init_accent));
             cx.set_global(AppController {
                 tx: client.tx,
                 converter_tx: converter.tx,
                 compressor_tx: compressor.tx,
+                updater,
+                update_state: UpdateState::Idle,
+                last_update_meta: None,
+                update_dialog_open: false,
                 tool_watch_tx,
                 prefs: client.settings,
                 jobs: client.jobs,
@@ -838,10 +913,16 @@ pub fn run(
                 settings_ui: settings_window::SettingsUiState::default(),
                 download_window: None,
                 download_view: None,
+                batch_window: None,
+                batch_view: None,
+                notified_batches: HashSet::new(),
+                #[cfg(debug_assertions)]
+                update_preview_open: false,
                 screen: None,
                 opening: false,
                 pending_quit_confirm: false,
                 pending_tray_download: None,
+                pending_url_download: None,
             });
             show_or_open_window(cx);
             cx.spawn(async move |cx| {
@@ -865,6 +946,12 @@ pub fn run(
             cx.spawn(async move |cx| {
                 while let Ok((target, status)) = tool_watch_rx.recv().await {
                     cx.update(|cx| finish_tool_monitor_event(cx, target, status));
+                }
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(ev) = upd_rx.recv().await {
+                    cx.update(|cx| updater_ui::dispatch_updater_event(ev, cx));
                 }
             })
             .detach();
@@ -1644,13 +1731,61 @@ impl Screen {
                         .jobs
                         .iter()
                         .any(|old| old.id == j.id && old.state == State::Completed);
-                if matches!(j.state, State::Failed | State::Completed)
+                if matches!(j.state, State::Failed | State::Completed | State::Cancelled)
                     && !self
                         .jobs
                         .iter()
                         .any(|old| old.id == j.id && old.state == j.state)
                 {
-                    dispatch_native_for_job(&j, &self.prefs, w.is_window_active());
+                    if let Some(ref bid) = j.batch_id {
+                        let bid = bid.clone();
+                        let id = j.id;
+                        let new_state = j.state;
+                        let mut finished = true;
+                        let (mut completed, mut failed, mut cancelled) = (0usize, 0usize, 0usize);
+                        for existing in &self.jobs {
+                            if existing.batch_id.as_deref() == Some(&bid) {
+                                let st = if existing.id == id {
+                                    new_state
+                                } else {
+                                    existing.state
+                                };
+                                match st {
+                                    State::Completed => completed += 1,
+                                    State::Failed => failed += 1,
+                                    State::Cancelled => cancelled += 1,
+                                    _ => finished = false,
+                                }
+                            }
+                        }
+                        if finished
+                            && cx
+                                .global_mut::<AppController>()
+                                .notified_batches
+                                .insert(bid)
+                        {
+                            let is_error = failed > 0 && completed == 0;
+                            dispatch_native_notification(
+                                &self.prefs,
+                                w.is_window_active(),
+                                is_error,
+                                "download",
+                                i18n::t("notif-batch-summary-title"),
+                                i18n::t_args(
+                                    "notif-batch-summary-body",
+                                    &[
+                                        ("completed", completed.into()),
+                                        ("failed", failed.into()),
+                                        ("cancelled", cancelled.into()),
+                                    ],
+                                ),
+                                None,
+                                None,
+                            );
+                        }
+                    } else if matches!(j.state, State::Failed | State::Completed) {
+                        dispatch_native_for_job(&j, &self.prefs, w.is_window_active());
+                    }
                 }
                 let id = j.id;
                 if let Some(old) = self.jobs.iter_mut().find(|x| x.id == id) {
@@ -1748,6 +1883,31 @@ impl Screen {
             | Event::PlaylistItemFailed(_) => {}
             Event::EntryImage { url, index, path } => {
                 download_window::update_entry_thumbnail(&url, index, &path, cx);
+                batch_window::on_batch_entry_thumb(&url, index, &path, cx);
+            }
+            Event::BatchMedia {
+                batch_id,
+                url,
+                media,
+            } => {
+                batch_window::on_batch_media(&batch_id, &url, *media, cx);
+            }
+            Event::BatchError {
+                batch_id,
+                url,
+                error,
+            } => {
+                batch_window::on_batch_error(&batch_id, &url, error, cx);
+            }
+            Event::BatchImage {
+                batch_id,
+                url,
+                path,
+            } => {
+                batch_window::on_batch_image(&batch_id, &url, path, cx);
+            }
+            Event::BatchInspectDone { batch_id } => {
+                batch_window::on_batch_inspect_done(&batch_id, cx);
             }
             Event::Image(url, path) => {
                 download_window::update_thumbnail(&url, &path, cx);
@@ -1814,6 +1974,14 @@ impl Screen {
             }
             Event::Tray(TrayEvent::CustomDownload) => {
                 self.launch_from_clipboard(InspectMode::Manual, w, cx);
+            }
+            Event::Tray(TrayEvent::SmartDownloadUrl(url)) => {
+                self.page(Page::Downloads, w, cx);
+                self.start_inspect_url(url, InspectMode::Smart, w, cx);
+            }
+            Event::Tray(TrayEvent::CustomDownloadUrl(url)) => {
+                self.page(Page::Downloads, w, cx);
+                self.start_inspect_url(url, InspectMode::Manual, w, cx);
             }
             Event::Tray(TrayEvent::Settings) => {
                 settings_window::open_settings_window(cx);
@@ -2161,7 +2329,6 @@ impl Screen {
                 let w_smart = weak_menu.clone();
                 let w_custom = weak_menu.clone();
                 let batch_label = i18n::t("action-batch-download");
-                let batch_soon = i18n::t("action-batch-download-soon");
                 menu.min_w(px(210.))
                     .item(
                         PopupMenuItem::new(i18n::t("action-smart-download"))
@@ -2179,30 +2346,11 @@ impl Screen {
                     )
                     .separator()
                     .item(
-                        PopupMenuItem::element(move |_, _| {
-                            row()
-                                .id("new-menu-batch-disabled")
-                                .w_full()
-                                .justify_between()
-                                .gap_3()
-                                .cursor(CursorStyle::OperationNotAllowed)
-                                .text_color(p.dim.opacity(0.5))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .text_color(p.dim.opacity(0.5))
-                                        .child(batch_label.clone()),
-                                )
-                                .tooltip({
-                                    let value = batch_soon.clone();
-                                    move |w, cx| {
-                                        gpui_component::tooltip::Tooltip::new(value.clone())
-                                            .build(w, cx)
-                                    }
-                                })
-                        })
-                        .icon(icon("layers").small().text_color(p.dim.opacity(0.5)))
-                        .disabled(true),
+                        PopupMenuItem::new(batch_label.clone())
+                            .icon(icon("layers").small())
+                            .on_click(move |_, _, cx| {
+                                batch_window::open_batch_window(cx);
+                            }),
                     )
             };
         if small {
@@ -3975,7 +4123,17 @@ impl Render for Screen {
         .iter()
         .any(|f| f.read(cx).focus_handle(cx).is_focused(w));
         let list_focused = self.focus.is_focused(w);
-        let modal_open = self.loading || self.no_link_dialog_open;
+        let update_modal_open = cx.try_global::<AppController>().is_some_and(|c| {
+            #[cfg(debug_assertions)]
+            {
+                c.update_dialog_open || c.update_preview_open
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                c.update_dialog_open
+            }
+        });
+        let modal_open = self.loading || self.no_link_dialog_open || update_modal_open;
         let can_open_with_enter = list_focused
             && !editing
             && !modal_open
@@ -4122,6 +4280,9 @@ impl Render for Screen {
             .when(self.loading, |d| d.child(self.metadata_overlay(p, cx)))
             .when(!self.loading && self.no_link_dialog_open, |d| {
                 d.child(self.no_link_overlay(p, cx))
+            })
+            .when(update_modal_open, |d| {
+                d.child(self.update_dialog_overlay(p, cx))
             })
             .when_some(
                 theme_reveal::overlay(

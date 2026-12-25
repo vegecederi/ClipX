@@ -1049,6 +1049,7 @@ dependencies = [
  "clipx-downloader",
  "clipx-platform",
  "clipx-ui",
+ "clipx-updater",
  "tokio",
  "tracing-subscriber",
  "winresource",
@@ -1085,6 +1086,7 @@ version = "26.3.0"
 dependencies = [
  "fluent-bundle",
  "serde",
+ "serde_json",
  "unic-langid",
 ]
 
@@ -1122,6 +1124,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipx-native-host"
+version = "26.3.0"
+dependencies = [
+ "clipx-core",
+ "clipx-platform",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "clipx-platform"
 version = "26.3.0"
 dependencies = [
@@ -1134,6 +1146,7 @@ dependencies = [
  "notify-rust",
  "open",
  "rustix",
+ "serde_json",
  "tokio",
  "tracing",
  "windows-sys 0.59.0",
@@ -1164,6 +1177,7 @@ dependencies = [
  "clipx-downloader",
  "clipx-media",
  "clipx-platform",
+ "clipx-updater",
  "futures-lite",
  "gpui",
  "gpui-base",
@@ -1172,6 +1186,28 @@ dependencies = [
  "gpui_platform",
  "raw-window-handle",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "clipx-updater"
+version = "26.3.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64 0.22.1",
+ "clipx-core",
+ "clipx-platform",
+ "ring",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "ureq",
  "url",
 ]
 

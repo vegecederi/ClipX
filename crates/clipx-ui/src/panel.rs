@@ -211,15 +211,15 @@ impl Screen {
                                         .cursor_pointer()
                                         .focusable()
                                         .tab_stop(true)
-                                        .text_color(p.muted_icon)
-                                        .hover(|d| d.bg(p.hover).text_color(p.text))
-                                        .active(|d| d.bg(p.selected).text_color(p.text))
+                                        .text_color(p.text_secondary)
+                                        .hover(|d| d.bg(p.action_hover).text_color(p.text))
+                                        .active(|d| d.bg(p.action_active).text_color(p.text))
                                         .focus(|d| d.border_1().border_color(p.accent))
                                         .tooltip(move |w, cx| {
                                             gpui_component::tooltip::Tooltip::new(reset_tip.clone())
                                                 .build(w, cx)
                                         })
-                                        .child(icon("undo-2").xsmall())
+                                        .child(icon("undo-2").size(px(14.)))
                                         .on_click(cx.listener(move |s, _, w, cx| {
                                             reset(s, w, cx);
                                             theme(&s.prefs, w, cx);

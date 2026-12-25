@@ -13,6 +13,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     tracing_subscriber::fmt::init();
+    if let Ok(wait_ms) = std::env::var("CLIPX_AFTER_UPDATE") {
+        // Brief grace wait so the previous instance flushes SQLite and releases IPC before relaunch.
+        let ms = wait_ms.parse::<u64>().unwrap_or(500).min(5_000);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -35,13 +40,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cmp_tx = compressor.tx.clone();
     let (tool_watch_tx, tool_watch_rx) =
         rt.block_on(async { clipx_downloader::monitor::start_paths() });
+    let updater = clipx_updater::start_updater(
+        &rt,
+        clipx_updater::UpdaterStartConfig::production(
+            session.client.settings.updates.auto_check,
+            session.client.settings.updates.last_checked,
+            session.client.settings.updates.etag.clone(),
+        ),
+    );
+    let updater_quit = updater.clone();
     clipx_ui::run(
         session.client,
         converter,
         compressor,
+        updater,
         tool_watch_tx,
         tool_watch_rx,
     );
+    updater_quit.quit();
     let _ = cmp_tx.try_send(clipx_compressor::CompressorRequest::Quit);
     let _ = conv_tx.try_send(clipx_converter::ConverterRequest::Quit);
     let _ = tx.try_send(clipx_downloader::Request::Quit);

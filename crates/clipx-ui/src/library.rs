@@ -3307,7 +3307,7 @@ impl Screen {
                     self.prefs.folder.clone()
                 };
                 base_area
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, window, cx| {
                         let w1 = weak.clone();
                         let w2 = weak.clone();
                         let w3 = weak.clone();
@@ -3317,23 +3317,48 @@ impl Screen {
                         let w7 = weak.clone();
                         let w8 = weak.clone();
                         let folder = root_folder.clone();
+                        let new_dl_submenu =
+                            gpui_component::menu::PopupMenu::build(window, cx, move |sub, _, _| {
+                                sub.min_w(px(210.))
+                                    .item(
+                                        PopupMenuItem::element(move |_, _| {
+                                            menu_row(i18n::t("action-smart-download"), "", p)
+                                        })
+                                        .icon(icon("zap").small())
+                                        .on_click(
+                                            move |_, w, cx| {
+                                                let _ =
+                                                    w1.update(cx, |s, cx| s.smart_download(w, cx));
+                                            },
+                                        ),
+                                    )
+                                    .item(
+                                        PopupMenuItem::element(move |_, _| {
+                                            menu_row(i18n::t("action-custom-download"), "", p)
+                                        })
+                                        .icon(icon("sliders-horizontal").small())
+                                        .on_click(
+                                            move |_, w, cx| {
+                                                let _ =
+                                                    w2.update(cx, |s, cx| s.custom_download(w, cx));
+                                            },
+                                        ),
+                                    )
+                                    .item(
+                                        PopupMenuItem::element(move |_, _| {
+                                            menu_row(i18n::t("action-batch-download"), "", p)
+                                        })
+                                        .icon(icon("layers").small())
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                batch_window::open_batch_window(cx);
+                                            },
+                                        ),
+                                    )
+                            });
                         menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("action-smart-download"), "", p)
-                            })
-                            .icon(icon("zap").small())
-                            .on_click(move |_, w, cx| {
-                                let _ = w1.update(cx, |s, cx| s.smart_download(w, cx));
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, _| {
-                                menu_row(i18n::t("action-custom-download"), "", p)
-                            })
-                            .icon(icon("sliders-horizontal").small())
-                            .on_click(move |_, w, cx| {
-                                let _ = w2.update(cx, |s, cx| s.custom_download(w, cx));
-                            }),
+                            PopupMenuItem::submenu(i18n::t("action-new-download"), new_dl_submenu)
+                                .icon(icon("plus").small()),
                         )
                         .item(
                             PopupMenuItem::element(move |_, _| {

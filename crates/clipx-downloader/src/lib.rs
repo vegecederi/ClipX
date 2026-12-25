@@ -94,6 +94,11 @@ pub struct ToolDiagnostics {
 
 pub enum Request {
     Inspect(String),
+    InspectBatch {
+        batch_id: String,
+        urls: Vec<String>,
+    },
+    CancelBatchInspect(String),
     Dismiss,
     Add(Box<Job>),
     Pause(i64),
@@ -152,6 +157,24 @@ pub enum Event {
         url: String,
         index: usize,
         path: PathBuf,
+    },
+    BatchMedia {
+        batch_id: String,
+        url: String,
+        media: Box<Media>,
+    },
+    BatchError {
+        batch_id: String,
+        url: String,
+        error: String,
+    },
+    BatchImage {
+        batch_id: String,
+        url: String,
+        path: PathBuf,
+    },
+    BatchInspectDone {
+        batch_id: String,
     },
     Error(String),
     Versions(String),
@@ -226,6 +249,7 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
         retry_timers: HashMap::new(),
         retry_tx: tx.clone(),
         lookup: None,
+        batch_lookups: HashMap::new(),
         thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         pending_refresh: std::collections::HashSet::new(),
         wait_order,
@@ -280,6 +304,7 @@ struct Worker {
     retry_timers: HashMap<i64, AbortHandle>,
     retry_tx: Sender<Request>,
     lookup: Option<JoinHandle<()>>,
+    batch_lookups: HashMap<String, AbortHandle>,
     thumb_sem: std::sync::Arc<tokio::sync::Semaphore>,
     pending_refresh: std::collections::HashSet<i64>,
     wait_order: HashMap<i64, u64>,
@@ -517,7 +542,76 @@ impl Worker {
     }
     async fn handle(&mut self, req: Request, next: &mut i64) {
         match req {
-            Request::Quit => (),
+            Request::Quit => {
+                for (_, handle) in self.batch_lookups.drain() {
+                    handle.abort();
+                }
+            }
+            Request::InspectBatch { batch_id, urls } => {
+                if let Some(prev) = self.batch_lookups.remove(&batch_id) {
+                    prev.abort();
+                }
+                let settings = self.settings.clone();
+                let cache = self.cache.clone();
+                let tx = self.events.clone();
+                let thumb_sem = self.thumb_sem.clone();
+                let bid = batch_id.clone();
+                let handle = tokio::spawn(async move {
+                    // Cap concurrent yt-dlp metadata lookups to avoid process spikes.
+                    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+                    let mut set = JoinSet::new();
+                    for url in urls {
+                        let sem = sem.clone();
+                        let settings = settings.clone();
+                        let cache = cache.clone();
+                        let tx = tx.clone();
+                        let thumb_sem = thumb_sem.clone();
+                        let bid = bid.clone();
+                        set.spawn(async move {
+                            let Ok(_permit) = sem.acquire_owned().await else {
+                                return;
+                            };
+                            match process::inspect(&settings, url.clone(), None).await {
+                                Ok(m) => {
+                                    let thumb = m.thumb.clone();
+                                    let _ = tx.try_send(Event::BatchMedia {
+                                        batch_id: bid.clone(),
+                                        url: url.clone(),
+                                        media: Box::new(m),
+                                    });
+                                    if !thumb.is_empty()
+                                        && let Ok(_tp) = thumb_sem.acquire_owned().await
+                                    {
+                                        let path = process::thumbnail(cache, thumb).await;
+                                        if !path.as_os_str().is_empty() {
+                                            let _ = tx.try_send(Event::BatchImage {
+                                                batch_id: bid,
+                                                url,
+                                                path,
+                                            });
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx.try_send(Event::BatchError {
+                                        batch_id: bid,
+                                        url,
+                                        error: format!("{e:#}"),
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    while set.join_next().await.is_some() {}
+                    let _ = tx.try_send(Event::BatchInspectDone { batch_id: bid });
+                });
+                self.batch_lookups.insert(batch_id, handle.abort_handle());
+            }
+            Request::CancelBatchInspect(batch_id) => {
+                if let Some(handle) = self.batch_lookups.remove(&batch_id) {
+                    handle.abort();
+                }
+            }
             Request::Inspect(_) | Request::Dismiss => {
                 if let Some(handle) = self.lookup.take() {
                     handle.abort();
@@ -1284,6 +1378,7 @@ mod tests {
             retry_timers: HashMap::new(),
             retry_tx,
             lookup: None,
+            batch_lookups: HashMap::new(),
             thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             pending_refresh: std::collections::HashSet::new(),
             wait_order: HashMap::new(),
@@ -1401,6 +1496,7 @@ mod tests {
             retry_timers: HashMap::new(),
             retry_tx,
             lookup: None,
+            batch_lookups: HashMap::new(),
             thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             pending_refresh: std::collections::HashSet::new(),
             wait_order: HashMap::new(),
@@ -1544,6 +1640,7 @@ printf 'FILE:"%s"\n' "$out"
                 retry_timers: HashMap::new(),
                 retry_tx: tx.clone(),
                 lookup: None,
+                batch_lookups: HashMap::new(),
                 thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
                 pending_refresh: Default::default(),
                 wait_order: HashMap::new(),
@@ -1659,6 +1756,7 @@ printf 'FILE:"%s"\n' "$out"
                 retry_timers: HashMap::new(),
                 retry_tx: tx.clone(),
                 lookup: None,
+                batch_lookups: HashMap::new(),
                 thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
                 pending_refresh: std::collections::HashSet::new(),
                 wait_order: HashMap::new(),
@@ -1751,6 +1849,7 @@ printf 'FILE:"%s"\n' "$out"
             retry_timers: HashMap::new(),
             retry_tx: tx,
             lookup: None,
+            batch_lookups: HashMap::new(),
             thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             pending_refresh: std::collections::HashSet::new(),
             wait_order: HashMap::new(),
@@ -1880,6 +1979,7 @@ printf 'FILE:"%s"\n' "$out"
             retry_timers: HashMap::new(),
             retry_tx: tx,
             lookup: None,
+            batch_lookups: HashMap::new(),
             thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             pending_refresh: std::collections::HashSet::new(),
             wait_order: HashMap::new(),

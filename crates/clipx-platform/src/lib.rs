@@ -428,6 +428,18 @@ pub fn open(path: PathBuf) {
         }
     });
 }
+/// Opens an external HTTPS URL using the system's default browser handler.
+pub fn open_url(url: String) {
+    if !url.starts_with("https://") {
+        tracing::warn!(%url, "Refused to open non-HTTPS external URL");
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = open::that(url) {
+            tracing::warn!(%e, "Failed to open external URL");
+        }
+    });
+}
 /// Single entry point for playing a local media file.
 /// Currently delegates to the OS default player; structured as a single hook
 /// so a future built-in ClipX player can replace or supplement it cleanly.
@@ -520,11 +532,13 @@ pub fn notify_rich(payload: NativeNotification) {
         }
     });
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum TrayEvent {
     Show,
     SmartDownload,
     CustomDownload,
+    SmartDownloadUrl(String),
+    CustomDownloadUrl(String),
     Settings,
     Quit,
 }
@@ -558,7 +572,7 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
                 StandardItem {
                     label: clipx_core::i18n::t(key),
                     activate: Box::new(move |t: &mut Self| {
-                        let _ = t.0.try_send(ev);
+                        let _ = t.0.try_send(ev.clone());
                     }),
                     ..Default::default()
                 }
@@ -737,10 +751,14 @@ pub async fn tray(tx: async_channel::Sender<TrayEvent>) {
 
 /// Guards the single-instance IPC endpoint and cleans it up on exit.
 pub struct InstanceGuard {
+    #[cfg(unix)]
     path: PathBuf,
+    #[cfg(not(unix))]
+    _path: PathBuf,
 }
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -755,7 +773,67 @@ pub enum SingleInstance {
     },
 }
 
-fn instance_endpoint_path(data_dir: &Path) -> PathBuf {
+/// Errors returned when communicating with the local ClipX desktop IPC endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcError {
+    NotRunning,
+    Disconnected(String),
+    Timeout,
+    Protocol(String),
+    Io(String),
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRunning => write!(f, "ClipX desktop is not running"),
+            Self::Disconnected(msg) => write!(f, "IPC connection closed unexpectedly: {msg}"),
+            Self::Timeout => write!(f, "Timed out waiting for ClipX desktop response"),
+            Self::Protocol(msg) => write!(f, "IPC protocol error: {msg}"),
+            Self::Io(msg) => write!(f, "IPC I/O error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for IpcError {}
+
+static LIVE_THEME: std::sync::OnceLock<std::sync::RwLock<clipx_core::native_ipc::ThemeSnapshot>> =
+    std::sync::OnceLock::new();
+
+fn live_theme_lock() -> &'static std::sync::RwLock<clipx_core::native_ipc::ThemeSnapshot> {
+    LIVE_THEME.get_or_init(|| {
+        std::sync::RwLock::new(clipx_core::native_ipc::ThemeSnapshot::from_theme_id(
+            clipx_core::theme::ThemeId::DefaultDark,
+            None,
+            false,
+        ))
+    })
+}
+
+/// Publishes the active desktop theme snapshot so the local IPC listener can
+/// answer `get_theme` immediately without blocking the GPUI main thread.
+pub fn set_live_theme_snapshot(snapshot: clipx_core::native_ipc::ThemeSnapshot) {
+    if let Ok(mut guard) = live_theme_lock().write() {
+        *guard = snapshot;
+    }
+}
+
+/// Returns the latest theme snapshot published by ClipX Desktop.
+pub fn get_live_theme_snapshot() -> clipx_core::native_ipc::ThemeSnapshot {
+    live_theme_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| {
+            clipx_core::native_ipc::ThemeSnapshot::from_theme_id(
+                clipx_core::theme::ThemeId::DefaultDark,
+                None,
+                false,
+            )
+        })
+}
+
+/// Resolves the local IPC endpoint path (Unix domain socket on Unix, Named Pipe on Windows).
+pub fn ipc_endpoint_path(data_dir: &Path) -> PathBuf {
     #[cfg(unix)]
     {
         if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR")
@@ -765,10 +843,264 @@ fn instance_endpoint_path(data_dir: &Path) -> PathBuf {
         }
         data_dir.join("clipx.sock")
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        data_dir.join("clipx.port")
+        let _ = data_dir;
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+        let safe_user: String = user
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        PathBuf::from(format!(r"\\.\pipe\clipx-ipc-{safe_user}"))
     }
+    #[cfg(not(any(unix, windows)))]
+    {
+        data_dir.join("clipx.sock")
+    }
+}
+
+/// Tracks recently accepted mutating IPC request IDs so retries or
+/// reconnections never trigger duplicate downloads.
+#[derive(Default)]
+struct IpcDedupe {
+    order: std::collections::VecDeque<String>,
+    set: std::collections::HashSet<String>,
+}
+
+impl IpcDedupe {
+    const MAX_ENTRIES: usize = 64;
+
+    /// Returns `true` if `id` has not been seen recently and records it.
+    fn record_if_new(&mut self, id: &str) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        if self.set.contains(id) {
+            return false;
+        }
+        if self.order.len() >= Self::MAX_ENTRIES
+            && let Some(old) = self.order.pop_front()
+        {
+            self.set.remove(&old);
+        }
+        let owned = id.to_string();
+        self.order.push_back(owned.clone());
+        self.set.insert(owned);
+        true
+    }
+}
+
+fn handle_ipc_line(
+    raw: &[u8],
+    tx: &async_channel::Sender<TrayEvent>,
+    dedupe: &std::sync::Mutex<IpcDedupe>,
+) -> Option<clipx_core::native_ipc::NativeResponse> {
+    use clipx_core::native_ipc::{
+        AppInfoSnapshot, MAX_NATIVE_MESSAGE_BYTES, NATIVE_PROTOCOL_VERSION, NativeOp,
+        NativeRequest, NativeResponse, validate_http_url,
+    };
+    let trimmed = raw
+        .iter()
+        .copied()
+        .take_while(|&b| b != b'\n' && b != b'\r')
+        .collect::<Vec<u8>>();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Preserve backward compatibility with simple single-instance activation.
+    if trimmed == b"SHOW" || trimmed == b"CLIPX_SHOW" {
+        let _ = tx.try_send(TrayEvent::Show);
+        return None;
+    }
+    if trimmed.len() > MAX_NATIVE_MESSAGE_BYTES {
+        return Some(NativeResponse::err(
+            "",
+            "message_too_large",
+            "Request exceeds maximum allowed size",
+        ));
+    }
+    let req: NativeRequest = match serde_json::from_slice(&trimmed) {
+        Ok(r) => r,
+        Err(e) => {
+            return Some(NativeResponse::err(
+                "",
+                "invalid_json",
+                format!("Invalid IPC request: {e}"),
+            ));
+        }
+    };
+    if req.protocol_version != NATIVE_PROTOCOL_VERSION {
+        return Some(NativeResponse::err(
+            req.id,
+            "protocol_mismatch",
+            format!(
+                "Unsupported protocol version {}; expected {}",
+                req.protocol_version, NATIVE_PROTOCOL_VERSION
+            ),
+        ));
+    }
+    let is_new = |id: &str| {
+        dedupe
+            .lock()
+            .map(|mut d| d.record_if_new(id))
+            .unwrap_or(true)
+    };
+    let resp = match req.action {
+        NativeOp::Ping | NativeOp::GetAppInfo => {
+            NativeResponse::ok_app_info(req.id, AppInfoSnapshot::current(true))
+        }
+        NativeOp::GetTheme => NativeResponse::ok_theme(req.id, get_live_theme_snapshot()),
+        NativeOp::OpenApp => {
+            if is_new(&req.id) {
+                let _ = tx.try_send(TrayEvent::Show);
+            }
+            NativeResponse::ok_status(req.id, "opened")
+        }
+        NativeOp::SmartDownload { url } => match validate_http_url(&url) {
+            Some(clean) => {
+                if is_new(&req.id) {
+                    let _ = tx.try_send(TrayEvent::SmartDownloadUrl(clean));
+                    NativeResponse::ok_status(req.id, "accepted")
+                } else {
+                    NativeResponse::ok_status(req.id, "duplicate_ignored")
+                }
+            }
+            None => NativeResponse::err(
+                req.id,
+                "invalid_url",
+                "Only valid HTTP and HTTPS URLs are accepted",
+            ),
+        },
+        NativeOp::CustomDownload { url } => match validate_http_url(&url) {
+            Some(clean) => {
+                if is_new(&req.id) {
+                    let _ = tx.try_send(TrayEvent::CustomDownloadUrl(clean));
+                    NativeResponse::ok_status(req.id, "accepted")
+                } else {
+                    NativeResponse::ok_status(req.id, "duplicate_ignored")
+                }
+            }
+            None => NativeResponse::err(
+                req.id,
+                "invalid_url",
+                "Only valid HTTP and HTTPS URLs are accepted",
+            ),
+        },
+    };
+    Some(resp)
+}
+
+async fn read_ipc_line_bounded<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::with_capacity(256);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        if let Some(pos) = chunk[..n].iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IPC message exceeded maximum length",
+                ));
+            }
+            buf.extend_from_slice(&chunk[..pos]);
+            break;
+        }
+        if buf.len() + n > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "IPC message exceeded maximum length",
+            ));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(buf)
+}
+
+fn map_ipc_io_error(e: std::io::Error) -> IpcError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+            IpcError::NotRunning
+        }
+        std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::ConnectionAborted
+        | std::io::ErrorKind::BrokenPipe
+        | std::io::ErrorKind::UnexpectedEof => IpcError::Disconnected(e.to_string()),
+        _ => IpcError::Io(e.to_string()),
+    }
+}
+
+/// Sends a structured request to the running ClipX desktop instance over local IPC.
+pub async fn send_ipc_request(
+    data_dir: &Path,
+    req: &clipx_core::native_ipc::NativeRequest,
+    timeout: std::time::Duration,
+) -> Result<clipx_core::native_ipc::NativeResponse, IpcError> {
+    let endpoint = ipc_endpoint_path(data_dir);
+    send_ipc_request_at(&endpoint, req, timeout).await
+}
+
+pub async fn send_ipc_request_at(
+    endpoint: &Path,
+    req: &clipx_core::native_ipc::NativeRequest,
+    timeout: std::time::Duration,
+) -> Result<clipx_core::native_ipc::NativeResponse, IpcError> {
+    use clipx_core::native_ipc::{MAX_NATIVE_RESPONSE_BYTES, NativeResponse};
+    use tokio::io::AsyncWriteExt;
+
+    let mut payload =
+        serde_json::to_vec(req).map_err(|e| IpcError::Protocol(format!("serialize: {e}")))?;
+    payload.push(b'\n');
+
+    tokio::time::timeout(timeout, async move {
+        #[cfg(unix)]
+        {
+            let mut stream = tokio::net::UnixStream::connect(endpoint)
+                .await
+                .map_err(map_ipc_io_error)?;
+            stream.write_all(&payload).await.map_err(map_ipc_io_error)?;
+            stream.flush().await.map_err(map_ipc_io_error)?;
+            let line = read_ipc_line_bounded(&mut stream, MAX_NATIVE_RESPONSE_BYTES)
+                .await
+                .map_err(map_ipc_io_error)?;
+            if line.is_empty() {
+                return Err(IpcError::Disconnected("Empty response from desktop".into()));
+            }
+            serde_json::from_slice::<NativeResponse>(&line)
+                .map_err(|e| IpcError::Protocol(format!("Invalid response JSON: {e}")))
+        }
+        #[cfg(windows)]
+        {
+            let name = endpoint.to_string_lossy().to_string();
+            let mut client = tokio::net::windows::named_pipe::ClientOptions::new()
+                .open(&name)
+                .map_err(map_ipc_io_error)?;
+            client.write_all(&payload).await.map_err(map_ipc_io_error)?;
+            client.flush().await.map_err(map_ipc_io_error)?;
+            let line = read_ipc_line_bounded(&mut client, MAX_NATIVE_RESPONSE_BYTES)
+                .await
+                .map_err(map_ipc_io_error)?;
+            if line.is_empty() {
+                return Err(IpcError::Disconnected("Empty response from desktop".into()));
+            }
+            serde_json::from_slice::<NativeResponse>(&line)
+                .map_err(|e| IpcError::Protocol(format!("Invalid response JSON: {e}")))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = endpoint;
+            let _ = payload;
+            Err(IpcError::NotRunning)
+        }
+    })
+    .await
+    .map_err(|_| IpcError::Timeout)?
 }
 
 /// Acquires single-instance ownership or signals an existing instance to present its window.
@@ -777,7 +1109,7 @@ pub fn acquire_single_instance(
     data_dir: &Path,
 ) -> std::io::Result<SingleInstance> {
     let _ = std::fs::create_dir_all(data_dir);
-    let path = instance_endpoint_path(data_dir);
+    let path = ipc_endpoint_path(data_dir);
     acquire_single_instance_at(rt, path)
 }
 
@@ -788,6 +1120,7 @@ pub fn acquire_single_instance_at(
     #[cfg(unix)]
     {
         use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixStream;
         if let Ok(mut stream) = UnixStream::connect(&path) {
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
@@ -801,18 +1134,63 @@ pub fn acquire_single_instance_at(
             let _enter = rt.enter();
             tokio::net::UnixListener::bind(&path)?
         };
+        // Restrict socket access strictly to the owning user.
+        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            tracing::warn!(%e, "Could not restrict IPC socket permissions to 0600");
+        }
         let (tx, rx) = async_channel::unbounded();
+        let dedupe = std::sync::Arc::new(std::sync::Mutex::new(IpcDedupe::default()));
         rt.spawn(async move {
-            use tokio::io::AsyncReadExt;
+            use tokio::io::AsyncWriteExt;
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
+                let (mut stream, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        tracing::warn!(%e, "Transient IPC accept error; keeping listener alive");
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        continue;
+                    }
                 };
-                let mut buf = [0u8; 32];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                if n == 0 || buf[..n].starts_with(b"SHOW") {
-                    let _ = tx.try_send(TrayEvent::Show);
-                }
+                let tx = tx.clone();
+                let dedupe = dedupe.clone();
+                tokio::spawn(async move {
+                    let max = clipx_core::native_ipc::MAX_NATIVE_MESSAGE_BYTES;
+                    let raw = match tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        read_ipc_line_bounded(&mut stream, max),
+                    )
+                    .await
+                    {
+                        Ok(Ok(buf)) => buf,
+                        Ok(Err(e)) => {
+                            let resp = clipx_core::native_ipc::NativeResponse::err(
+                                "",
+                                "invalid_request",
+                                format!("IPC read error: {e}"),
+                            );
+                            if let Ok(mut bytes) = serde_json::to_vec(&resp) {
+                                bytes.push(b'\n');
+                                let _ = stream.write_all(&bytes).await;
+                                let _ = stream.flush().await;
+                            }
+                            let _ = stream.shutdown().await;
+                            return;
+                        }
+                        Err(_) => {
+                            let _ = stream.shutdown().await;
+                            return;
+                        }
+                    };
+                    if let Some(resp) = handle_ipc_line(&raw, &tx, &dedupe)
+                        && let Ok(mut bytes) = serde_json::to_vec(&resp)
+                    {
+                        bytes.push(b'\n');
+                        let _ = stream.write_all(&bytes).await;
+                        let _ = stream.flush().await;
+                    }
+                    // Graceful half-close prevents Linux from emitting RST (os error 104).
+                    let _ = stream.shutdown().await;
+                });
             }
         });
         Ok(SingleInstance::Primary {
@@ -820,60 +1198,87 @@ pub fn acquire_single_instance_at(
             rx,
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        use std::io::{Read, Write};
-        use std::net::{SocketAddr, TcpStream};
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(port) = text.trim().parse::<u16>()
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let pipe_name = path.to_string_lossy().to_string();
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(0)
+            .open(&pipe_name)
+            && f.write_all(b"SHOW\n").is_ok()
         {
-            let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            if let Ok(mut stream) =
-                TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500))
-            {
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
-                if stream.write_all(b"CLIPX_SHOW\n").is_ok() {
-                    let mut reply = [0u8; 8];
-                    if stream
-                        .read(&mut reply)
-                        .is_ok_and(|n| &reply[..n] == b"OK\n")
-                    {
-                        return Ok(SingleInstance::ActivatedExisting);
-                    }
-                }
-            }
+            return Ok(SingleInstance::ActivatedExisting);
         }
-        let listener = {
+        let first_server = {
             let _enter = rt.enter();
-            std::net::TcpListener::bind("127.0.0.1:0")?
-        };
-        let port = listener.local_addr()?.port();
-        listener.set_nonblocking(true)?;
-        std::fs::write(&path, port.to_string())?;
-        let listener = {
-            let _enter = rt.enter();
-            tokio::net::TcpListener::from_std(listener)?
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&pipe_name)?
         };
         let (tx, rx) = async_channel::unbounded();
+        let dedupe = std::sync::Arc::new(std::sync::Mutex::new(IpcDedupe::default()));
         rt.spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut server = first_server;
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut buf = [0u8; 32];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                if buf[..n].starts_with(b"CLIPX_SHOW") {
-                    let _ = stream.write_all(b"OK\n").await;
-                    let _ = tx.try_send(TrayEvent::Show);
+                if let Err(e) = server.connect().await {
+                    tracing::warn!(%e, "Transient named pipe connect error; retrying");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
                 }
+                let connected = server;
+                match ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(&pipe_name)
+                {
+                    Ok(next) => server = next,
+                    Err(e) => {
+                        tracing::error!(%e, "Failed to recreate named pipe instance");
+                        break;
+                    }
+                }
+                let tx = tx.clone();
+                let dedupe = dedupe.clone();
+                tokio::spawn(async move {
+                    let mut pipe = connected;
+                    let max = clipx_core::native_ipc::MAX_NATIVE_MESSAGE_BYTES;
+                    let raw = match tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        read_ipc_line_bounded(&mut pipe, max),
+                    )
+                    .await
+                    {
+                        Ok(Ok(buf)) => buf,
+                        _ => return,
+                    };
+                    if let Some(resp) = handle_ipc_line(&raw, &tx, &dedupe)
+                        && let Ok(mut bytes) = serde_json::to_vec(&resp)
+                    {
+                        bytes.push(b'\n');
+                        let _ = pipe.write_all(&bytes).await;
+                        let _ = pipe.flush().await;
+                    }
+                });
             }
         });
         Ok(SingleInstance::Primary {
-            guard: InstanceGuard { path },
+            guard: InstanceGuard { _path: path },
             rx,
         })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = rt;
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "IPC not supported on this platform",
+        ))
     }
 }
 

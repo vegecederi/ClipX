@@ -1,4 +1,6 @@
+pub mod batch;
 pub mod i18n;
+pub mod native_ipc;
 pub mod theme;
 
 use serde::{Deserialize, Serialize};
@@ -293,6 +295,31 @@ impl Default for NotificationPrefs {
     }
 }
 
+/// Persistent preferences and cache state for the ClipX Auto Updater.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatePrefs {
+    #[serde(default = "default_true")]
+    pub auto_check: bool,
+    #[serde(default)]
+    pub last_checked: Option<i64>,
+    #[serde(default)]
+    pub last_notified_version: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            last_checked: None,
+            last_notified_version: None,
+            etag: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -309,6 +336,8 @@ pub struct Settings {
     pub notifications: bool,
     #[serde(default)]
     pub notification_prefs: NotificationPrefs,
+    #[serde(default)]
+    pub updates: UpdatePrefs,
     pub theme: String,
     pub accent: String,
     pub reduce: bool,
@@ -394,6 +423,7 @@ impl Default for Settings {
             clipboard: false,
             notifications: true,
             notification_prefs: NotificationPrefs::default(),
+            updates: UpdatePrefs::default(),
             theme: theme::ThemeId::DefaultDark.id().into(),
             accent: String::new(),
             reduce: false,
@@ -711,7 +741,7 @@ pub fn detect_platform(raw_url: &str) -> Option<PlatformInfo> {
     if host.is_empty() {
         return None;
     }
-    if host == "music.youtube.com" {
+    if host_matches(&host, "music.youtube.com") {
         return Some(PlatformInfo {
             name: "YouTube Music",
             icon_path: "icons/platforms/youtube-music.svg",
@@ -1022,6 +1052,8 @@ pub struct Job {
     pub id: i64,
     #[serde(default)]
     pub priority: DownloadPriority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
     pub url: String,
     pub name: String,
     pub folder: PathBuf,
