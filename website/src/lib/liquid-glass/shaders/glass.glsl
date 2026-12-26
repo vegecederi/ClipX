@@ -134,9 +134,12 @@ void main() {
   vec2 p = u[2].xy + localPx;
   float dRaw = shapeDist(p);
 
-  float sd = max(shapeDist(p - vec2(0.0, 6.0 * px)), 0.0) / px;
-  float shadowAlpha = progress * u[1].x * (0.22 * exp(-sd / 12.0) + 0.09 * exp(-sd / 3.5));
-  vec3 shadowRgb = vec3(0.02, 0.035, 0.065);
+  float shadowAlpha = 0.0;
+  vec3 shadowRgb = vec3(0.02, 0.03, 0.055);
+  if (u[1].x > 0.001) {
+    float sd = max(shapeDist(p - vec2(0.0, 8.0 * px)), 0.0) / px;
+    shadowAlpha = progress * u[1].x * (0.28 * exp(-sd / 15.0) + 0.11 * exp(-sd / 4.0));
+  }
 
   if (dRaw > 2.0 * px) {
     o = vec4(shadowRgb * shadowAlpha, shadowAlpha);
@@ -163,8 +166,8 @@ void main() {
   float tNorm = clamp(inside / bezel, 0.0, 1.0);
 
   vec4 bend = table(tNorm, 0);
-  vec4 surf = table(tNorm, 1);
   float chroma = max(u[7].w, 0.0);
+  float localFrost = frost * mix(0.45, 1.0, smoothstep(0.0, 0.85, tNorm));
 
   vec3 col = vec3(0.0);
   vec3 sum = vec3(0.0);
@@ -175,50 +178,41 @@ void main() {
     float x = float(i) / 6.0;
     float s = x < 0.5 ? mix(dispR, dispG, x * 2.0) : mix(dispG, dispB, x * 2.0 - 1.0);
     vec3 w = max(vec3(1.0 - 2.0 * x, 1.0 - abs(2.0 * x - 1.0), 2.0 * x - 1.0), vec3(0.0));
-    col += behind(p - n * s * bezel * progress, frost) * w;
+    col += behind(p - n * s * bezel * progress, localFrost) * w;
     sum += w;
   }
   col /= sum;
 
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   bool isDark = u[6].z > 0.5;
-  col = clamp(mix(vec3(luma), col, 1.0 + u[7].z * (0.28 + frost)), vec3(0.0), vec3(1.0));
+  col = clamp(mix(vec3(luma), col, 1.0 + u[7].z * (0.28 + localFrost)), vec3(0.0), vec3(1.0));
 
   vec3 themeTint = isDark ? vec3(0.088, 0.102, 0.135) : vec3(0.985, 0.992, 1.0);
   float contrastGuard = isDark
-    ? smoothstep(0.42, 0.92, luma) * u[7].y
-    : smoothstep(0.56, 0.12, luma) * u[7].y;
-  float tintAlpha = clamp((u[7].x + 0.24 * frost + contrastGuard) * progress, 0.0, 0.80);
+    ? smoothstep(0.56, 0.94, luma) * u[7].y
+    : smoothstep(0.44, 0.10, luma) * u[7].y;
+  float tintAlpha = clamp((u[7].x + contrastGuard) * progress, 0.0, 0.56);
   col = mix(col, themeTint, tintAlpha);
 
   vec2 envUv = clamp((p + n * bezel * 1.2) / max(u[0].xy, vec2(1.0)), vec2(0.001), vec2(0.999));
-  vec3 envRaw = textureLod(heavyTex, envUv, 0.0).rgb;
-  vec3 env = isDark ? (envRaw * 0.94 + vec3(0.025, 0.035, 0.05)) : (envRaw * 1.04 + 0.025);
-  col = mix(col, env, clamp(bend.a * u[1].y * progress, 0.0, 0.45));
+  vec3 env = textureLod(heavyTex, envUv, 0.0).rgb;
+  col = mix(col, env, clamp(bend.a * u[1].y * progress, 0.0, 0.35));
 
-  vec3 N = normalize(vec3(n * surf.x, max(surf.y, 0.08)));
-  vec2 l = vec2(cos(u[1].z), sin(u[1].z));
-  vec3 V = vec3(0.0, 0.0, 1.0);
-  vec3 H1 = normalize(vec3(l * 0.9, 0.45) + V);
-  vec3 H2 = normalize(vec3(-l * 0.9, 0.45) + V);
-  float specBase = pow(max(dot(N, H1), 0.0), 68.0) + 0.45 * pow(max(dot(N, H2), 0.0), 68.0);
+  if (u[6].w > 0.001) {
+    vec4 surf = table(tNorm, 1);
+    vec3 N = normalize(vec3(n * surf.x, max(surf.y, 0.08)));
+    vec2 l = vec2(cos(u[1].z), sin(u[1].z));
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    vec3 H1 = normalize(vec3(l * 0.9, 0.45) + V);
+    vec3 H2 = normalize(vec3(-l * 0.9, 0.45) + V);
+    float specBase = pow(max(dot(N, H1), 0.0), 70.0) + 0.45 * pow(max(dot(N, H2), 0.0), 70.0);
+    vec3 specTint = isDark ? vec3(0.80, 0.88, 1.0) : vec3(1.0);
+    col += specTint * u[6].w * specBase * progress;
+  }
 
-  vec2 ptrDelta = u[6].xy - p;
-  float ptrDist = length(ptrDelta);
-  float ptrProx = 1.0 - smoothstep(0.0, max(u[3].z * 1.4, 220.0 * px), ptrDist);
-  vec3 Hc = normalize(vec3(clamp(ptrDelta / (190.0 * px), vec2(-0.9), vec2(0.9)), 0.65) + V);
-  float specPtr = pow(max(dot(N, Hc), 0.0), 48.0) * ptrProx * 0.36;
-
-  vec3 specTint = isDark ? vec3(0.80, 0.88, 1.0) : vec3(1.0);
-  float rim = exp(-inside / (1.05 * px));
-  float a = dot(n, l);
-  float lit = a > 0.0 ? a * a : 0.6 * a * a;
-  float rimStrength = isDark ? 0.26 : 0.36;
-  col += specTint * (u[6].w * (specBase + specPtr) + rim * (0.10 + 0.28 * lit) * rimStrength) * progress;
-
-  float edgeHair = exp(-pow(abs(d), 2.0) / (0.65 * px * px));
-  vec3 edgeCol = isDark ? vec3(0.46, 0.55, 0.72) : vec3(0.58, 0.64, 0.74);
-  col = mix(col, edgeCol, edgeHair * (isDark ? 0.22 : 0.16) * progress);
+  float edgeHair = exp(-pow(abs(d), 2.0) / (0.6 * px * px));
+  vec3 edgeCol = isDark ? vec3(0.68, 0.76, 0.90) : vec3(0.32, 0.38, 0.48);
+  col = mix(col, edgeCol, edgeHair * (isDark ? 0.18 : 0.16) * progress);
 
   float outAlpha = bodyMask + shadowAlpha * (1.0 - bodyMask);
   vec3 outRgb = col * bodyMask + shadowRgb * shadowAlpha * (1.0 - bodyMask);

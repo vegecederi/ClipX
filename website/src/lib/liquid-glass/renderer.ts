@@ -547,7 +547,7 @@ export class LiquidGlassRenderer {
       this.lastPrepSceneW !== sceneW ||
       this.lastPrepSceneH !== sceneH;
 
-    const softBlurPx = Math.max(GLOBAL_OPTICS.softBlurPx * dpr, dpr * 0.75);
+    const softBlurPx = GLOBAL_OPTICS.softBlurPx * dpr;
     const heavyBlurPx = GLOBAL_OPTICS.heavyBlurPx * dpr;
 
     if (needsBackdropPasses) {

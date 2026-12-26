@@ -78,22 +78,15 @@ html.lg-gpu [data-lg-surface]:focus-visible {
    -------------------------------------------------------------------------- */
 
 html.lg-fallback .site-header[data-scrolled='true'] .navbar {
-  background-color: rgba(248, 250, 255, 0.48);
-  border-color: rgba(255, 255, 255, 0.72);
-  box-shadow:
-    0 5px 14px rgba(23, 29, 39, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.54),
-    0 0 0 0.5px rgba(120, 134, 160, 0.22);
+  background-color: rgba(248, 250, 255, 0.34);
+  border-color: rgba(50, 62, 82, 0.12);
+  box-shadow: none;
 }
 
 html.lg-fallback[data-theme='dark'] .site-header[data-scrolled='true'] .navbar {
-  background-color: rgba(20, 24, 32, 0.52);
-  border-color: rgba(185, 208, 255, 0.22);
-  box-shadow:
-    0 6px 18px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(205, 224, 255, 0.24),
-    inset 0 -1px 0 rgba(185, 208, 255, 0.14);
+  background-color: rgba(20, 24, 32, 0.38);
+  border-color: rgba(185, 208, 255, 0.16);
+  box-shadow: none;
 }
 
 html.lg-fallback .download-menu,
