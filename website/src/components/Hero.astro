@@ -1,0 +1,164 @@
+---
+import Icons from './Icons.astro';
+import PreviewShowcase from './PreviewShowcase.astro';
+import TypewriterText from './TypewriterText.astro';
+import { LATEST_RELEASE_URL, REPO_URL, SITE_TAGLINE, withBase } from '../lib/site';
+---
+
+<section class="hero" aria-labelledby="hero-title" data-hero-section>
+  <div class="container">
+    <div class="hero-grid">
+      <div class="hero-copy">
+        <a
+          class="version-pill hero-enter hero-enter--pill"
+          href={withBase('/download/')}
+          data-release-pill
+          aria-label="Latest stable ClipX release"
+        >
+          <span class="version-dot" aria-hidden="true"></span>
+          <span data-release-pill-text>Latest release · Stable</span>
+        </a>
+
+        <TypewriterText as="h1" id="hero-title" class="hero-title" slotKey="title">
+          ClipX
+        </TypewriterText>
+
+        <TypewriterText as="p" class="hero-subtitle" slotKey="subtitle">
+          {SITE_TAGLINE}
+        </TypewriterText>
+
+        <ul class="hero-bullets" role="list">
+          <li class="hero-bullet hero-enter hero-enter--bullet-1">
+            <Icons name="check" size={18} />
+            <span>YouTube, X (Twitter), Instagram and more</span>
+          </li>
+          <li class="hero-bullet hero-enter hero-enter--bullet-2">
+            <Icons name="check" size={18} />
+            <span>Smart and batch downloads</span>
+          </li>
+          <li class="hero-bullet hero-enter hero-enter--bullet-3">
+            <Icons name="check" size={18} />
+            <span>Converter, compressor and tools</span>
+          </li>
+        </ul>
+
+        <div class="hero-actions hero-enter hero-enter--actions">
+          <div class="download-split" data-download-split>
+            <a
+              class="download-primary"
+              href={LATEST_RELEASE_URL}
+              data-primary-download-link
+            >
+              <Icons name="download" size={19} />
+              <span data-primary-download-label>Download ClipX</span>
+            </a>
+
+            <button
+              type="button"
+              class="download-chevron"
+              data-download-menu-trigger
+              aria-label="Choose download platform"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="hero-download-menu"
+            >
+              <Icons name="chevron-down" size={18} />
+            </button>
+
+            <div
+              id="hero-download-menu"
+              class="download-menu"
+              role="menu"
+              aria-label="Available platforms"
+              data-download-menu
+              data-lg-surface="menu"
+              hidden
+            >
+              <a
+                class="download-menu-item"
+                role="menuitem"
+                href={LATEST_RELEASE_URL}
+                data-menu-asset="linux"
+              >
+                <span class="download-menu-icon">
+                  <Icons name="linux" size={18} />
+                </span>
+                <span class="download-menu-body">
+                  <span class="download-menu-title">
+                    <span>Linux</span>
+                    <span class="download-menu-badge" data-recommended-tag="linux" hidden>
+                      Detected
+                    </span>
+                  </span>
+                  <span class="download-menu-meta" data-menu-asset-meta="linux">
+                    x86_64 AppImage
+                  </span>
+                </span>
+              </a>
+
+              <a
+                class="download-menu-item"
+                role="menuitem"
+                href={LATEST_RELEASE_URL}
+                data-menu-asset="windows"
+              >
+                <span class="download-menu-icon">
+                  <Icons name="windows" size={16} />
+                </span>
+                <span class="download-menu-body">
+                  <span class="download-menu-title">
+                    <span>Windows</span>
+                    <span class="download-menu-badge" data-recommended-tag="windows" hidden>
+                      Detected
+                    </span>
+                  </span>
+                  <span class="download-menu-meta" data-menu-asset-meta="windows">
+                    x86_64 Installer (.exe)
+                  </span>
+                </span>
+              </a>
+
+              <div class="download-menu-divider" role="separator"></div>
+
+              <a
+                class="download-menu-footer-link"
+                role="menuitem"
+                href={withBase('/download/')}
+              >
+                <span>All downloads &amp; checksums</span>
+                <Icons name="arrow-right" size={14} />
+              </a>
+            </div>
+          </div>
+
+          <a
+            class="btn-secondary"
+            href={REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-lg-surface="button"
+          >
+            <Icons name="github" size={20} />
+            <span>View on GitHub</span>
+          </a>
+        </div>
+
+        <div class="hero-meta hero-enter hero-enter--meta" aria-label="Supported platforms and license">
+          <span class="hero-meta-item">
+            <Icons name="windows" size={15} />
+            <span>Windows</span>
+          </span>
+          <span class="hero-meta-sep" aria-hidden="true"></span>
+          <span class="hero-meta-item">
+            <Icons name="linux" size={16} />
+            <span>Linux</span>
+          </span>
+          <span class="hero-meta-sep hero-meta-sep--license" aria-hidden="true"></span>
+          <span class="hero-meta-item hero-meta-item--license">Open Source · MIT License</span>
+        </div>
+      </div>
+
+      <PreviewShowcase />
+    </div>
+  </div>
+</section>

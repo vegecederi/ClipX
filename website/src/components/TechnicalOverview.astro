@@ -1,0 +1,97 @@
+---
+import Icons from './Icons.astro';
+import TechIcons from './TechIcons.astro';
+import { loadRepoLanguages } from '../lib/languages';
+
+const languages = await loadRepoLanguages();
+
+interface TechItem {
+  name: string;
+  role: string;
+  brand?: 'rust' | 'sqlite' | 'ffmpeg';
+  icon?: 'monitor' | 'download' | 'globe';
+}
+
+const stack: TechItem[] = [
+  { name: 'Rust', role: 'Core application.', brand: 'rust' },
+  { name: 'GPUI', role: 'GPU-accelerated user interface.', icon: 'monitor' },
+  { name: 'yt-dlp', role: 'Media downloading engine.', icon: 'download' },
+  { name: 'FFmpeg', role: 'Media processing, conversion and compression.', brand: 'ffmpeg' },
+  { name: 'SQLite', role: 'Local data persistence.', brand: 'sqlite' },
+  { name: 'Fluent', role: 'Localization and internationalization.', icon: 'globe' },
+];
+---
+
+<section class="tech-section" aria-labelledby="tech-title" data-tech-section>
+  <div class="container">
+    <div class="tech-header">
+      <div class="tech-intro">
+        <div class="tech-rust-lead">
+          <span class="tech-rust-badge" aria-hidden="true">
+            <TechIcons name="rust" size={34} />
+          </span>
+          <h2 id="tech-title" class="tech-title">Built with Rust.</h2>
+        </div>
+        <p class="tech-subtitle">
+          ClipX is engineered as a native Rust workspace focused on memory safety,
+          predictable performance, and low resource overhead across Windows and Linux.
+        </p>
+      </div>
+
+      {languages.length > 0 && (
+        <div class="lang-breakdown" aria-label="Repository language breakdown">
+          <div class="lang-header">
+            <span class="lang-heading">Repository languages</span>
+            <span class="lang-primary-note">{languages[0].name} · {languages[0].label}</span>
+          </div>
+
+          <div class="lang-bar" role="list" aria-label="Language distribution">
+            {languages.map((lang) => (
+              <span
+                class="lang-segment"
+                role="listitem"
+                tabindex="0"
+                style={`width: ${Math.max(lang.percentage, 0.35).toFixed(3)}%; background-color: ${lang.color};`}
+                aria-label={`${lang.name}: ${lang.label}`}
+                title={`${lang.name} ${lang.label}`}
+                data-tooltip={`${lang.name} ${lang.label}`}
+              />
+            ))}
+          </div>
+
+          <ul class="lang-legend" role="list">
+            {languages.map((lang) => (
+              <li class:list={['lang-legend-item', lang.isPrimary && 'lang-legend-item--primary']}>
+                <span class="lang-dot" style={`background-color: ${lang.color};`} aria-hidden="true"></span>
+                <span class="lang-name">{lang.name}</span>
+                <span class="lang-pct">{lang.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+
+    <div class="tech-stack" role="list" aria-label="Technology stack">
+      {stack.map((item, index) => (
+        <div class="tech-item" role="listitem" style={`--tech-delay: ${index * 60}ms;`}>
+          <span class="tech-item-icon" aria-hidden="true">
+            {item.brand ? (
+              <TechIcons name={item.brand} size={24} />
+            ) : (
+              item.icon && <Icons name={item.icon} size={23} />
+            )}
+          </span>
+          <div class="tech-item-body">
+            <h3 class="tech-item-name">{item.name}</h3>
+            <p class="tech-item-role">{item.role}</p>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>
+
+<script>
+  import '../scripts/reveal';
+</script>

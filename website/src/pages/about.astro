@@ -1,0 +1,150 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Icons from '../components/Icons.astro';
+import TypewriterText from '../components/TypewriterText.astro';
+import {
+  DOCS_URL,
+  ISSUES_URL,
+  LICENSE_URL,
+  RELEASES_URL,
+  REPO_URL,
+  RUSTYARD_URL,
+  SECURITY_DOC_URL,
+  SITE_TAGLINE,
+  SITE_TITLE,
+  THIRD_PARTY_URL,
+  withBase,
+} from '../lib/site';
+
+const stackRows = [
+  { name: 'Application', detail: 'Rust (edition 2024), Tokio, SQLite (rusqlite)' },
+  { name: 'Interface', detail: 'GPUI & gpui-component' },
+  { name: 'Media pipeline', detail: 'yt-dlp, yt-dlp-ejs, FFmpeg, FFprobe, and Deno' },
+  { name: 'Security & updates', detail: 'rPGP OpenPGP verification, SHA-256 manifests, CycloneDX SBOMs' },
+  { name: 'Localization', detail: 'Project Fluent (en-US, pt-BR)' },
+  { name: 'Typography & icons', detail: 'JetBrains Mono, Adwaita Mono, Noto Sans, Inter, and Lucide Icons' },
+];
+
+const platformRows = [
+  { name: 'Windows', detail: 'Windows 10/11 — x86_64 installer (.exe)' },
+  { name: 'Linux', detail: 'x86_64 AppImage (built on Ubuntu 24.04 / glibc 2.39+)' },
+  { name: 'Unsupported', detail: 'macOS and ARM64 builds are not currently supported' },
+];
+
+const resourceLinks = [
+  { label: 'Download', href: withBase('/download/'), external: false },
+  { label: 'GitHub Repository', href: REPO_URL, external: true },
+  { label: 'Documentation', href: DOCS_URL, external: true },
+  { label: 'Changelog & Releases', href: RELEASES_URL, external: true },
+  { label: 'Issues & Roadmap', href: ISSUES_URL, external: true },
+  { label: 'Release Security', href: SECURITY_DOC_URL, external: true },
+  { label: 'Third-party Notices', href: THIRD_PARTY_URL, external: true },
+  { label: 'Rustyard Listing', href: RUSTYARD_URL, external: true },
+];
+---
+
+<BaseLayout
+  title={`About ${SITE_TITLE}`}
+  description="About ClipX — purpose, open-source philosophy, technology stack, supported platforms, and MIT License."
+  activePage="about"
+>
+  <article class="container about-page" aria-labelledby="about-title">
+    <header class="about-hero" data-tw-group data-tw-title-delay="26" data-tw-subtitle-delay="7">
+      <div class="about-brand">
+        <img
+          src={withBase('/assets/clipx.svg')}
+          alt="ClipX logo"
+          width="44"
+          height="44"
+          class="about-logo"
+        />
+        <TypewriterText as="h1" id="about-title" class="about-title" slotKey="title">
+          About ClipX
+        </TypewriterText>
+      </div>
+      <TypewriterText as="p" class="about-lead" slotKey="subtitle">
+        {SITE_TAGLINE} ClipX is a lightweight desktop media download manager built around
+        reusable profiles, batch downloads, local conversion, compression, and clear storage tracking.
+      </TypewriterText>
+    </header>
+
+    <section class="about-section" aria-labelledby="about-philosophy">
+      <h2 id="about-philosophy" class="about-section-title">Open-source philosophy</h2>
+      <div class="about-section-body">
+        <p>
+          Free forever — no subscriptions and no paywalls. ClipX is developed openly so anyone
+          can inspect how downloads, updates, and bundled media tools are fetched, verified, and run.
+        </p>
+        <p>
+          Official releases bundle <code>yt-dlp</code>, <code>FFmpeg</code>, <code>FFprobe</code>,
+          and <code>Deno</code> with pinned versions, SHA-256 checksums (<code>SHA256SUMS.txt</code>),
+          CycloneDX SBOMs (<code>*.cdx.json</code>), and GitHub Actions Sigstore provenance attestations.
+          The built-in auto-updater verifies checksums and provenance before applying updates.
+        </p>
+      </div>
+    </section>
+
+    <section class="about-section" aria-labelledby="about-stack">
+      <h2 id="about-stack" class="about-section-title">Technology stack</h2>
+      <div class="about-section-body">
+        <dl class="about-kv-list">
+          {stackRows.map((row) => (
+            <div class="about-kv-row">
+              <dt>{row.name}</dt>
+              <dd>{row.detail}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+
+    <section class="about-section" aria-labelledby="about-platforms">
+      <h2 id="about-platforms" class="about-section-title">Supported platforms</h2>
+      <div class="about-section-body">
+        <dl class="about-kv-list">
+          {platformRows.map((row) => (
+            <div class="about-kv-row">
+              <dt>{row.name}</dt>
+              <dd>{row.detail}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+
+    <section class="about-section" aria-labelledby="about-license">
+      <h2 id="about-license" class="about-section-title">License</h2>
+      <div class="about-section-body">
+        <p>
+          ClipX is released under the{' '}
+          <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">MIT License</a>.
+          Copyright (c) 2026 vegecederi and ClipX contributors.
+        </p>
+        <p>
+          Bundled external tools and open-source crates keep their respective licenses; see{' '}
+          <a href={THIRD_PARTY_URL} target="_blank" rel="noopener noreferrer">THIRD_PARTY_LICENSES.txt</a>
+          {' '}for complete attribution notices.
+        </p>
+      </div>
+    </section>
+
+    <section class="about-section" aria-labelledby="about-resources">
+      <h2 id="about-resources" class="about-section-title">Project resources</h2>
+      <div class="about-section-body">
+        <div class="about-links-grid">
+          {resourceLinks.map((item) => (
+            <a
+              class="about-text-link"
+              href={item.href}
+              target={item.external ? '_blank' : undefined}
+              rel={item.external ? 'noopener noreferrer' : undefined}
+            >
+              <span>{item.label}</span>
+              {item.external && <Icons name="external-link" size={13} />}
+            </a>
+          ))}
+        </div>
+      </div>
+    </section>
+  </article>
+</BaseLayout>

@@ -1,0 +1,231 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Icons from '../components/Icons.astro';
+import TypewriterText from '../components/TypewriterText.astro';
+import {
+  LATEST_RELEASE_URL,
+  RELEASES_URL,
+  RUSTYARD_URL,
+  SECURITY_DOC_URL,
+  SITE_TITLE,
+} from '../lib/site';
+---
+
+<BaseLayout
+  title={`Download ${SITE_TITLE}`}
+  description="Download the latest official ClipX installer for Windows (x86_64) or AppImage for Linux (x86_64) with SHA-256 checksums and SBOMs."
+  activePage="download"
+>
+  <section class="container" aria-labelledby="download-title">
+    <div class="page-header" data-tw-group data-tw-title-delay="26" data-tw-subtitle-delay="7">
+      <TypewriterText as="h1" id="download-title" class="page-title" slotKey="title">
+        Download ClipX
+      </TypewriterText>
+      <TypewriterText as="p" class="page-subtitle" slotKey="subtitle">
+        Official releases bundle <code>yt-dlp</code>, <code>FFmpeg</code>, <code>FFprobe</code>,
+        and <code>Deno</code> so ClipX works out of the box. Free and open source under the MIT License.
+      </TypewriterText>
+    </div>
+
+    <div class="release-status-bar" aria-live="polite">
+      <div class="release-status-group">
+        <span>
+          Latest stable:{' '}
+          <strong class="release-status-strong" data-dl-version>Checking GitHub…</strong>
+        </span>
+        <span data-dl-date></span>
+      </div>
+      <div class="release-status-group">
+        <a
+          class="release-status-link"
+          href={LATEST_RELEASE_URL}
+          data-dl-release-link
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          View release on GitHub
+        </a>
+        <a
+          class="release-status-link"
+          href={RELEASES_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          All releases
+        </a>
+      </div>
+    </div>
+
+    <div class="release-notice" data-dl-notice role="status" hidden></div>
+
+    <div class="platform-grid">
+      <article class="platform-card" data-platform-card="linux">
+        <div class="platform-card-head">
+          <div class="platform-card-title-wrap">
+            <span class="platform-card-icon" aria-hidden="true">
+              <Icons name="linux" size={24} />
+            </span>
+            <div>
+              <h2 class="platform-card-title">Linux</h2>
+              <p class="platform-card-arch">x86_64 · AppImage (Ubuntu 24.04 / glibc 2.39+)</p>
+            </div>
+          </div>
+          <span class="recommended-badge" data-recommended-badge="linux" hidden>Recommended</span>
+        </div>
+
+        <dl class="platform-card-meta">
+          <div class="platform-meta-row">
+            <dt>Package</dt>
+            <dd class="platform-meta-value" data-dl-asset-name="linux">.AppImage (from latest release)</dd>
+          </div>
+          <div class="platform-meta-row">
+            <dt>Size</dt>
+            <dd class="platform-meta-value" data-dl-asset-size="linux">—</dd>
+          </div>
+        </dl>
+
+        <div class="platform-card-actions">
+          <a
+            class="btn-primary-solid"
+            href={LATEST_RELEASE_URL}
+            data-dl-asset-link="linux"
+          >
+            <Icons name="download" size={17} />
+            <span data-dl-asset-btn="linux">Download AppImage</span>
+          </a>
+          <a
+            class="btn-ghost"
+            href={RELEASES_URL}
+            data-dl-sbom-link="linux"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            SBOM (.cdx.json)
+          </a>
+        </div>
+      </article>
+
+      <article class="platform-card" data-platform-card="windows">
+        <div class="platform-card-head">
+          <div class="platform-card-title-wrap">
+            <span class="platform-card-icon" aria-hidden="true">
+              <Icons name="windows" size={22} />
+            </span>
+            <div>
+              <h2 class="platform-card-title">Windows</h2>
+              <p class="platform-card-arch">Windows 10/11 · x86_64 Installer</p>
+            </div>
+          </div>
+          <span class="recommended-badge" data-recommended-badge="windows" hidden>Recommended</span>
+        </div>
+
+        <dl class="platform-card-meta">
+          <div class="platform-meta-row">
+            <dt>Package</dt>
+            <dd class="platform-meta-value" data-dl-asset-name="windows">.exe installer (from latest release)</dd>
+          </div>
+          <div class="platform-meta-row">
+            <dt>Size</dt>
+            <dd class="platform-meta-value" data-dl-asset-size="windows">—</dd>
+          </div>
+        </dl>
+
+        <div class="platform-card-actions">
+          <a
+            class="btn-primary-solid"
+            href={LATEST_RELEASE_URL}
+            data-dl-asset-link="windows"
+          >
+            <Icons name="download" size={17} />
+            <span data-dl-asset-btn="windows">Download Installer</span>
+          </a>
+          <a
+            class="btn-ghost"
+            href={RELEASES_URL}
+            data-dl-sbom-link="windows"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            SBOM (.cdx.json)
+          </a>
+        </div>
+      </article>
+    </div>
+
+    <div class="download-details-grid">
+      <section class="info-panel" aria-labelledby="install-linux-title">
+        <h2 id="install-linux-title" class="info-panel-title">Linux quick start</h2>
+        <ol class="step-list">
+          <li>Download the <code>linux-x86_64.AppImage</code> file from the latest release.</li>
+          <li>Mark the file executable and run it from your terminal or file manager.</li>
+        </ol>
+        <div class="code-block">
+          <pre><code>chmod +x ClipX-*-linux-x86_64.AppImage
+./ClipX-*-linux-x86_64.AppImage</code></pre>
+          <button
+            type="button"
+            class="copy-btn"
+            data-copy-text="chmod +x ClipX-*-linux-x86_64.AppImage&#10;./ClipX-*-linux-x86_64.AppImage"
+          >
+            <Icons name="copy" size={13} />
+            <span>Copy</span>
+          </button>
+        </div>
+        <p class="info-panel-text">
+          Or install via{' '}
+          <a href={RUSTYARD_URL} target="_blank" rel="noopener noreferrer">Rustyard</a>:
+          <code>rustyard install clipx</code>
+        </p>
+      </section>
+
+      <section class="info-panel" aria-labelledby="install-windows-title">
+        <h2 id="install-windows-title" class="info-panel-title">Windows quick start</h2>
+        <ol class="step-list">
+          <li>Download the <code>windows-x64-setup.exe</code> installer from the latest release.</li>
+          <li>Run the installer and follow the setup steps.</li>
+          <li>Open ClipX from the Start menu or desktop shortcut.</li>
+        </ol>
+        <p class="info-panel-text">
+          Officially supported platforms are Windows 10/11 (<code>x86_64</code>) and Linux
+          (<code>x86_64</code>). macOS and <code>ARM64</code> builds are not currently supported.
+        </p>
+      </section>
+
+      <section class="info-panel info-panel--wide" aria-labelledby="integrity-title">
+        <h2 id="integrity-title" class="info-panel-title">Integrity &amp; verification</h2>
+        <p class="info-panel-text">
+          Official releases include SHA-256 checksums (<code>SHA256SUMS.txt</code>), CycloneDX SBOMs
+          (<code>*.cdx.json</code>), and GitHub Actions Sigstore provenance attestations.
+          The built-in auto-updater verifies checksums and provenance before applying updates.
+        </p>
+        <div class="integrity-links">
+          <a
+            class="integrity-link"
+            href={LATEST_RELEASE_URL}
+            data-dl-checksums-link
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Icons name="shield-check" size={15} />
+            <span data-dl-checksums-label>SHA256SUMS.txt (Latest release)</span>
+          </a>
+          <a
+            class="integrity-link"
+            href={SECURITY_DOC_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Icons name="external-link" size={14} />
+            <span>Release security &amp; verification guide</span>
+          </a>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <script>
+    import '../scripts/copy';
+  </script>
+</BaseLayout>

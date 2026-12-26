@@ -1,0 +1,122 @@
+---
+import Icons from './Icons.astro';
+import { getNavItems, REPO_STARS_URL, REPO_URL, withBase } from '../lib/site';
+
+export interface Props {
+  activePage: 'home' | 'download' | 'features' | 'about' | 'credits';
+}
+
+const { activePage } = Astro.props;
+const navItems = getNavItems();
+---
+
+<header class="site-header" data-site-header data-scrolled="false">
+  <div class="header-shell">
+    <nav class="navbar" aria-label="Primary navigation" data-lg-surface="dock">
+      <a class="brand" href={withBase('/')} aria-label="ClipX home">
+        <img
+          src={withBase('/assets/simple.svg')}
+          alt=""
+          width="22"
+          height="22"
+          class="brand-mark"
+        />
+        <span>ClipX</span>
+      </a>
+
+      <ul class="nav-links" role="list">
+        {navItems.map((item) => {
+          const isActive = item.id === activePage;
+          return (
+            <li>
+              <a
+                class="nav-link"
+                href={item.href}
+                aria-current={isActive ? 'page' : undefined}
+                target={item.external ? '_blank' : undefined}
+                rel={item.external ? 'noopener noreferrer' : undefined}
+                title={item.externalLabel}
+              >
+                {item.label}
+                {item.external && (
+                  <span class="sr-only"> (opens on GitHub in a new tab)</span>
+                )}
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div class="nav-actions">
+        <button
+          type="button"
+          class="icon-btn theme-trigger"
+          data-theme-toggle
+          aria-label="Switch theme"
+          title="Switch theme"
+        >
+          <Icons name="sun" size={18} class="theme-icon theme-icon--light" />
+          <Icons name="moon" size={18} class="theme-icon theme-icon--dark" />
+        </button>
+
+        <a
+          class="icon-btn"
+          href={REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="ClipX repository on GitHub"
+          title="GitHub repository"
+        >
+          <Icons name="github" size={21} />
+        </a>
+
+        <a
+          class="star-btn"
+          href={REPO_STARS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Star ClipX on GitHub"
+          data-github-stars-link
+        >
+          <Icons name="star" size={15} />
+          <span class="star-count" data-github-stars>—</span>
+        </a>
+
+        <button
+          type="button"
+          class="icon-btn mobile-toggle"
+          data-mobile-toggle
+          aria-label="Toggle navigation menu"
+          aria-expanded="false"
+          aria-controls="mobile-drawer"
+        >
+          <Icons name="menu" size={20} class="mobile-icon-open" />
+          <Icons name="close" size={20} class="mobile-icon-close" />
+        </button>
+      </div>
+
+      <div id="mobile-drawer" class="mobile-drawer" data-mobile-drawer data-lg-surface="menu" hidden>
+        <ul class="mobile-nav-list" role="list">
+          {navItems.map((item) => {
+            const isActive = item.id === activePage;
+            return (
+              <li>
+                <a
+                  class="mobile-nav-link"
+                  href={item.href}
+                  aria-current={isActive ? 'page' : undefined}
+                  target={item.external ? '_blank' : undefined}
+                  rel={item.external ? 'noopener noreferrer' : undefined}
+                >
+                  <span>{item.label}</span>
+                  {item.external && <Icons name="external-link" size={14} />}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </nav>
+  </div>
+</header>
+

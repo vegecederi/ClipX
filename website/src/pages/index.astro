@@ -1,0 +1,27 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Hero from '../components/Hero.astro';
+import TechnicalOverview from '../components/TechnicalOverview.astro';
+import Icons from '../components/Icons.astro';
+import { SITE_DESCRIPTION, SITE_TITLE } from '../lib/site';
+---
+
+<BaseLayout title={`${SITE_TITLE} — Download, convert and compress media`} description={SITE_DESCRIPTION} activePage="home">
+  <Hero />
+  <TechnicalOverview />
+
+  <button
+    type="button"
+    class="scroll-bottom-btn"
+    data-scroll-bottom
+    data-hidden="false"
+    aria-label="Scroll to bottom"
+    title="Scroll to bottom"
+  >
+    <Icons name="chevron-down" size={18} />
+  </button>
+
+  <script>
+    import '../scripts/scroll-bottom';
+  </script>
+</BaseLayout>

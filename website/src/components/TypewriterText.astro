@@ -1,0 +1,15 @@
+---
+export interface Props {
+  as: 'h1' | 'p';
+  id?: string;
+  class?: string;
+  slotKey: 'title' | 'subtitle';
+}
+
+const { as: Tag, id, class: className, slotKey } = Astro.props;
+---
+
+<Tag id={id} class:list={[className, 'tw-block']} data-tw-block={slotKey}>
+  <span class="tw-reserve" data-tw-source><slot /></span>
+  <span class="tw-live" aria-hidden="true" data-tw-live></span>
+</Tag>

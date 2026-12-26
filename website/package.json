@@ -1,0 +1,25 @@
+{
+  "name": "clipx-website",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Official static website for ClipX",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check",
+    "verify": "astro check && astro build"
+  },
+  "dependencies": {
+    "astro": "6.4.8"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "typescript": "5.9.3"
+  }
+}

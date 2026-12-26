@@ -1,0 +1,155 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Icons from '../components/Icons.astro';
+import TypewriterText from '../components/TypewriterText.astro';
+import { SITE_TITLE } from '../lib/site';
+
+interface FeatureEntry {
+  icon: 'download' | 'layers' | 'arrow-left-right' | 'database' | 'monitor' | 'sun' | 'shield-check' | 'check';
+  title: string;
+  description: string;
+}
+
+interface FeatureCategory {
+  id: string;
+  label: string;
+  items: FeatureEntry[];
+}
+
+const categories: FeatureCategory[] = [
+  {
+    id: 'cat-downloads',
+    label: 'Downloads',
+    items: [
+      {
+        icon: 'download',
+        title: 'Smart Download',
+        description:
+          'Paste a link, pick a reusable profile, and let ClipX automatically select the best format and route the file to your destination.',
+      },
+      {
+        icon: 'check',
+        title: 'Custom Download',
+        description:
+          'Choose format, quality, subtitles, playlist items, and output folder individually before starting each download.',
+      },
+      {
+        icon: 'layers',
+        title: 'Batch Download',
+        description:
+          'Paste multiple URLs (one per line), apply global or per-item options, and run concurrent transfers from a single operation.',
+      },
+      {
+        icon: 'database',
+        title: 'Download Manager & History',
+        description:
+          'Track active downloads, priorities, completed files, and history with instant search and keyboard navigation.',
+      },
+    ],
+  },
+  {
+    id: 'cat-organization',
+    label: 'Organization & Storage',
+    items: [
+      {
+        icon: 'layers',
+        title: 'Profiles',
+        description:
+          'Create reusable presets defining preferred formats, quality settings, and custom destination folders per media type.',
+      },
+      {
+        icon: 'database',
+        title: 'Storage Management',
+        description:
+          'Monitor available disk space and deduplicated ClipX managed storage usage across configured folders and volumes.',
+      },
+    ],
+  },
+  {
+    id: 'cat-tools',
+    label: 'Media Tools',
+    items: [
+      {
+        icon: 'arrow-left-right',
+        title: 'Media Converter',
+        description:
+          'Convert local audio and video files into different formats using the bundled FFmpeg and FFprobe pipeline.',
+      },
+      {
+        icon: 'arrow-left-right',
+        title: 'Media Compressor',
+        description:
+          'Reduce the size of local media files with configurable output quality directly inside ClipX.',
+      },
+      {
+        icon: 'monitor',
+        title: 'Integrated Terminal',
+        description:
+          'Inspect live yt-dlp and FFmpeg session output, filter logs by source or query, and copy diagnostic lines when troubleshooting.',
+      },
+    ],
+  },
+  {
+    id: 'cat-desktop',
+    label: 'Desktop & Security',
+    items: [
+      {
+        icon: 'sun',
+        title: 'Personalization & Localization',
+        description:
+          'Built-in Light and Dark themes, custom colors, selectable interface fonts, and en-US / pt-BR localization via Project Fluent.',
+      },
+      {
+        icon: 'check',
+        title: 'Desktop Integration',
+        description:
+          'Native notifications, system tray integration, clipboard detection, and keyboard shortcuts (Ctrl+N, Ctrl+B, Ctrl+F, Ctrl+,).',
+      },
+      {
+        icon: 'shield-check',
+        title: 'Verified Auto-Updater',
+        description:
+          'Verifies SHA-256 checksums (SHA256SUMS.txt), CycloneDX SBOMs, and Sigstore provenance attestations before applying updates.',
+      },
+    ],
+  },
+];
+---
+
+<BaseLayout
+  title={`Features — ${SITE_TITLE}`}
+  description="Explore ClipX features: Smart, Custom, and Batch downloads, reusable profiles, Media Converter, Compressor, Storage Management, and Integrated Terminal."
+  activePage="features"
+>
+  <article class="container about-page" aria-labelledby="features-title">
+    <header class="about-hero" data-tw-group data-tw-title-delay="26" data-tw-subtitle-delay="7">
+      <TypewriterText as="h1" id="features-title" class="about-title" slotKey="title">
+        Features
+      </TypewriterText>
+      <TypewriterText as="p" class="about-lead" slotKey="subtitle">
+        Everything built into ClipX to download, organize, convert, and compress media locally on Windows and Linux.
+      </TypewriterText>
+    </header>
+
+    {categories.map((cat) => (
+      <section class="about-section" aria-labelledby={cat.id}>
+        <h2 id={cat.id} class="about-section-title">{cat.label}</h2>
+        <div class="about-section-body">
+          <ul class="features-list" role="list">
+            {cat.items.map((item) => (
+              <li class="feature-row">
+                <span class="feature-row-icon" aria-hidden="true">
+                  <Icons name={item.icon} size={18} />
+                </span>
+                <div class="feature-row-body">
+                  <h3 class="feature-row-title">{item.title}</h3>
+                  <p class="feature-row-desc">{item.description}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+    ))}
+  </article>
+</BaseLayout>

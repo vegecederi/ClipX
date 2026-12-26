@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.astro/
+wasm/liquid-glass/target/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db

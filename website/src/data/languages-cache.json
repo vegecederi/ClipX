@@ -1,0 +1,11 @@
+{
+  "fetchedAt": "2026-12-26T16:52:00.992Z",
+  "source": "https://api.github.com/repos/vegecederi/ClipX/languages",
+  "languages": {
+    "Rust": 1914217,
+    "Fluent": 89035,
+    "Python": 45649,
+    "Shell": 16466,
+    "Inno Setup": 2207
+  }
+}

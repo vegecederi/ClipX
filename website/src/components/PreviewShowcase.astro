@@ -1,0 +1,66 @@
+---
+import { PREVIEW_THEMES } from '../lib/themes';
+import { withBase } from '../lib/site';
+---
+
+<div class="hero-media">
+  <div class="preview-showcase" data-preview-showcase>
+    <div class="preview-stage" data-preview-stage>
+      <div class="preview-tilt" data-preview-tilt>
+        <div class="preview-shadow-plane" aria-hidden="true"></div>
+        <div class="preview-layers" data-preview-layers>
+          {PREVIEW_THEMES.map((theme, index) => (
+            <img
+              src={withBase(theme.imagePath)}
+              alt={theme.alt}
+              width="1080"
+              height="690"
+              class="preview-img"
+              data-theme-id={theme.id}
+              data-active={index === 0 ? 'true' : 'false'}
+              loading="eager"
+              decoding="async"
+              fetchpriority="high"
+              draggable="false"
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+
+    <div
+      class="theme-showcase-bar"
+      role="radiogroup"
+      aria-label="ClipX preview theme"
+      data-preview-controls
+    >
+      {PREVIEW_THEMES.map((theme, index) => (
+        <button
+          type="button"
+          class="theme-thumb"
+          role="radio"
+          aria-checked={index === 0 ? 'true' : 'false'}
+          data-preview-select={theme.id}
+          data-stagger={index}
+          data-lg-surface="pill"
+          tabindex={index === 0 ? 0 : -1}
+        >
+          <span class="theme-thumb-frame" aria-hidden="true">
+            <img
+              src={withBase(theme.imagePath)}
+              alt=""
+              width="1080"
+              height="690"
+              class="theme-thumb-img"
+              loading="eager"
+              decoding="async"
+              draggable="false"
+            />
+          </span>
+          <span class="theme-thumb-label">{theme.label}</span>
+          <span class="theme-thumb-dot" aria-hidden="true"></span>
+        </button>
+      ))}
+    </div>
+  </div>
+</div>

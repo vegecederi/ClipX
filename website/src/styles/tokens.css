@@ -1,0 +1,139 @@
+:root {
+  /* Typography */
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', 'Courier New', monospace;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 14px;
+  --radius-pill: 999px;
+
+  /* Layout */
+  --container-max: 1380px;
+  --container-pad: clamp(1rem, 2.2vw, 2rem);
+  --nav-height: 60px;
+  --dock-max-width: 860px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
+  --duration-base: 200ms;
+
+  /* Default (Light) tokens matching ClipX official identity & visual reference */
+  color-scheme: light;
+  --bg: #f9fafd;
+  --surface: #ffffff;
+  --surface-nav: #fcfdff;
+  --surface-subtle: #f0f3f9;
+  --surface-hover: #e6ebf5;
+  --surface-active: #e2eafc;
+
+  --text: #171d27;
+  --text-secondary: #474f5d;
+  --text-muted: #5c6472;
+
+  --border: #e2e5ec;
+  --border-subtle: #e9ecf2;
+  --border-strong: #d0d6e2;
+
+  --accent: #355ece;
+  --accent-hover: #2b4fb3;
+  --accent-active: #234196;
+  --accent-ink: #ffffff;
+  --accent-dot: #3b66dc;
+  --accent-soft: #e2eafc;
+  --accent-soft-border: #d8e2fa;
+  --accent-soft-text: #2a52bd;
+
+  --pill-bg: #eff3fe;
+  --pill-border: #e2e9fb;
+  --pill-text: #3d4654;
+
+  --icon-box-bg: #edf2fc;
+  --icon-box-fg: #455066;
+
+  --logo-filter: brightness(0) opacity(0.92);
+
+  --ok: #137555;
+  --ok-soft: #e6f4ef;
+  --warn: #9a6209;
+  --warn-soft: #fdf4e3;
+
+  --shadow-nav: 0 1px 2px rgba(23, 29, 39, 0.03), 0 4px 12px rgba(23, 29, 39, 0.02);
+  /* Scroll dock surface tokens (opaque now; prepared for future Liquid Glass layering) */
+  --dock-bg: #fcfdff;
+  --dock-border: #dfe3eb;
+  --dock-shadow: 0 8px 28px rgba(23, 29, 39, 0.08), 0 1px 3px rgba(23, 29, 39, 0.04);
+  --preview-shadow-rgb: 23, 29, 39;
+  --preview-shadow-alpha: 0.14;
+  --shadow-btn-primary: 0 1px 2px rgba(23, 29, 39, 0.08);
+  --shadow-btn-secondary: 0 1px 2px rgba(23, 29, 39, 0.03);
+  --shadow-card: 0 1px 3px rgba(23, 29, 39, 0.04), 0 4px 14px rgba(23, 29, 39, 0.025);
+  --shadow-popover: 0 8px 28px rgba(23, 29, 39, 0.1), 0 1px 4px rgba(23, 29, 39, 0.06);
+  --focus-ring: 0 0 0 3px rgba(53, 94, 206, 0.32);
+
+  --code-bg: #f1f3f7;
+  --code-border: #e2e4ea;
+  --code-text: #1e2430;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121418;
+  --surface: #191c22;
+  --surface-nav: #171a20;
+  --surface-subtle: #21252e;
+  --surface-hover: #2a2f3a;
+  --surface-active: #1e2c4a;
+
+  --text: #eef0f5;
+  --text-secondary: #b5bcc9;
+  --text-muted: #9199a8;
+
+  --border: #2a2e38;
+  --border-subtle: #22262f;
+  --border-strong: #394050;
+
+  --accent: #3b64d4;
+  --accent-hover: #4b74e3;
+  --accent-active: #3256bd;
+  --accent-ink: #ffffff;
+  --accent-dot: #7fa7ff;
+  --accent-soft: #1e2c4a;
+  --accent-soft-border: #2b3f6b;
+  --accent-soft-text: #aac4ff;
+
+  --pill-bg: #1a2233;
+  --pill-border: #283552;
+  --pill-text: #d7deec;
+
+  --icon-box-bg: #1e2431;
+  --icon-box-fg: #aac4ff;
+
+  --logo-filter: none;
+
+  --ok: #80d8b0;
+  --ok-soft: #162b24;
+  --warn: #eab308;
+  --warn-soft: #2c2515;
+
+  --shadow-nav: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.2);
+  /* Scroll dock surface tokens (opaque now; prepared for future Liquid Glass layering) */
+  --dock-bg: #171a20;
+  --dock-border: #2c313d;
+  --dock-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24);
+  --preview-shadow-rgb: 0, 0, 0;
+  --preview-shadow-alpha: 0.5;
+  --shadow-btn-primary: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-btn-secondary: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24), 0 6px 18px rgba(0, 0, 0, 0.16);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --focus-ring: 0 0 0 3px rgba(170, 196, 255, 0.42);
+
+  --code-bg: #0e1014;
+  --code-border: #262a34;
+  --code-text: #e2e6ef;
+}

@@ -1,0 +1,103 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Icons from '../components/Icons.astro';
+import TypewriterText from '../components/TypewriterText.astro';
+import { SITE_TITLE } from '../lib/site';
+
+interface Contributor {
+  username: string;
+  role: string;
+  githubUrl: string;
+  avatarUrl: string;
+  initials: string;
+}
+
+const contributors: Contributor[] = [
+  {
+    username: 'vegecederi',
+    role: 'ClipX & Website Development',
+    githubUrl: 'https://github.com/vegecederi',
+    avatarUrl: 'https://github.com/vegecederi.png',
+    initials: 'V',
+  },
+  {
+    username: 'werbtonf',
+    role: 'Liquid Glass Effect',
+    githubUrl: 'https://github.com/werbtonf',
+    avatarUrl: 'https://github.com/werbtonf.png',
+    initials: 'W',
+  },
+];
+---
+
+<BaseLayout
+  title={`Credits — ${SITE_TITLE}`}
+  description="Contributors behind ClipX, its official website, and the Liquid Glass optical rendering engine."
+  activePage="credits"
+>
+  <article class="container about-page" aria-labelledby="credits-title">
+    <header class="about-hero" data-tw-group data-tw-title-delay="26" data-tw-subtitle-delay="7">
+      <TypewriterText as="h1" id="credits-title" class="about-title" slotKey="title">
+        Credits
+      </TypewriterText>
+      <TypewriterText as="p" class="about-lead" slotKey="subtitle">
+        People behind ClipX, its official website, and the Liquid Glass optical rendering engine.
+      </TypewriterText>
+    </header>
+
+    <section class="about-section" aria-labelledby="credits-contributors">
+      <h2 id="credits-contributors" class="about-section-title">Contributors</h2>
+      <div class="about-section-body">
+        <ul class="credits-list" role="list">
+          {contributors.map((person, index) => (
+            <li class="credit-row" style={`--credit-delay: ${index * 80}ms;`}>
+              <div class="credit-avatar-wrap">
+                <span class="credit-avatar-fallback" aria-hidden="true">
+                  {person.initials}
+                </span>
+                <img
+                  class="credit-avatar"
+                  src={person.avatarUrl}
+                  alt={`${person.username}'s GitHub avatar`}
+                  width="56"
+                  height="56"
+                  loading="eager"
+                  decoding="async"
+                  data-credit-avatar
+                />
+              </div>
+
+              <div class="credit-body">
+                <a
+                  class="credit-name"
+                  href={person.githubUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>{person.username}</span>
+                  <Icons name="external-link" size={13} />
+                </a>
+                <p class="credit-role">{person.role}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  </article>
+
+  <script>
+    const avatars = document.querySelectorAll<HTMLImageElement>('[data-credit-avatar]');
+    const markFailed = (img: HTMLImageElement): void => {
+      img.dataset.failed = 'true';
+      img.setAttribute('aria-hidden', 'true');
+    };
+    for (const img of avatars) {
+      if (img.complete && img.naturalWidth === 0) {
+        markFailed(img);
+      } else {
+        img.addEventListener('error', () => markFailed(img), { once: true });
+      }
+    }
+  </script>
+</BaseLayout>
