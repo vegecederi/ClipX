@@ -20,6 +20,10 @@
   </p>
 
   <p>
+    <sub>Pre-release available: <a href="https://github.com/vegecederi/ClipX/releases/tag/v26.4"><strong>ClipX v26.4</strong></a> &middot; Latest stable release: <a href="https://github.com/vegecederi/ClipX/releases/latest"><strong>v26.3</strong></a></sub>
+  </p>
+
+  <p>
     <a href="https://rustyard.store/apps/clipx/">
       <img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" height="24">
     </a>

@@ -1255,6 +1255,41 @@ impl FilterState {
     }
 }
 
+const FILTER_POPOVER_W: f32 = 236.;
+const FILTER_POPOVER_MAX_H: f32 = 360.;
+const FILTER_POPOVER_FOOTER_H: f32 = 37.;
+
+pub(crate) fn filter_popover_max_height(viewport_h: f32) -> f32 {
+    (viewport_h - 84.).clamp(180., FILTER_POPOVER_MAX_H)
+}
+
+#[derive(Clone)]
+enum FilterAction {
+    Kind(Option<MediaTypeFilter>),
+    Format(Option<String>),
+    State(Option<State>),
+    Platform(Option<String>),
+    Resolution(Option<u32>),
+    Period(HistoryPeriod),
+    Sort(SortKey),
+    Ascending(bool),
+    Reset,
+}
+
+enum FilterEntry {
+    Heading {
+        key: &'static str,
+        first: bool,
+    },
+    Separator,
+    Option {
+        label: String,
+        glyph: &'static str,
+        checked: bool,
+        action: FilterAction,
+    },
+}
+
 fn filter_states_for_page(page: Page) -> &'static [State] {
     match page {
         Page::Completed => &[],
@@ -1348,6 +1383,9 @@ struct Screen {
     open_playlist_popover: Option<i64>,
     open_more_menu: Option<i64>,
     open_filter_menu: bool,
+    filter_focus: FocusHandle,
+    filter_scroll: ScrollHandle,
+    filter_cursor: Option<usize>,
 
     recent_completed: usize,
     completed_badge_visible: bool,
@@ -1628,6 +1666,9 @@ impl Screen {
             open_playlist_popover: None,
             open_more_menu: None,
             open_filter_menu: false,
+            filter_focus: cx.focus_handle(),
+            filter_scroll: ScrollHandle::new(),
+            filter_cursor: None,
 
             recent_completed: 0,
             completed_badge_visible: false,
@@ -1763,6 +1804,47 @@ impl Screen {
             _ => self.prefs.tools_expanded = !self.prefs.tools_expanded,
         }
         self.save(cx);
+    }
+    fn apply_filter_action(&mut self, action: FilterAction, cx: &mut Context<Self>) {
+        match action {
+            FilterAction::Kind(v) => {
+                self.filter.kind = v;
+                self.selected.clear();
+            }
+            FilterAction::Format(v) => {
+                self.filter.format = v;
+                self.selected.clear();
+            }
+            FilterAction::State(v) => {
+                self.filter.state = v;
+                self.selected.clear();
+            }
+            FilterAction::Platform(v) => {
+                self.filter.platform = v;
+                self.selected.clear();
+            }
+            FilterAction::Resolution(v) => {
+                self.filter.resolution = v;
+                self.selected.clear();
+            }
+            FilterAction::Period(v) => {
+                self.filter.period = v;
+                self.selected.clear();
+            }
+            FilterAction::Sort(v) => {
+                self.filter.sort = v;
+            }
+            FilterAction::Ascending(v) => {
+                self.filter.ascending = v;
+            }
+            FilterAction::Reset => {
+                self.filter.reset();
+                self.selected.clear();
+            }
+        }
+        self.filter_cursor = None;
+        self.open_filter_menu = false;
+        cx.notify();
     }
     pub(crate) fn sync_profile_inputs(
         &self,
@@ -3232,7 +3314,11 @@ impl Screen {
 
                 let filter_open = self.open_filter_menu;
                 let filters_active = !active_filter.is_default();
+                let filter_cursor = self.filter_cursor;
+                let filter_focus = self.filter_focus.clone();
+                let filter_scroll = self.filter_scroll.clone();
                 let weak_filter_open = cx.weak_entity();
+                let weak_filter_content = weak.clone();
                 let filter_variant = if filters_active {
                     gpui_component::button::ButtonCustomVariant::new(cx)
                         .color(p.accent.opacity(0.14))
@@ -3248,6 +3334,511 @@ impl Screen {
                         .hover_foreground(p.text)
                         .active(p.selected)
                 };
+                let filter_trigger = Button::new("filter")
+                    .custom(filter_variant)
+                    .small()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if filters_active {
+                        p.accent.opacity(0.28)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .icon(icon(if active_count == 0 {
+                        "list-filter"
+                    } else {
+                        "funnel"
+                    }));
+                let filter_popover = gpui_component::popover::Popover::new("filter-popover")
+                    .appearance(false)
+                    .anchor(Anchor::TopRight)
+                    .offset(px(4.))
+                    .overlay_closable(true)
+                    .open(filter_open)
+                    .track_focus(&filter_focus)
+                    .on_open_change(move |open, w, cx| {
+                        let _ = weak_filter_open.update(cx, |s, cx| {
+                            s.open_filter_menu = *open;
+                            s.filter_cursor = None;
+                            if *open {
+                                w.focus(&s.filter_focus, cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .trigger(filter_trigger)
+                    .content(move |pop_state, window, cx| {
+                        let f = active_filter.clone();
+                        let ft = FloatingTokens::from_palette(p);
+                        let primary = primary_font(cx);
+                        let secondary = secondary_font(cx);
+                        let max_h =
+                            filter_popover_max_height(f32::from(window.viewport_size().height));
+                        let body_max_h = (max_h - FILTER_POPOVER_FOOTER_H).max(120.);
+                        let can_reset = !f.is_default();
+
+                        let mut entries: Vec<FilterEntry> = Vec::new();
+                        // 1. Media type
+                        entries.push(FilterEntry::Heading {
+                            key: "filter-group-type",
+                            first: true,
+                        });
+                        for (val, label, glyph) in [
+                            (None, i18n::t("filter-all-types"), "layers"),
+                            (Some(MediaTypeFilter::Video), i18n::t("nav-video"), "film"),
+                            (Some(MediaTypeFilter::Audio), i18n::t("nav-audio"), "music"),
+                            (
+                                Some(MediaTypeFilter::Playlist),
+                                i18n::t("nav-playlists"),
+                                "list-video",
+                            ),
+                            (Some(MediaTypeFilter::Other), i18n::t("nav-other"), "file"),
+                        ] {
+                            entries.push(FilterEntry::Option {
+                                label,
+                                glyph,
+                                checked: f.kind == val,
+                                action: FilterAction::Kind(val),
+                            });
+                        }
+
+                        // 2. File format (when multiple formats exist or filter active)
+                        if formats.len() > 1 || f.format.is_some() {
+                            entries.push(FilterEntry::Separator);
+                            entries.push(FilterEntry::Heading {
+                                key: "filter-group-format",
+                                first: false,
+                            });
+                            entries.push(FilterEntry::Option {
+                                label: i18n::t("filter-all-formats"),
+                                glyph: "file",
+                                checked: f.format.is_none(),
+                                action: FilterAction::Format(None),
+                            });
+                            for fmt in &formats {
+                                let val = fmt.to_ascii_lowercase();
+                                let checked = f.format.as_deref() == Some(val.as_str());
+                                entries.push(FilterEntry::Option {
+                                    label: fmt.clone(),
+                                    glyph: "file",
+                                    checked,
+                                    action: FilterAction::Format(Some(val)),
+                                });
+                            }
+                        }
+
+                        // 3. Download state (relevant subset per tab)
+                        let states = filter_states_for_page(current_page);
+                        if !states.is_empty() {
+                            entries.push(FilterEntry::Separator);
+                            entries.push(FilterEntry::Heading {
+                                key: "filter-group-state",
+                                first: false,
+                            });
+                            entries.push(FilterEntry::Option {
+                                label: i18n::t("filter-all-states"),
+                                glyph: "list-filter",
+                                checked: f.state.is_none(),
+                                action: FilterAction::State(None),
+                            });
+                            for &st in states {
+                                entries.push(FilterEntry::Option {
+                                    label: state_label(st),
+                                    glyph: filter_state_icon(st),
+                                    checked: f.state == Some(st),
+                                    action: FilterAction::State(Some(st)),
+                                });
+                            }
+                        }
+
+                        // 4. Source platform (dynamic)
+                        if platforms.len() > 1 || f.platform.is_some() {
+                            entries.push(FilterEntry::Separator);
+                            entries.push(FilterEntry::Heading {
+                                key: "filter-group-platform",
+                                first: false,
+                            });
+                            entries.push(FilterEntry::Option {
+                                label: i18n::t("filter-all-platforms"),
+                                glyph: "globe",
+                                checked: f.platform.is_none(),
+                                action: FilterAction::Platform(None),
+                            });
+                            for plat in &platforms {
+                                let checked = f.platform.as_deref() == Some(plat.as_str());
+                                entries.push(FilterEntry::Option {
+                                    label: plat.clone(),
+                                    glyph: "globe",
+                                    checked,
+                                    action: FilterAction::Platform(Some(plat.clone())),
+                                });
+                            }
+                        }
+
+                        // 5. Resolution (hidden when filtered to Audio unless set)
+                        if f.kind != Some(MediaTypeFilter::Audio)
+                            && (resolutions.len() > 1 || f.resolution.is_some())
+                        {
+                            entries.push(FilterEntry::Separator);
+                            entries.push(FilterEntry::Heading {
+                                key: "filter-group-resolution",
+                                first: false,
+                            });
+                            entries.push(FilterEntry::Option {
+                                label: i18n::t("filter-all-resolutions"),
+                                glyph: "film",
+                                checked: f.resolution.is_none(),
+                                action: FilterAction::Resolution(None),
+                            });
+                            for &h in &resolutions {
+                                entries.push(FilterEntry::Option {
+                                    label: format!("{h}p"),
+                                    glyph: "film",
+                                    checked: f.resolution == Some(h),
+                                    action: FilterAction::Resolution(Some(h)),
+                                });
+                            }
+                        }
+
+                        // 6. History period filter (History page only)
+                        if current_page == Page::History {
+                            entries.push(FilterEntry::Separator);
+                            entries.push(FilterEntry::Heading {
+                                key: "filter-group-period",
+                                first: false,
+                            });
+                            for (val, label) in [
+                                (HistoryPeriod::All, i18n::t("history-period-all")),
+                                (HistoryPeriod::Today, i18n::t("history-period-today")),
+                                (
+                                    HistoryPeriod::Yesterday,
+                                    i18n::t("history-period-yesterday"),
+                                ),
+                                (HistoryPeriod::Last7Days, i18n::t("history-period-7d")),
+                                (HistoryPeriod::Last30Days, i18n::t("history-period-30d")),
+                                (HistoryPeriod::Earlier, i18n::t("history-period-earlier")),
+                            ] {
+                                entries.push(FilterEntry::Option {
+                                    label,
+                                    glyph: "rotate-ccw-clock",
+                                    checked: f.period == val,
+                                    action: FilterAction::Period(val),
+                                });
+                            }
+                        }
+
+                        // 7. Sort by & Direction
+                        entries.push(FilterEntry::Separator);
+                        entries.push(FilterEntry::Heading {
+                            key: "filter-group-sort",
+                            first: false,
+                        });
+                        for (key, label, glyph) in [
+                            (
+                                SortKey::Added,
+                                i18n::t("filter-sort-added"),
+                                "rotate-ccw-clock",
+                            ),
+                            (SortKey::Name, i18n::t("filter-sort-name"), "list-filter"),
+                            (SortKey::Size, i18n::t("filter-sort-size"), "file"),
+                            (SortKey::Duration, i18n::t("filter-sort-duration"), "clock"),
+                        ] {
+                            entries.push(FilterEntry::Option {
+                                label,
+                                glyph,
+                                checked: f.sort == key,
+                                action: FilterAction::Sort(key),
+                            });
+                        }
+                        entries.push(FilterEntry::Separator);
+                        for (asc, label, glyph) in [
+                            (true, i18n::t("filter-order-asc"), "arrow-up"),
+                            (false, i18n::t("filter-order-desc"), "arrow-down"),
+                        ] {
+                            entries.push(FilterEntry::Option {
+                                label,
+                                glyph,
+                                checked: f.ascending == asc,
+                                action: FilterAction::Ascending(asc),
+                            });
+                        }
+
+                        let pop_entity = cx.entity();
+                        let mut scroll_children: Vec<AnyElement> =
+                            Vec::with_capacity(entries.len());
+                        let mut opt_child_indices: Vec<usize> = Vec::new();
+                        let mut scroll_actions: Vec<FilterAction> = Vec::new();
+
+                        for entry in entries {
+                            match entry {
+                                FilterEntry::Heading { key, first } => {
+                                    scroll_children.push(
+                                        div()
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .px(px(8.))
+                                            .pt(px(if first { 2. } else { 5. }))
+                                            .pb(px(1.))
+                                            .font_family(secondary.clone())
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.dim)
+                                            .child(i18n::t(key).to_uppercase())
+                                            .into_any_element(),
+                                    );
+                                }
+                                FilterEntry::Separator => {
+                                    scroll_children.push(
+                                        div()
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .h(px(1.))
+                                            .my(px(3.))
+                                            .bg(ft.separator_color)
+                                            .into_any_element(),
+                                    );
+                                }
+                                FilterEntry::Option {
+                                    label,
+                                    glyph,
+                                    checked,
+                                    action,
+                                } => {
+                                    let opt_idx = scroll_actions.len();
+                                    let child_idx = scroll_children.len();
+                                    opt_child_indices.push(child_idx);
+                                    scroll_actions.push(action.clone());
+                                    let kb_active = filter_cursor == Some(opt_idx);
+                                    let w_act = weak_filter_content.clone();
+                                    let pop_close = pop_entity.clone();
+                                    scroll_children.push(
+                                        row()
+                                            .id(("flt-opt", opt_idx))
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .h(px(26.))
+                                            .px(px(8.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .rounded(ft.item_radius)
+                                            .cursor_pointer()
+                                            .when(kb_active, |d| d.bg(ft.item_hover_bg))
+                                            .hover(|d| d.bg(ft.item_hover_bg))
+                                            .on_click(move |_, w, cx| {
+                                                let act = action.clone();
+                                                let _ = w_act.update(cx, |s, cx| {
+                                                    s.apply_filter_action(act, cx);
+                                                });
+                                                pop_close.update(cx, |st, cx| st.dismiss(w, cx));
+                                            })
+                                            .child(
+                                                icon(glyph)
+                                                    .size(px(13.5))
+                                                    .flex_shrink_0()
+                                                    .text_color(if checked {
+                                                        p.accent
+                                                    } else {
+                                                        p.dim
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family(primary.clone())
+                                                    .text_size(px(12.))
+                                                    .font_weight(if checked {
+                                                        FontWeight::MEDIUM
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if checked {
+                                                        p.accent
+                                                    } else {
+                                                        p.text
+                                                    })
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(13.))
+                                                    .h(px(13.))
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .when(checked, |d| {
+                                                        d.child(
+                                                            icon("check")
+                                                                .size(px(13.))
+                                                                .text_color(p.accent),
+                                                        )
+                                                    }),
+                                            )
+                                            .into_any_element(),
+                                    );
+                                }
+                            }
+                        }
+
+                        let reset_opt_idx = scroll_actions.len();
+                        let reset_kb_active = can_reset && filter_cursor == Some(reset_opt_idx);
+                        let w_reset = weak_filter_content.clone();
+                        let pop_reset = pop_entity.clone();
+                        let reset_row = row()
+                            .id("flt-reset")
+                            .w_full()
+                            .h(px(26.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .items_center()
+                            .rounded(ft.item_radius)
+                            .when(can_reset, |d| {
+                                d.cursor_pointer()
+                                    .when(reset_kb_active, |d| d.bg(ft.item_hover_bg))
+                                    .hover(|d| d.bg(ft.item_hover_bg))
+                                    .on_click(move |_, w, cx| {
+                                        let _ = w_reset.update(cx, |s, cx| {
+                                            s.apply_filter_action(FilterAction::Reset, cx);
+                                        });
+                                        pop_reset.update(cx, |st, cx| st.dismiss(w, cx));
+                                    })
+                            })
+                            .child(
+                                icon("rotate-ccw")
+                                    .size(px(13.5))
+                                    .flex_shrink_0()
+                                    .text_color(if can_reset { p.dim } else { p.text_disabled }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(primary.clone())
+                                    .text_size(px(12.))
+                                    .text_color(if can_reset { p.text } else { p.text_disabled })
+                                    .child(i18n::t("filter-reset")),
+                            );
+
+                        let total_kb = scroll_actions.len() + usize::from(can_reset);
+                        let scroll_for_key = filter_scroll.clone();
+                        let w_key = weak_filter_content.clone();
+                        let pop_key = pop_entity.clone();
+                        let focus_for_pop = filter_focus.clone();
+                        let _ = pop_state;
+
+                        col()
+                            .id("filter-popover-surface")
+                            .w(px(FILTER_POPOVER_W))
+                            .max_h(px(max_h))
+                            .rounded(ft.popup_radius)
+                            .bg(ft.popup_bg)
+                            .border_1()
+                            .border_color(ft.popup_border)
+                            .shadow(ft.popup_shadow)
+                            .track_focus(&focus_for_pop)
+                            .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                                let key = ev.keystroke.key.as_str();
+                                match key {
+                                    "escape" => {
+                                        cx.stop_propagation();
+                                        pop_key.update(cx, |st, cx| st.dismiss(w, cx));
+                                    }
+                                    "down" if total_kb > 0 => {
+                                        cx.stop_propagation();
+                                        let next =
+                                            filter_cursor.map(|c| (c + 1) % total_kb).unwrap_or(0);
+                                        if let Some(&child_ix) = opt_child_indices.get(next) {
+                                            scroll_for_key.scroll_to_item(child_ix);
+                                        }
+                                        let _ = w_key.update(cx, |s, cx| {
+                                            s.filter_cursor = Some(next);
+                                            cx.notify();
+                                        });
+                                    }
+                                    "up" if total_kb > 0 => {
+                                        cx.stop_propagation();
+                                        let next = filter_cursor
+                                            .map(|c| (c + total_kb - 1) % total_kb)
+                                            .unwrap_or(total_kb - 1);
+                                        if let Some(&child_ix) = opt_child_indices.get(next) {
+                                            scroll_for_key.scroll_to_item(child_ix);
+                                        }
+                                        let _ = w_key.update(cx, |s, cx| {
+                                            s.filter_cursor = Some(next);
+                                            cx.notify();
+                                        });
+                                    }
+                                    "home" if total_kb > 0 => {
+                                        cx.stop_propagation();
+                                        if let Some(&child_ix) = opt_child_indices.first() {
+                                            scroll_for_key.scroll_to_item(child_ix);
+                                        }
+                                        let _ = w_key.update(cx, |s, cx| {
+                                            s.filter_cursor = Some(0);
+                                            cx.notify();
+                                        });
+                                    }
+                                    "end" if total_kb > 0 => {
+                                        cx.stop_propagation();
+                                        let last = total_kb - 1;
+                                        if let Some(&child_ix) = opt_child_indices.get(last) {
+                                            scroll_for_key.scroll_to_item(child_ix);
+                                        }
+                                        let _ = w_key.update(cx, |s, cx| {
+                                            s.filter_cursor = Some(last);
+                                            cx.notify();
+                                        });
+                                    }
+                                    "enter" | "space" => {
+                                        if let Some(cur) = filter_cursor {
+                                            let act =
+                                                scroll_actions.get(cur).cloned().or_else(|| {
+                                                    (can_reset && cur == reset_opt_idx)
+                                                        .then_some(FilterAction::Reset)
+                                                });
+                                            if let Some(act) = act {
+                                                cx.stop_propagation();
+                                                let _ = w_key.update(cx, |s, cx| {
+                                                    s.apply_filter_action(act, cx);
+                                                });
+                                                pop_key.update(cx, |st, cx| st.dismiss(w, cx));
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            })
+                            .child(
+                                // Scrollable area with completely invisible scrollbar (wheel, touchpad, keyboard).
+                                col()
+                                    .id("filter-popover-scroll")
+                                    .w_full()
+                                    .min_h_0()
+                                    .max_h(px(body_max_h))
+                                    .p(px(4.))
+                                    .rounded_tl(ft.popup_radius)
+                                    .rounded_tr(ft.popup_radius)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&filter_scroll)
+                                    .children(scroll_children),
+                            )
+                            .child(
+                                // Pinned Reset filters footer stays visible regardless of scroll position.
+                                div()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .p(px(4.))
+                                    .rounded_bl(ft.popup_radius)
+                                    .rounded_br(ft.popup_radius)
+                                    .border_t_1()
+                                    .border_color(ft.separator_color)
+                                    .child(reset_row),
+                            )
+                    });
+
                 let filter_btn = div()
                     .id("tip-filter")
                     .relative()
@@ -3255,425 +3846,7 @@ impl Screen {
                     .when(!filter_open, |d| {
                         d.tooltip(crate::widgets::tooltip(i18n::t("action-filter")))
                     })
-                    .child(
-                        Button::new("filter")
-                            .custom(filter_variant)
-                            .small()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(if filters_active {
-                                p.accent.opacity(0.28)
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .icon(icon(if active_count == 0 {
-                                "list-filter"
-                            } else {
-                                "funnel"
-                            }))
-                            .dropdown_menu_with_anchor(
-                                Anchor::TopRight,
-                                move |mut menu, window, cx| {
-                                    let f = active_filter.clone();
-                                    let w_base = weak.clone();
-                                    let primary = primary_font(cx);
-                                    let secondary = secondary_font(cx);
-                                    let avail_h =
-                                        (f32::from(window.viewport_size().height) - 96.).max(260.);
-                                    menu = menu
-                                        .min_w(px(268.))
-                                        .max_w(px(320.))
-                                        .max_h(px(avail_h))
-                                        .check_side(gpui_component::Side::Right);
-
-                                    let add_heading =
-                                        |m: gpui_component::menu::PopupMenu, key: &'static str| {
-                                            let sec = secondary.clone();
-                                            let title = i18n::t(key).to_uppercase();
-                                            m.item(
-                                                PopupMenuItem::element(move |_, _| {
-                                                    div()
-                                                        .w_full()
-                                                        .pt(px(3.))
-                                                        .pb(px(1.))
-                                                        .font_family(sec.clone())
-                                                        .text_size(px(10.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(p.dim)
-                                                        .child(title.clone())
-                                                })
-                                                .disabled(true),
-                                            )
-                                        };
-
-                                    type MenuClick =
-                                        Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-                                    let add_row =
-                                        |m: gpui_component::menu::PopupMenu,
-                                         label: String,
-                                         glyph: &'static str,
-                                         checked: bool,
-                                         click: MenuClick| {
-                                            let prim = primary.clone();
-                                            let lbl_for_a11y = label.clone();
-                                            m.item(
-                                                PopupMenuItem::element(move |_, _| {
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .pl(px(2.))
-                                                        .font_family(prim.clone())
-                                                        .text_size(px(12.5))
-                                                        .font_weight(if checked {
-                                                            FontWeight::MEDIUM
-                                                        } else {
-                                                            FontWeight::NORMAL
-                                                        })
-                                                        .text_color(if checked {
-                                                            p.accent
-                                                        } else {
-                                                            p.text
-                                                        })
-                                                        .child(label.clone())
-                                                })
-                                                .icon(icon(glyph).size(px(14.)).text_color(
-                                                    if checked { p.accent } else { p.dim },
-                                                ))
-                                                .checked(checked)
-                                                .accessibility_label(lbl_for_a11y)
-                                                .on_click(click),
-                                            )
-                                        };
-
-                                    // 1. Media type
-                                    menu = add_heading(menu, "filter-group-type");
-                                    for (val, label, glyph) in [
-                                        (None, i18n::t("filter-all-types"), "layers"),
-                                        (
-                                            Some(MediaTypeFilter::Video),
-                                            i18n::t("nav-video"),
-                                            "film",
-                                        ),
-                                        (
-                                            Some(MediaTypeFilter::Audio),
-                                            i18n::t("nav-audio"),
-                                            "music",
-                                        ),
-                                        (
-                                            Some(MediaTypeFilter::Playlist),
-                                            i18n::t("nav-playlists"),
-                                            "list-video",
-                                        ),
-                                        (
-                                            Some(MediaTypeFilter::Other),
-                                            i18n::t("nav-other"),
-                                            "file",
-                                        ),
-                                    ] {
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            label,
-                                            glyph,
-                                            f.kind == val,
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.kind = val;
-                                                    s.selected.clear();
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                    }
-
-                                    // 2. File format (when multiple formats exist or filter active)
-                                    if formats.len() > 1 || f.format.is_some() {
-                                        menu = add_heading(menu.separator(), "filter-group-format");
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            i18n::t("filter-all-formats"),
-                                            "file",
-                                            f.format.is_none(),
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.format = None;
-                                                    s.selected.clear();
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                        for fmt in &formats {
-                                            let w = w_base.clone();
-                                            let val = fmt.to_ascii_lowercase();
-                                            let checked = f.format.as_deref() == Some(val.as_str());
-                                            menu = add_row(
-                                                menu,
-                                                fmt.clone(),
-                                                "file",
-                                                checked,
-                                                Box::new(move |_, _, cx| {
-                                                    let _ = w.update(cx, |s, cx| {
-                                                        s.filter.format = Some(val.clone());
-                                                        s.selected.clear();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                            );
-                                        }
-                                    }
-
-                                    // 3. Download state (relevant subset per tab)
-                                    let states = filter_states_for_page(current_page);
-                                    if !states.is_empty() {
-                                        menu = add_heading(menu.separator(), "filter-group-state");
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            i18n::t("filter-all-states"),
-                                            "list-filter",
-                                            f.state.is_none(),
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.state = None;
-                                                    s.selected.clear();
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                        for &st in states {
-                                            let w = w_base.clone();
-                                            menu = add_row(
-                                                menu,
-                                                state_label(st),
-                                                filter_state_icon(st),
-                                                f.state == Some(st),
-                                                Box::new(move |_, _, cx| {
-                                                    let _ = w.update(cx, |s, cx| {
-                                                        s.filter.state = Some(st);
-                                                        s.selected.clear();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                            );
-                                        }
-                                    }
-
-                                    // 4. Source platform (dynamic)
-                                    if platforms.len() > 1 || f.platform.is_some() {
-                                        menu =
-                                            add_heading(menu.separator(), "filter-group-platform");
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            i18n::t("filter-all-platforms"),
-                                            "globe",
-                                            f.platform.is_none(),
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.platform = None;
-                                                    s.selected.clear();
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                        for plat in &platforms {
-                                            let w = w_base.clone();
-                                            let val = plat.clone();
-                                            let checked =
-                                                f.platform.as_deref() == Some(val.as_str());
-                                            menu = add_row(
-                                                menu,
-                                                plat.clone(),
-                                                "globe",
-                                                checked,
-                                                Box::new(move |_, _, cx| {
-                                                    let _ = w.update(cx, |s, cx| {
-                                                        s.filter.platform = Some(val.clone());
-                                                        s.selected.clear();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                            );
-                                        }
-                                    }
-
-                                    // 5. Resolution (hidden when filtered to Audio unless set)
-                                    if f.kind != Some(MediaTypeFilter::Audio)
-                                        && (resolutions.len() > 1 || f.resolution.is_some())
-                                    {
-                                        menu = add_heading(
-                                            menu.separator(),
-                                            "filter-group-resolution",
-                                        );
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            i18n::t("filter-all-resolutions"),
-                                            "film",
-                                            f.resolution.is_none(),
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.resolution = None;
-                                                    s.selected.clear();
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                        for &h in &resolutions {
-                                            let w = w_base.clone();
-                                            menu = add_row(
-                                                menu,
-                                                format!("{h}p"),
-                                                "film",
-                                                f.resolution == Some(h),
-                                                Box::new(move |_, _, cx| {
-                                                    let _ = w.update(cx, |s, cx| {
-                                                        s.filter.resolution = Some(h);
-                                                        s.selected.clear();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                            );
-                                        }
-                                    }
-
-                                    // 6. History period filter (History page only)
-                                    if current_page == Page::History {
-                                        menu = add_heading(menu.separator(), "filter-group-period");
-                                        for (val, label) in [
-                                            (HistoryPeriod::All, i18n::t("history-period-all")),
-                                            (HistoryPeriod::Today, i18n::t("history-period-today")),
-                                            (
-                                                HistoryPeriod::Yesterday,
-                                                i18n::t("history-period-yesterday"),
-                                            ),
-                                            (
-                                                HistoryPeriod::Last7Days,
-                                                i18n::t("history-period-7d"),
-                                            ),
-                                            (
-                                                HistoryPeriod::Last30Days,
-                                                i18n::t("history-period-30d"),
-                                            ),
-                                            (
-                                                HistoryPeriod::Earlier,
-                                                i18n::t("history-period-earlier"),
-                                            ),
-                                        ] {
-                                            let w = w_base.clone();
-                                            menu = add_row(
-                                                menu,
-                                                label,
-                                                "rotate-ccw-clock",
-                                                f.period == val,
-                                                Box::new(move |_, _, cx| {
-                                                    let _ = w.update(cx, |s, cx| {
-                                                        s.filter.period = val;
-                                                        s.selected.clear();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                            );
-                                        }
-                                    }
-
-                                    // 7. Sort by & Direction
-                                    menu = add_heading(menu.separator(), "filter-group-sort");
-                                    for (key, label, glyph) in [
-                                        (
-                                            SortKey::Added,
-                                            i18n::t("filter-sort-added"),
-                                            "rotate-ccw-clock",
-                                        ),
-                                        (SortKey::Name, i18n::t("filter-sort-name"), "list-filter"),
-                                        (SortKey::Size, i18n::t("filter-sort-size"), "file"),
-                                        (
-                                            SortKey::Duration,
-                                            i18n::t("filter-sort-duration"),
-                                            "clock",
-                                        ),
-                                    ] {
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            label,
-                                            glyph,
-                                            f.sort == key,
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.sort = key;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                    }
-                                    menu = menu.separator();
-                                    for (asc, label, glyph) in [
-                                        (true, i18n::t("filter-order-asc"), "arrow-up"),
-                                        (false, i18n::t("filter-order-desc"), "arrow-down"),
-                                    ] {
-                                        let w = w_base.clone();
-                                        menu = add_row(
-                                            menu,
-                                            label,
-                                            glyph,
-                                            f.ascending == asc,
-                                            Box::new(move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.ascending = asc;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                        );
-                                    }
-
-                                    // 8. Reset filters (always visible at bottom, enabled when changed)
-                                    let can_reset = !f.is_default();
-                                    let w = w_base.clone();
-                                    let prim = primary.clone();
-                                    let reset_label = i18n::t("filter-reset");
-                                    menu.separator().item(
-                                        PopupMenuItem::element(move |_, _| {
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .pl(px(2.))
-                                                .font_family(prim.clone())
-                                                .text_size(px(12.5))
-                                                .text_color(if can_reset {
-                                                    p.text
-                                                } else {
-                                                    p.text_disabled
-                                                })
-                                                .child(reset_label.clone())
-                                        })
-                                        .icon(icon("rotate-ccw").size(px(14.)).text_color(
-                                            if can_reset { p.dim } else { p.text_disabled },
-                                        ))
-                                        .disabled(!can_reset)
-                                        .accessibility_label(i18n::t("filter-reset"))
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                let _ = w.update(cx, |s, cx| {
-                                                    s.filter.reset();
-                                                    s.selected.clear();
-                                                    cx.notify();
-                                                });
-                                            },
-                                        ),
-                                    )
-                                },
-                            )
-                            .on_open_change(move |open, _, cx| {
-                                let _ = weak_filter_open.update(cx, |s, cx| {
-                                    s.open_filter_menu = *open;
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                    .child(filter_popover)
                     .when(active_count > 0, |d| {
                         d.child(
                             div()
@@ -4553,6 +4726,12 @@ mod tests {
         assert_eq!(f.active_count(), 0);
         assert_eq!(f.sort, SortKey::Added);
         assert!(!f.ascending);
+
+        // Max height caps near 360px and adapts cleanly to shorter windows.
+        assert_eq!(filter_popover_max_height(690.), 360.);
+        assert_eq!(filter_popover_max_height(900.), 360.);
+        assert_eq!(filter_popover_max_height(400.), 316.);
+        assert_eq!(filter_popover_max_height(200.), 180.);
     }
 
     #[::core::prelude::v1::test]

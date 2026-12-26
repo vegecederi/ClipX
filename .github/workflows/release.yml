@@ -241,33 +241,51 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          RELEASE_NOTES="$(cat <<'EOF'
+          **ClipX v26.4** is now available as a **Pre-release**. **v26.3** remains the latest stable release and the built-in Auto Updater will not automatically offer this pre-release to stable users.
+
+          ### What's New Since v26.3
+
+          #### Tools & Downloads
+          - **Media Compressor** — Compress local videos, audio files, and animated images with configurable quality presets, size estimation, and bundled FFmpeg/FFprobe processing.
+          - **Batch Download** — Queue multiple links in a single wizard with live platform detection, duplicate detection, and global or per-item options.
+          - **Download Profiles** — Create, edit, duplicate, rename, reset, and delete reusable Smart Download presets from the new **Manage profiles** window.
+          - **Concurrent Downloads & Priorities** — Run multiple downloads simultaneously with an asynchronous engine and High, Normal, and Low priority controls.
+          - **Unified Download Experience** — Consolidated Smart, Custom, and Batch flows inside a single download window with integrated media inspection and clearer error handling.
+
+          #### Personalization & System Integration
+          - **Theme Engine** — Switch between 8 built-in themes (Default Dark, Default Light, Catppuccin Latte, Catppuccin Mocha, Nord, Gruvbox Dark, Gruvbox Light, and Tokyo Night) with custom accent color support and smooth theme transitions.
+          - **Custom Fonts** — Customize primary, secondary, and monospace interface fonts (Inter, Noto Sans, JetBrains Mono, and Adwaita Mono) with live updates.
+          - **Automatic Updates** — Built-in updater with SHA-256 checksum verification, Sigstore Artifact Attestations, and atomic replacement. Pre-releases are excluded from automatic update prompts.
+          - **Native System Notifications** — OS-native notifications for completed downloads, conversions, compressions, and errors.
+
+          #### Interface & Usability
+          - **Redesigned Settings** — Full-height sidebar navigation, dynamic breadcrumbs, rounded option groups, improved Scroll Spy tracking, and a redesigned About & Updates view.
+          - **Simplified Sidebar** — Removed the redundant **Types** section (`Video`, `Audio`, `Playlists`, `Other`) for a cleaner **Library** (`Downloads`, `Completed`, `History`) and **Tools** (`Converter`, `Compressor`, `Terminal`) layout.
+          - **Improved Filtering** — Compact grouped Filter popover with tab-relevant states, subtle active accent indicator, smooth wheel/touchpad/keyboard scrolling with a hidden scrollbar, and a pinned **Reset filters** action.
+          - **UI/UX Refinements** — Minimalist borderless tab headers, subtle top dividers for non-empty media lists and History date groups, light-theme-compatible tooltips, consistent rounded window corners across secondary windows and modal overlays, History clear confirmation dialog preserving files on disk, and updated EN-US / PT-BR translations.
+
+          #### Bug Fixes & Stability
+          - Fixed a re-entrant crash when starting Smart Downloads with profiles.
+          - Fixed closing the unified download window from its titlebar button and resolved missing icon asset errors.
+          - Added headless `--version` / `-V` / `--help` / `-h` CLI flags for Linux packaging compatibility.
+          - Improved Windows CI reliability, updated dependency security checks, and verified Linux (`glibc 2.39+`) compatibility.
+
+          ### Downloads & Integrity
+          - **Windows (x64 Installer):** `ClipX-26.4-windows-x64-setup.exe`
+          - **Linux (x86_64 AppImage):** `ClipX-26.4-linux-x86_64.AppImage`
+          - **Checksums:** `SHA256SUMS.txt`
+          - **SBOM:** `ClipX-26.4-windows-x64.cdx.json`, `ClipX-26.4-linux-x86_64.cdx.json`
+          - **Provenance:** GitHub Artifact Attestations (see `docs/security/release-security.md`)
+          EOF
+          )"
           gh release create "${GITHUB_REF_NAME}" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --latest=false \
             release-assets/ClipX-26.4-windows-x64-setup.exe \
             release-assets/ClipX-26.4-linux-x86_64.AppImage \
             release-assets/ClipX-26.4-windows-x64.cdx.json \
             release-assets/ClipX-26.4-linux-x86_64.cdx.json \
             release-assets/SHA256SUMS.txt \
-            --title "ClipX 26.4" \
-            --notes "ClipX 26.4 stable release.
-
-          ### Highlights since v26.2
-          - Integrated Media Converter (\`clipx-converter\`) supporting MP4, MKV, WebM, MOV, AVI, MP3, WAV, FLAC, AAC, OGG, Opus, GIF, and WebP
-          - Hardware acceleration detection (NVENC, Quick Sync, AMF, VA-API) with automatic software fallback and local FFmpeg thumbnails
-          - Redesigned vertical Converter UI with responsive Output settings, transient overall progress bar, and unified context menus
-          - Native clipboard support for text input fields and the official ClipX application icon
-          - Fixed page headers matching Sidebar background with subtle bottom divider and isolated scrollable content
-          - Global hover/active/disabled button contrast polish across Light and Dark themes
-          - Native Linux file picker migrated to \`ashpd 0.14\` eliminating \`zbus::proxy\` portal \`GetAll\` warnings
-          - Terminal FFmpeg source filter and responsive Status Bar sidebar toggle
-
-          ### Security and supply chain
-          - Hardened yt-dlp updates with official signature and SHA-256 verification, atomic replacement, and per-user overrides for bundled installations
-          - Pinned and SHA-256 verified installer tools; added CycloneDX SBOMs, release checksums, and GitHub artifact attestations
-          - Remediated dependency advisories and refreshed SQLite dependencies; cargo-deny passes without policy exceptions
-
-          ### Downloads
-          - **Windows (x64 Installer):** \`ClipX-26.4-windows-x64-setup.exe\`
-          - **Linux (x86_64 AppImage):** \`ClipX-26.4-linux-x86_64.AppImage\`
-          - **Checksums:** \`SHA256SUMS.txt\`
-          - **SBOM:** CycloneDX JSON for Windows and Linux
-          - **Provenance:** GitHub Artifact Attestations (see docs/security/release-security.md)"
+            --title "ClipX v26.4" \
+            --notes "$RELEASE_NOTES"
