@@ -170,6 +170,62 @@ pub fn show_native_window_menu_at_cursor() -> bool {
         false
     }
 }
+/// Converts a `0xRRGGBB` color into Win32 `COLORREF` (`0x00BBGGRR`).
+pub const fn rgb_u32_to_colorref(rgb_u32: u32) -> u32 {
+    let r = (rgb_u32 >> 16) & 0xff;
+    let g = (rgb_u32 >> 8) & 0xff;
+    let b = rgb_u32 & 0xff;
+    (b << 16) | (g << 8) | r
+}
+
+/// Syncs the Windows 11 DWM outer frame border color (`DWMWA_BORDER_COLOR`,
+/// build 22000+) to match the active Theme Engine palette. Caches the result
+/// per `(window_id, hwnd)` so redundant DWM calls are avoided and stale `HWND`
+/// reuse never skips a fresh window. Safely returns `false` on Windows 10 and
+/// non-Windows platforms.
+#[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+pub fn set_window_border_color(window_key: u64, hwnd_raw: isize, rgb_u32: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+
+        if hwnd_raw == 0 {
+            return false;
+        }
+        let colorref = rgb_u32_to_colorref(rgb_u32);
+        let key = (window_key, hwnd_raw);
+        static CACHE: OnceLock<Mutex<HashMap<(u64, isize), Option<u32>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock()
+            && let Some(prev) = guard.get(&key)
+        {
+            match prev {
+                None => return false,
+                Some(c) if *c == colorref => return true,
+                Some(_) => {}
+            }
+        }
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd_raw as _,
+                DWMWA_BORDER_COLOR as u32,
+                &colorref as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, (hr == 0).then_some(colorref));
+        }
+        hr == 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Resolves the default downloads root (`Documents/ClipX`) without performing filesystem I/O.
 pub fn default_downloads_dir() -> PathBuf {
     let home = dirs::home_dir().unwrap_or_default();
@@ -1360,5 +1416,13 @@ mod tests {
         std::fs::write(&deno, b"stub").unwrap();
         assert_eq!(detect_js_runtime(&dir).map(|(r, _)| r), Some("deno"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rgb_u32_to_colorref_swaps_red_and_blue() {
+        assert_eq!(rgb_u32_to_colorref(0x112233), 0x00332211);
+        assert_eq!(rgb_u32_to_colorref(0x2c2e34), 0x00342e2c);
+        assert_eq!(rgb_u32_to_colorref(0xffffff), 0x00ffffff);
+        assert_eq!(rgb_u32_to_colorref(0x000000), 0x00000000);
     }
 }

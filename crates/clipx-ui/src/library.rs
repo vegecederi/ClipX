@@ -924,167 +924,511 @@ impl Render for Speed {
         div().child(speed(self.0.values().sum::<f64>().max(0.0)))
     }
 }
+/// View-model driving ClipX's centralized 3-line download progress indicator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadProgressModel {
+    pub job_id: i64,
+    pub state: State,
+    pub progress: Progress,
+    pub playlist: bool,
+    pub priority: DownloadPriority,
+    pub retry_in_secs: Option<u32>,
+    pub retry_count: u32,
+    pub max_retries: u32,
+    pub known_size: Option<u64>,
+    pub error: String,
+    pub reduce: bool,
+}
+
+impl Default for DownloadProgressModel {
+    fn default() -> Self {
+        Self {
+            job_id: 0,
+            state: State::Queued,
+            progress: Progress::default(),
+            playlist: false,
+            priority: DownloadPriority::Normal,
+            retry_in_secs: None,
+            retry_count: 0,
+            max_retries: 0,
+            known_size: None,
+            error: String::new(),
+            reduce: false,
+        }
+    }
+}
+
+impl DownloadProgressModel {
+    pub fn from_job(job: &Job, progress: Progress, prefs: &Settings, reduce: bool) -> Self {
+        Self {
+            job_id: job.id,
+            state: job.state,
+            progress,
+            playlist: job.playlist,
+            priority: job.priority,
+            retry_in_secs: job.retry_in_secs,
+            retry_count: job.retry_count,
+            max_retries: prefs.max_auto_retries,
+            known_size: job.meta.size_bytes.or(job.format.bytes),
+            error: job.error.clone(),
+            reduce,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProgressBarMode {
+    Determinate(f32),
+    Indeterminate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressMetricsText {
+    pub percent: Option<String>,
+    pub bytes: Option<String>,
+    pub transfer: Option<String>,
+}
+
+pub fn progress_state_color(state: State, retrying: bool, p: Palette) -> Hsla {
+    if retrying {
+        return p.accent;
+    }
+    match state {
+        State::Downloading => p.accent,
+        State::Processing => p.info,
+        State::Paused | State::Interrupted => p.paused,
+        State::Completed => p.completed,
+        State::Failed => p.failed,
+        State::Cancelled => p.dim,
+        State::Queued => p.queued,
+    }
+}
+
+pub fn progress_bar_mode(model: &DownloadProgressModel) -> ProgressBarMode {
+    if model.retry_in_secs.is_some() {
+        return ProgressBarMode::Determinate(model.progress.fraction.clamp(0.0, 1.0));
+    }
+    match model.state {
+        State::Completed => ProgressBarMode::Determinate(1.0),
+        State::Queued => ProgressBarMode::Determinate(0.0),
+        State::Processing => {
+            if model.playlist
+                && (model.progress.fraction > 0.0 || model.progress.total_bytes.is_some())
+            {
+                ProgressBarMode::Determinate(model.progress.fraction.clamp(0.0, 1.0))
+            } else {
+                ProgressBarMode::Indeterminate
+            }
+        }
+        State::Downloading
+        | State::Paused
+        | State::Interrupted
+        | State::Failed
+        | State::Cancelled => ProgressBarMode::Determinate(model.progress.fraction.clamp(0.0, 1.0)),
+    }
+}
+
+pub fn progress_animates_fraction(model: &DownloadProgressModel) -> bool {
+    !model.reduce
+        && model.retry_in_secs.is_none()
+        && model.state == State::Downloading
+        && matches!(progress_bar_mode(model), ProgressBarMode::Determinate(f) if f > 0.0)
+}
+
+pub fn format_eta(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn format_eta_left_for(locale: i18n::Locale, secs: u64) -> String {
+    let t = format_eta(secs);
+    if locale == i18n::current_locale() {
+        i18n::t_args("progress-eta-left", &[("time", t.into())])
+    } else {
+        match locale {
+            i18n::Locale::PtBr => format!("{t} restantes"),
+            i18n::Locale::EnUs => format!("{t} left"),
+        }
+    }
+}
+
+/// Formats percentage, byte counts, and transfer stats (or failure snippet) purely from `model`.
+pub fn format_progress_stats_for(
+    model: &DownloadProgressModel,
+    locale: i18n::Locale,
+) -> ProgressMetricsText {
+    let mode = progress_bar_mode(model);
+    let percent = match model.state {
+        State::Completed => Some(i18n::fmt_percent_for(locale, 100.0)),
+        State::Queued | State::Cancelled => None,
+        State::Processing => match mode {
+            ProgressBarMode::Determinate(f) => Some(i18n::fmt_percent_for(locale, f * 100.0)),
+            ProgressBarMode::Indeterminate => None,
+        },
+        State::Downloading | State::Paused | State::Interrupted | State::Failed => {
+            if model.progress.total_bytes.is_some() || model.progress.fraction > 0.0 {
+                Some(i18n::fmt_percent_for(
+                    locale,
+                    model.progress.fraction.clamp(0.0, 1.0) * 100.0,
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    let bytes = match model.state {
+        State::Queued => None,
+        State::Completed => model
+            .known_size
+            .or(model.progress.total_bytes)
+            .or(model.progress.downloaded_bytes)
+            .filter(|&n| n > 0)
+            .map(|n| i18n::fmt_bytes_for(locale, n)),
+        _ => match (model.progress.downloaded_bytes, model.progress.total_bytes) {
+            (Some(dl), Some(total)) if total > 0 => Some(format!(
+                "{} / {}",
+                i18n::fmt_bytes_for(locale, dl),
+                i18n::fmt_bytes_for(locale, total)
+            )),
+            (Some(dl), None) if dl > 0 => Some(i18n::fmt_bytes_for(locale, dl)),
+            (None, Some(total)) if total > 0 => Some(i18n::fmt_bytes_for(locale, total)),
+            _ => None,
+        },
+    };
+    let transfer = if model.state == State::Downloading && model.retry_in_secs.is_none() {
+        let mut parts = Vec::with_capacity(2);
+        if model.progress.speed.is_finite() && model.progress.speed > 0.0 {
+            parts.push(i18n::fmt_speed_for(locale, model.progress.speed));
+        }
+        if let Some(eta) = model.progress.eta {
+            parts.push(format_eta_left_for(locale, eta));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    } else if model.state == State::Failed && !model.error.trim().is_empty() {
+        Some(model.error.trim().to_string())
+    } else {
+        None
+    };
+    ProgressMetricsText {
+        percent,
+        bytes,
+        transfer,
+    }
+}
+
+/// Centralized download progress block integrated inside media slots:
+/// progress bar on top, followed by a single compact row aligned with both ends of the bar
+/// (file size / transfer details left, percentage / priority / status indicator right).
+pub fn render_download_progress(model: &DownloadProgressModel, p: Palette, cx: &App) -> AnyElement {
+    use crate::media_slot::{
+        INDETERMINATE_WIDTH, PROGRESS_BAR_HEIGHT, indeterminate_pill_left, progress_track_color,
+    };
+
+    let retrying = model.retry_in_secs.is_some();
+    let accent_color = progress_state_color(model.state, retrying, p);
+    let label_color = match model.state {
+        State::Completed if !retrying => p.completed,
+        State::Failed if !retrying => p.failed,
+        _ => p.text_secondary,
+    };
+    let track_color = progress_track_color(p);
+    let state_text = if let Some(secs) = model.retry_in_secs {
+        i18n::t_args(
+            "retry-attempt-status",
+            &[
+                ("attempt", model.retry_count.into()),
+                ("max", model.max_retries.into()),
+                ("secs", secs.into()),
+            ],
+        )
+    } else {
+        state_label(model.state)
+    };
+    let state_icon: AnyElement = if retrying {
+        let ic = icon("rotate-cw").size(px(12.)).text_color(accent_color);
+        if !model.reduce {
+            ic.with_animation(
+                ("retry-spin", model.job_id as usize),
+                Animation::new(Duration::from_millis(1200)).repeat(),
+                |i, t| i.rotate(Radians(t * std::f32::consts::TAU)),
+            )
+            .into_any_element()
+        } else {
+            ic.into_any_element()
+        }
+    } else {
+        let glyph = match model.state {
+            State::Queued => "clock",
+            State::Downloading => "arrow-down",
+            State::Processing => "cog",
+            State::Paused => "pause",
+            State::Completed => "check",
+            State::Failed | State::Interrupted => "circle-alert",
+            State::Cancelled => "circle-x",
+        };
+        icon(glyph)
+            .size(px(12.))
+            .text_color(accent_color)
+            .into_any_element()
+    };
+
+    let stats = format_progress_stats_for(model, i18n::current_locale());
+    let mode = progress_bar_mode(model);
+    let mono = mono_font(cx);
+
+    let bar_fill: Option<AnyElement> = match mode {
+        ProgressBarMode::Indeterminate => {
+            let static_left = (1.0 - INDETERMINATE_WIDTH) * 0.5;
+            if model.reduce {
+                Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(static_left))
+                        .w(relative(INDETERMINATE_WIDTH))
+                        .min_w(px(PROGRESS_BAR_HEIGHT))
+                        .rounded_full()
+                        .bg(accent_color)
+                        .into_any_element(),
+                )
+            } else {
+                Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(relative(INDETERMINATE_WIDTH))
+                        .min_w(px(PROGRESS_BAR_HEIGHT))
+                        .rounded_full()
+                        .bg(accent_color)
+                        .with_animation(
+                            ("proc-indet", model.job_id as usize),
+                            Animation::new(Duration::from_millis(1600)).repeat(),
+                            |d, t| d.left(relative(indeterminate_pill_left(t))),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+        ProgressBarMode::Determinate(fraction) => {
+            let clamped = fraction.clamp(0.0, 1.0);
+            if clamped >= 1.0 {
+                Some(
+                    div()
+                        .h_full()
+                        .w_full()
+                        .rounded_full()
+                        .bg(accent_color)
+                        .into_any_element(),
+                )
+            } else if progress_animates_fraction(model) {
+                Some(
+                    div()
+                        .h_full()
+                        .min_w(px(PROGRESS_BAR_HEIGHT))
+                        .rounded_full()
+                        .bg(accent_color)
+                        .with_spring(
+                            ("dl-progress", model.job_id as usize),
+                            link_bar_spring(clamped, false),
+                            |d, t| d.w(relative(t.clamp(0.0, 1.0))),
+                        )
+                        .into_any_element(),
+                )
+            } else if clamped > 0.0 {
+                Some(
+                    div()
+                        .h_full()
+                        .min_w(px(PROGRESS_BAR_HEIGHT))
+                        .w(relative(clamped))
+                        .rounded_full()
+                        .bg(accent_color)
+                        .into_any_element(),
+                )
+            } else {
+                None
+            }
+        }
+    };
+
+    let priority_el = (model.state != State::Completed
+        && model.priority != DownloadPriority::Normal)
+        .then(|| {
+            let (glyph, color, tip_key) = match model.priority {
+                DownloadPriority::High => ("arrow-up", p.accent, "priority-high-tooltip"),
+                DownloadPriority::Low => ("arrow-down", p.dim, "priority-low-tooltip"),
+                DownloadPriority::Normal => unreachable!(),
+            };
+            div()
+                .id(("prio-ind", model.job_id as usize))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .tooltip(move |w, cx| {
+                    crate::widgets::ClipxTooltip::new(i18n::t(tip_key)).build(w, cx)
+                })
+                .child(icon(glyph).size(px(11.)).text_color(color))
+        });
+
+    let is_failed = model.state == State::Failed && !retrying;
+    let err_tip = (is_failed && !model.error.trim().is_empty()).then(|| model.error.clone());
+    // Completed state already communicates 100% via the full green bar and status label.
+    let display_percent = (model.state != State::Completed || retrying)
+        .then_some(stats.percent)
+        .flatten();
+    let has_bytes = stats.bytes.is_some();
+    let has_transfer = stats.transfer.is_some();
+
+    col()
+        .w_full()
+        .min_w_0()
+        .pt(px(7.))
+        .gap(px(5.))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(PROGRESS_BAR_HEIGHT))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(track_color)
+                .when_some(bar_fill, |d, fill| d.child(fill)),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w_0()
+                .min_h(px(15.))
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(5.))
+                        .when_some(stats.bytes, |d, b| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(mono.clone())
+                                    .text_size(px(11.))
+                                    .text_color(p.dim)
+                                    .child(b),
+                            )
+                        })
+                        .when(has_bytes && has_transfer, |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(p.dim)
+                                    .child("·"),
+                            )
+                        })
+                        .when_some(stats.transfer, |d, text| {
+                            let detail = div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(if is_failed { p.failed } else { p.dim })
+                                .when(!is_failed, |r| r.font_family(mono.clone()))
+                                .child(text);
+                            if let Some(tip) = err_tip {
+                                d.child(
+                                    detail
+                                        .id(("dl-err", model.job_id as usize))
+                                        .tooltip(crate::widgets::tooltip(tip)),
+                                )
+                            } else {
+                                d.child(detail)
+                            }
+                        }),
+                )
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(5.))
+                        .when_some(display_percent, |d, pct| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(mono.clone())
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_secondary)
+                                    .child(pct),
+                            )
+                            .child(div().text_size(px(11.)).text_color(p.dim).child("·"))
+                        })
+                        .when_some(priority_el, |d, el| d.child(el))
+                        .child(state_icon)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(label_color)
+                                .child(state_text),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
 #[derive(Default)]
-pub struct Meter(pub Progress);
+pub struct Meter {
+    pub model: DownloadProgressModel,
+}
 impl Render for Meter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_app(cx);
-        let v = self.0;
-        let fill = div()
-            .h_full()
-            .bg(p.accent)
-            .with_spring(
-                "progress",
-                spring(v.fraction, cx.reduce_motion()),
-                |d, t| d.w(relative(t.clamp(0., 1.))),
-            )
-            .into_any_element();
-        col()
-            .gap_1()
-            .child(caption(
-                format!(
-                    "{:.1}%   ·   {}   {}",
-                    v.fraction * 100.,
-                    speed(v.speed),
-                    v.eta
-                        .map(|n| format!("·   {} left", time(n)))
-                        .unwrap_or_default()
-                ),
-                p,
-            ))
-            .child(div().h(px(3.)).rounded(px(2.)).bg(p.line).child(fill))
+        let mut model = self.model.clone();
+        model.reduce = cx
+            .try_global::<AppController>()
+            .is_some_and(|c| c.prefs.reduce)
+            || cx.reduce_motion();
+        render_download_progress(&model, p, cx)
     }
 }
-fn thumbnail_frame(width: f32, height: f32, p: Palette) -> Div {
-    row()
-        .relative()
-        .justify_center()
-        .w(px(width))
-        .h(px(height))
-        .flex_shrink_0()
-        .rounded(px(5.))
-        .overflow_hidden()
-        .bg(p.hover)
-        .text_color(p.dim)
-}
-
-fn thumbnail_image(path: &std::path::Path) -> Img {
-    img(path.to_owned())
-        .size_full()
-        .rounded(px(5.))
-        .object_fit(ObjectFit::Cover)
-}
-
-pub fn thumbnail(path: &std::path::Path, width: f32, height: f32, p: Palette) -> Div {
-    thumbnail_frame(width, height, p).when_else(
-        path.as_os_str().is_empty(),
-        |d| d.child(icon("film")),
-        |d| d.child(thumbnail_image(path)),
-    )
-}
-
-fn job_thumbnail(job: &Job, width: f32, height: f32, p: Palette, reduce: bool) -> AnyElement {
-    if job.state != State::Completed {
-        return thumbnail(&job.thumbnail, width, height, p).into_any_element();
+fn job_fallback_glyph(job: &Job) -> &'static str {
+    if job.playlist {
+        "list-video"
+    } else if job.media_kind() == MediaKind::Audio {
+        "music"
+    } else {
+        "film"
     }
-    let deleted = job.availability == Availability::Deleted;
-    let path = job.thumbnail.clone();
-    thumbnail_frame(width, height, p)
-        .with_spring(
-            ("deleted-thumbnail", job.id as usize),
-            section_spring(if deleted { 1. } else { 0. }, reduce),
-            move |d, t| {
-                let t = t.clamp(0., 1.);
-                // GPUI's grayscale switch is binary. Cross-fade the same cached
-                // image, accounting for the top layer covering the bottom one.
-                let opacity = 1. - 0.65 * t;
-                let gray = opacity * t;
-                let color = opacity * (1. - t) / (1. - gray);
-                d.when(!path.as_os_str().is_empty() && t < 1., |d| {
-                    d.child(thumbnail_image(&path).opacity(color))
-                })
-                .when(!path.as_os_str().is_empty() && t > 0., |d| {
-                    d.child(
-                        thumbnail_image(&path)
-                            .absolute()
-                            .inset_0()
-                            .grayscale(true)
-                            .opacity(gray),
-                    )
-                })
-                .when(path.as_os_str().is_empty() && t < 1., |d| {
-                    d.child(div().opacity(1. - t).child(icon("film")))
-                })
-                .when(t > 0., |d| {
-                    d.child(
-                        row()
-                            .absolute()
-                            .inset_0()
-                            .justify_center()
-                            .opacity(t)
-                            .child(icon("file-x").size(px(16.)).text_color(p.text)),
-                    )
-                })
-            },
-        )
-        .into_any_element()
 }
 
-/// Shared thumbnail renderer matching the Library's exact `Deleted` state:
-/// desaturated grayscale cross-fade, reduced opacity, and centered `file-x` icon.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn media_availability_thumbnail(
-    id: i64,
-    path: &std::path::Path,
-    fallback_glyph: &'static str,
-    deleted: bool,
-    width: f32,
-    height: f32,
-    reduce: bool,
+/// Shared full-bleed 1:1 square thumbnail for Library media slots.
+pub(crate) fn full_bleed_job_thumbnail(
+    job: &Job,
+    style: crate::media_slot::MediaSlotStyle,
     p: Palette,
+    reduce: bool,
 ) -> AnyElement {
-    let path = path.to_path_buf();
-    thumbnail_frame(width, height, p)
-        .with_spring(
-            ("tool-deleted-thumb", id as usize),
-            section_spring(if deleted { 1. } else { 0. }, reduce),
-            move |d, t| {
-                let t = t.clamp(0., 1.);
-                let opacity = 1. - 0.65 * t;
-                let gray = opacity * t;
-                let color = opacity * (1. - t) / (1. - gray);
-                d.when(!path.as_os_str().is_empty() && t < 1., |d| {
-                    d.child(thumbnail_image(&path).opacity(color))
-                })
-                .when(!path.as_os_str().is_empty() && t > 0., |d| {
-                    d.child(
-                        thumbnail_image(&path)
-                            .absolute()
-                            .inset_0()
-                            .grayscale(true)
-                            .opacity(gray),
-                    )
-                })
-                .when(path.as_os_str().is_empty() && t < 1., |d| {
-                    d.child(
-                        div()
-                            .opacity(1. - t)
-                            .child(icon(fallback_glyph).size(px(18.))),
-                    )
-                })
-                .when(t > 0., |d| {
-                    d.child(
-                        row()
-                            .absolute()
-                            .inset_0()
-                            .justify_center()
-                            .opacity(t)
-                            .child(icon("file-x").size(px(16.)).text_color(p.text)),
-                    )
-                })
-            },
-        )
-        .into_any_element()
+    let glyph = job_fallback_glyph(job);
+    if job.state != State::Completed {
+        return crate::media_slot::full_bleed_thumbnail(&job.thumbnail, glyph, style, p);
+    }
+    crate::media_slot::full_bleed_availability_thumbnail(
+        ("deleted-thumbnail", job.id as usize),
+        &job.thumbnail,
+        glyph,
+        job.availability == Availability::Deleted,
+        style,
+        reduce,
+        p,
+    )
 }
 
 /// Shared `Deleted` pill badge matching the main Library slots.
@@ -1745,26 +2089,35 @@ impl Screen {
                         ))
                     })
             };
+            let prop_slot_style = crate::media_slot::MediaSlotSize::Compact.style();
             let mut body = col().gap(px(6.)).child(
-                row()
-                    .gap_3()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(thumbnail(&j.thumbnail, 88., 50., p))
-                    .child(
-                        col()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(j.name.clone()),
-                            )
-                            .child(caption(state_text.clone(), p)),
-                    ),
+                crate::media_slot::media_slot_card_interactive(
+                    ("props-header", j.id as usize),
+                    prop_slot_style,
+                    false,
+                    false,
+                    p,
+                )
+                .mb_2()
+                .child(full_bleed_job_thumbnail(&j, prop_slot_style, p, true))
+                .child(crate::media_slot::media_slot_content(
+                    prop_slot_style,
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .line_clamp(2)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(j.name.clone()),
+                        )
+                        .child(caption(state_text.clone(), p)),
+                    None,
+                )),
             );
             body = body.child(prop_row(
                 "url",
@@ -1953,6 +2306,13 @@ impl Screen {
             cx.notify()
         }
     }
+    pub(crate) fn meter_model(
+        job: &Job,
+        progress: Progress,
+        prefs: &Settings,
+    ) -> DownloadProgressModel {
+        DownloadProgressModel::from_job(job, progress, prefs, prefs.reduce)
+    }
     fn item(&self, j: &Job, p: Palette, cx: &Context<Self>) -> AnyElement {
         let id = j.id;
         let selected = self.selected.contains(&id);
@@ -1960,7 +2320,7 @@ impl Screen {
         let failed = j.state == State::Failed;
         let editing = self.editing == Some(id);
         let stopped = j.state.retryable();
-        let mut info = col().flex_1().gap(px(3.));
+        let mut info = col().flex_1().min_w_0().gap(px(2.));
         if editing {
             info = info.child(clipboard::input(
                 &self.rename,
@@ -1982,39 +2342,15 @@ impl Screen {
             .ok()
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let show_completed_status = if deleted {
-            false
-        } else if done && !j.missing() {
-            j.meta
+        let show_completed_progress = done
+            && !deleted
+            && !j.missing()
+            && j.meta
                 .completed_at
-                .map(|ts| now_secs.saturating_sub(ts) < 6)
-                .unwrap_or(false)
-        } else {
-            true
-        };
-        let completed_opacity = if done && !j.missing() {
-            j.meta
-                .completed_at
-                .map(|ts| {
-                    let age = now_secs.saturating_sub(ts);
-                    if age < 5 { 1.0 } else { 0.0 }
-                })
-                .unwrap_or(0.0)
-        } else {
-            1.0
-        };
-        let status_text = if let Some(secs) = j.retry_in_secs {
-            i18n::t_args(
-                "retry-attempt-status",
-                &[
-                    ("attempt", j.retry_count.into()),
-                    ("max", self.prefs.max_auto_retries.into()),
-                    ("secs", secs.into()),
-                ],
-            )
-        } else {
-            job_status(j)
-        };
+                .map(|ts| now_secs.saturating_sub(ts) < 5)
+                .unwrap_or(false);
+        let show_progress_block = !done || show_completed_progress;
+        let show_meta_status = done && !deleted && j.missing();
         let priority = j.priority;
         let playlist_counter = if j.playlist && j.state != State::Queued {
             if done {
@@ -2054,169 +2390,63 @@ impl Screen {
             None
         };
         let has_meta = !meta_line.is_empty();
-        info = info.child(
-            row()
-                .min_w_0()
-                .gap(px(6.))
-                .when_some(playlist_counter, |d, count_str| {
-                    d.child(
-                        caption(count_str, p)
-                            .flex_shrink_0()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text),
-                    )
-                    .when(has_meta || show_completed_status, |d| {
+        if playlist_counter.is_some() || has_meta || show_meta_status {
+            info = info.child(
+                row()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .when_some(playlist_counter, |d, count_str| {
                         d.child(
-                            caption("·", p)
+                            caption(count_str, p)
                                 .flex_shrink_0()
-                                .when(!has_meta, |s| s.opacity(completed_opacity)),
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text),
                         )
+                        .when(has_meta || show_meta_status, |d| {
+                            d.child(caption("·", p).flex_shrink_0())
+                        })
                     })
-                })
-                .when(has_meta, |d| {
-                    let tip = full_meta_tooltip.clone();
-                    d.child(
-                        caption(meta_line, p)
-                            .when(deleted, |d| d.opacity(0.86))
-                            .id(("meta", id as usize))
-                            .min_w_0()
-                            .when(!tip.is_empty(), |c| {
-                                c.tooltip(crate::widgets::tooltip(tip.clone()))
-                            }),
-                    )
-                    .when(show_completed_status, |d| {
-                        d.child(caption("·", p).flex_shrink_0().opacity(completed_opacity))
+                    .when(has_meta, |d| {
+                        let tip = full_meta_tooltip.clone();
+                        d.child(
+                            caption(meta_line, p)
+                                .when(deleted, |d| d.opacity(0.86))
+                                .id(("meta", id as usize))
+                                .min_w_0()
+                                .when(!tip.is_empty(), |c| {
+                                    c.tooltip(crate::widgets::tooltip(tip.clone()))
+                                }),
+                        )
+                        .when(show_meta_status, |d| {
+                            d.child(caption("·", p).flex_shrink_0())
+                        })
                     })
-                })
-                .when(show_completed_status, |d| {
-                    let status_color = if done && !j.missing() {
-                        p.ok
-                    } else if failed {
-                        p.bad
-                    } else if j.retry_in_secs.is_some()
-                        || matches!(j.state, State::Downloading | State::Processing)
-                    {
-                        p.accent
-                    } else {
-                        p.dim
-                    };
-                    let reduce = self.prefs.reduce;
-                    let status_icon: AnyElement = if j.retry_in_secs.is_some() {
-                        let ic = icon("rotate-cw").size(px(11.)).text_color(status_color);
-                        if !reduce {
-                            ic.with_animation(
-                                ("retry-spin", id as usize),
-                                Animation::new(Duration::from_millis(1200)).repeat(),
-                                |i, t| i.rotate(Radians(t * std::f32::consts::TAU)),
-                            )
-                            .into_any_element()
-                        } else {
-                            ic.into_any_element()
-                        }
-                    } else {
-                        match j.state {
-                            State::Queued => icon("clock")
-                                .size(px(11.))
-                                .text_color(status_color)
-                                .into_any_element(),
-                            State::Downloading => {
-                                let ic = icon("arrow-down").size(px(11.)).text_color(status_color);
-                                if !reduce {
-                                    ic.with_animation(
-                                        ("dl-pulse", id as usize),
-                                        Animation::new(Duration::from_millis(1100)).repeat(),
-                                        |i, t| {
-                                            let a = 0.55
-                                                + 0.45 * (t * std::f32::consts::TAU).sin().abs();
-                                            i.opacity(a)
-                                        },
-                                    )
-                                    .into_any_element()
-                                } else {
-                                    ic.into_any_element()
-                                }
-                            }
-                            State::Processing => {
-                                let ic = icon("cog").size(px(11.)).text_color(status_color);
-                                if !reduce {
-                                    ic.with_animation(
-                                        ("proc-spin", id as usize),
-                                        Animation::new(Duration::from_millis(1800)).repeat(),
-                                        |i, t| i.rotate(Radians(t * std::f32::consts::TAU)),
-                                    )
-                                    .into_any_element()
-                                } else {
-                                    ic.into_any_element()
-                                }
-                            }
-                            State::Paused => icon("pause")
-                                .size(px(11.))
-                                .text_color(status_color)
-                                .into_any_element(),
-                            State::Completed if j.missing() => icon("circle-alert")
-                                .size(px(11.))
-                                .text_color(status_color)
-                                .into_any_element(),
-                            State::Completed => icon("check")
-                                .size(px(11.))
-                                .text_color(status_color)
-                                .into_any_element(),
-                            State::Failed | State::Interrupted => icon("circle-alert")
-                                .size(px(11.))
-                                .text_color(status_color)
-                                .into_any_element(),
-                            State::Cancelled => icon("circle-x")
-                                .size(px(11.))
-                                .text_color(status_color)
-                                .into_any_element(),
-                        }
-                    };
-                    d.child(
-                        row()
-                            .flex_shrink_0()
-                            .gap(px(4.))
-                            .opacity(completed_opacity)
-                            .child(status_icon)
-                            .child(caption(status_text, p).text_color(if done && !j.missing() {
-                                p.ok
-                            } else if failed {
-                                p.bad
-                            } else {
-                                p.dim
-                            }))
-                            .when(
-                                !done && !j.missing() && priority != DownloadPriority::Normal,
-                                |r| {
-                                    let (glyph, color, tip_key) = match priority {
-                                        DownloadPriority::High => {
-                                            ("arrow-up", p.accent, "priority-high-tooltip")
-                                        }
-                                        DownloadPriority::Low => {
-                                            ("arrow-down", p.dim, "priority-low-tooltip")
-                                        }
-                                        DownloadPriority::Normal => unreachable!(),
-                                    };
-                                    r.child(
-                                        div()
-                                            .id(("prio-ind", id as usize))
-                                            .flex()
-                                            .items_center()
-                                            .tooltip(move |w, cx| {
-                                                crate::widgets::ClipxTooltip::new(i18n::t(tip_key))
-                                                    .build(w, cx)
-                                            })
-                                            .child(icon(glyph).size(px(11.)).text_color(color)),
-                                    )
-                                },
-                            ),
-                    )
-                }),
-        );
-        if j.state == State::Downloading || (j.playlist && j.state == State::Processing) {
-            info = info.child(self.meters[&id].clone())
+                    .when(show_meta_status, |d| {
+                        d.child(
+                            row()
+                                .flex_shrink_0()
+                                .gap(px(4.))
+                                .child(icon("circle-alert").size(px(11.)).text_color(p.dim))
+                                .child(caption(job_status(j), p).text_color(p.dim)),
+                        )
+                    }),
+            );
         }
-        if failed {
-            info = info.child(caption(j.error.clone(), p).text_color(p.bad))
+        if show_progress_block {
+            if j.state == State::Downloading
+                && let Some(meter) = self.meters.get(&id)
+            {
+                info = info.child(meter.clone());
+            } else {
+                let last_progress = self
+                    .meters
+                    .get(&id)
+                    .map(|m| m.read(cx).model.progress)
+                    .unwrap_or_default();
+                let reduce = self.prefs.reduce || cx.reduce_motion();
+                let model = DownloadProgressModel::from_job(j, last_progress, &self.prefs, reduce);
+                info = info.child(render_download_progress(&model, p, cx));
+            }
         }
         let weak = cx.weak_entity();
         let state = j.state;
@@ -2310,48 +2540,38 @@ impl Screen {
         }
         let multi_ctx = (!j.missing() && self.selected.len() > 1 && selected)
             .then(|| self.multi_menu_data(false, p, cx));
-        let line = row()
-            .id(("job", id as usize))
-            .relative()
-            .h(px(90.))
-            .w_full()
-            .gap_3()
-            .border_b_1()
-            .border_color(p.line)
-            .px_3()
-            .when(selected, |d| {
-                d.bg(p.selected).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(p.accent),
-                )
-            })
-            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-            .when(!editing, |d| {
-                d.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |s, _, w, cx| {
-                        if !s.selected.contains(&id) {
-                            s.selected = HashSet::from([id]);
-                            s.selection_anchor = Some(id);
-                            w.focus(&s.focus, cx);
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
-                    cx.stop_propagation();
-                    s.handle_item_click(id, ev, true, w, cx);
-                }))
-            })
-            .child(job_thumbnail(j, 94., 54., p, self.prefs.reduce))
-            .child(info)
-            .child(actions);
-        line.context_menu(move |menu, window, cx| {
+        let slot_style = crate::media_slot::MediaSlotSize::Regular.style();
+        let slot =
+            crate::media_slot::media_slot_card(("job", id as usize), slot_style, selected, p)
+                .when(!editing, |d| {
+                    d.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, _, w, cx| {
+                            if !s.selected.contains(&id) {
+                                s.selected = HashSet::from([id]);
+                                s.selection_anchor = Some(id);
+                                w.focus(&s.focus, cx);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.handle_item_click(id, ev, true, w, cx);
+                    }))
+                })
+                .child(full_bleed_job_thumbnail(
+                    j,
+                    slot_style,
+                    p,
+                    self.prefs.reduce,
+                ))
+                .child(crate::media_slot::media_slot_content(
+                    slot_style,
+                    info,
+                    Some(actions.into_any_element()),
+                ));
+        let line = slot.context_menu(move |menu, window, cx| {
             if let Some(ref multi) = multi_ctx {
                 return populate_multi_menu(menu, multi, window, cx);
             }
@@ -2550,8 +2770,8 @@ impl Screen {
                 }
             }
             m
-        })
-        .into_any_element()
+        });
+        crate::media_slot::media_slot_wrapper(line).into_any_element()
     }
     pub fn list(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
         let indices = self.visible(cx);
@@ -2658,24 +2878,18 @@ impl Screen {
                     continue;
                 }
                 body = body.child(
-                    row()
-                        .w_full()
-                        .px_4()
-                        .py(px(6.))
-                        .bg(p.rail)
-                        .border_b_1()
-                        .border_color(p.line)
-                        .child(
-                            caption(i18n::t(group_key), p)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(11.5))
-                                .text_color(p.dim),
-                        ),
+                    row().w_full().px_4().pt(px(10.)).pb(px(4.)).child(
+                        caption(i18n::t(group_key), p)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(11.5))
+                            .text_color(p.dim),
+                    ),
                 );
                 for idx in group_indices {
                     body = body.child(self.history_item(&self.jobs[idx], p, cx));
                 }
             }
+            body = body.pb(px(8.));
             return div()
                 .flex_1()
                 .min_h_0()
@@ -2703,6 +2917,7 @@ impl Screen {
             .flex_1()
             .min_h_0()
             .size_full()
+            .pt(px(4.))
             .border_t_1()
             .border_color(p.line)
             .child(list_el);
@@ -2978,7 +3193,7 @@ impl Screen {
                                 .flex()
                                 .flex_col()
                                 .w_full()
-                                .gap(px(2.))
+                                .gap(px(5.))
                                 .children(filtered.into_iter().map(|item| {
                                     let exists = !item.file.as_os_str().is_empty()
                                         && !unavailable_tracks.contains(&item.index);
@@ -2991,93 +3206,77 @@ impl Screen {
                                     let media_ic = if item.audio { "music" } else { "video" };
                                     let wt = w_tracks.clone();
                                     let pop_dismiss = pop_entity.clone();
-                                    let thumb_el = if !job_thumb.as_os_str().is_empty() {
-                                        div()
-                                            .w(px(56.))
-                                            .h(px(32.))
-                                            .flex_shrink_0()
-                                            .rounded(px(5.))
-                                            .overflow_hidden()
-                                            .bg(p.hover)
-                                            .child(
-                                                img(job_thumb.clone())
-                                                    .size_full()
-                                                    .rounded(px(5.))
-                                                    .object_fit(ObjectFit::Cover),
-                                            )
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .w(px(56.))
-                                            .h(px(32.))
-                                            .flex_shrink_0()
-                                            .rounded(px(5.))
-                                            .bg(p.hover)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon(media_ic).size(px(14.)).text_color(p.dim))
-                                            .into_any_element()
-                                    };
-                                    row()
-                                        .id(SharedString::from(format!(
-                                            "pl-pop-track-{id}-{item_idx}"
-                                        )))
-                                        .w_full()
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .py(px(6.))
-                                        .gap(px(10.))
-                                        .rounded(px(6.))
-                                        .items_center()
-                                        .when(!exists, |d| d.opacity(0.45))
-                                        .when(exists, |d| {
-                                            d.cursor_pointer()
-                                                .hover(|d| d.bg(p.hover))
-                                                .active(|d| d.bg(p.selected))
-                                                .on_click(move |_, w, cx| {
-                                                    pop_dismiss.update(cx, |st, cx| {
-                                                        st.dismiss(w, cx);
-                                                    });
-                                                    let _ = wt.update(cx, |s, cx| {
-                                                        s.open_playlist_popover = None;
-                                                        s.open_media_path(&file_path, w, cx);
-                                                    });
-                                                })
+                                    let track_style =
+                                        crate::media_slot::MediaSlotSize::Dense.style();
+                                    let thumb_el = crate::media_slot::full_bleed_thumbnail(
+                                        &job_thumb,
+                                        media_ic,
+                                        track_style,
+                                        p,
+                                    );
+                                    crate::media_slot::media_slot_card_interactive(
+                                        SharedString::from(format!("pl-pop-track-{id}-{item_idx}")),
+                                        track_style,
+                                        false,
+                                        exists,
+                                        p,
+                                    )
+                                    .when(!exists, |d| d.opacity(0.45))
+                                    .when(exists, |d| {
+                                        d.active(|d| d.bg(p.selected)).on_click(move |_, w, cx| {
+                                            pop_dismiss.update(cx, |st, cx| {
+                                                st.dismiss(w, cx);
+                                            });
+                                            let _ = wt.update(cx, |s, cx| {
+                                                s.open_playlist_popover = None;
+                                                s.open_media_path(&file_path, w, cx);
+                                            });
                                         })
-                                        .tooltip(crate::widgets::tooltip(title_tip.clone()))
-                                        .child(
-                                            caption(num_str, p)
-                                                .w(px(20.))
-                                                .flex_shrink_0()
-                                                .text_color(p.dim),
-                                        )
-                                        .child(thumb_el)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
+                                    })
+                                    .tooltip(crate::widgets::tooltip(title_tip.clone()))
+                                    .child(thumb_el)
+                                    .child(
+                                        crate::media_slot::media_slot_content(
+                                            track_style,
+                                            row()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .gap(px(2.))
+                                                .gap(px(8.))
+                                                .items_center()
+                                                .child(
+                                                    caption(num_str, p)
+                                                        .w(px(20.))
+                                                        .flex_shrink_0()
+                                                        .text_color(p.dim),
+                                                )
                                                 .child(
                                                     div()
-                                                        .w_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .flex_1()
                                                         .min_w_0()
-                                                        .truncate()
-                                                        .text_size(px(12.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(p.text)
-                                                        .child(title_disp),
-                                                )
-                                                .when_some(dur_str, |d, ds| {
-                                                    d.child(
-                                                        caption(ds, p)
-                                                            .text_size(px(11.))
-                                                            .text_color(p.dim),
-                                                    )
-                                                }),
-                                        )
+                                                        .gap(px(1.))
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_size(px(12.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(p.text)
+                                                                .child(title_disp),
+                                                        )
+                                                        .when_some(dur_str, |d, ds| {
+                                                            d.child(
+                                                                caption(ds, p)
+                                                                    .text_size(px(11.))
+                                                                    .text_color(p.dim),
+                                                            )
+                                                        }),
+                                                ),
+                                            None,
+                                        ),
+                                    )
                                 }));
                             // Wrap in a scrollable container only when list exceeds ~6 items
                             // so short playlists hug their content with zero empty space.
@@ -3125,6 +3324,9 @@ impl Screen {
             "—".into()
         };
         let mut details: Vec<String> = Vec::new();
+        if ts > 0 {
+            details.push(clock_str);
+        }
         if let Some(plat) = j.platform_name() {
             details.push(plat);
         }
@@ -3157,92 +3359,86 @@ impl Screen {
             .then(|| self.multi_menu_data(true, p, cx));
         let ctx_completed = done.then(|| self.completed_menu_data(j, true, p, cx));
         let ctx_stopped = (!done).then(|| self.stopped_menu_data(j, true, p, cx));
-        row()
-            .id(("history-item", id as usize))
-            .relative()
-            .w_full()
-            .min_h(px(64.))
-            .px_4()
-            .py_2()
-            .gap_3()
-            .items_center()
-            .border_b_1()
-            .border_color(p.line)
-            .when(selected, |d| {
-                d.bg(p.selected).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(p.accent),
-                )
-            })
-            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |s, _, w, cx| {
-                    if !s.selected.contains(&id) {
-                        s.selected = HashSet::from([id]);
-                        s.selection_anchor = Some(id);
-                        w.focus(&s.focus, cx);
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                s.handle_item_click(id, ev, true, w, cx);
-            }))
-            .child(
-                caption(clock_str, p)
-                    .w(px(44.))
-                    .flex_shrink_0()
-                    .text_color(p.dim),
-            )
-            .child(job_thumbnail(j, 64., 36., p, self.prefs.reduce))
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(job_title(
-                        j,
-                        p,
-                        "hist-badge",
-                        self.prefs.metadata.show_type_icons,
-                    ))
-                    .child(
+        let has_details = !details.is_empty();
+        let show_hist_status = !deleted && (!done || j.missing());
+        let hist_style = crate::media_slot::MediaSlotSize::History.style();
+        let slot = crate::media_slot::media_slot_card(
+            ("history-item", id as usize),
+            hist_style,
+            selected,
+            p,
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, _, w, cx| {
+                if !s.selected.contains(&id) {
+                    s.selected = HashSet::from([id]);
+                    s.selection_anchor = Some(id);
+                    w.focus(&s.focus, cx);
+                    cx.notify();
+                }
+            }),
+        )
+        .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            s.handle_item_click(id, ev, true, w, cx);
+        }))
+        .child(full_bleed_job_thumbnail(
+            j,
+            hist_style,
+            p,
+            self.prefs.reduce,
+        ))
+        .child(crate::media_slot::media_slot_content(
+            hist_style,
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(job_title(
+                    j,
+                    p,
+                    "hist-badge",
+                    self.prefs.metadata.show_type_icons,
+                ))
+                .when(has_details || show_hist_status, |d| {
+                    d.child(
                         row()
+                            .min_w_0()
                             .gap(px(6.))
                             .items_center()
-                            .child(
-                                caption(details.join(" · "), p).when(deleted, |d| d.opacity(0.86)),
-                            )
-                            .when(!deleted && (!done || j.missing()), |d| {
-                                d.when(!details.is_empty(), |d| d.child(caption("·", p)))
-                                    .child(caption(job_status(j), p).text_color(if failed {
-                                        p.bad
-                                    } else {
-                                        p.dim
-                                    }))
+                            .when(has_details, |d| {
+                                d.child(
+                                    caption(details.join(" · "), p)
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(deleted, |d| d.opacity(0.86)),
+                                )
+                            })
+                            .when(show_hist_status, |d| {
+                                d.when(has_details, |d| d.child(caption("·", p).flex_shrink_0()))
+                                    .child(
+                                        caption(job_status(j), p)
+                                            .flex_shrink_0()
+                                            .text_color(if failed { p.bad } else { p.dim }),
+                                    )
                             }),
-                    ),
-            )
-            .child(actions)
-            .context_menu(move |menu, w, cx| {
-                if let Some(ref multi) = multi_ctx {
-                    populate_multi_menu(menu, multi, w, cx)
-                } else if let Some(ref data) = ctx_completed {
-                    populate_completed_menu(menu, data, w, cx)
-                } else if let Some(ref data) = ctx_stopped {
-                    populate_stopped_menu(menu, data, w, cx)
-                } else {
-                    menu
-                }
-            })
-            .into_any_element()
+                    )
+                }),
+            Some(actions.into_any_element()),
+        ))
+        .context_menu(move |menu, w, cx| {
+            if let Some(ref multi) = multi_ctx {
+                populate_multi_menu(menu, multi, w, cx)
+            } else if let Some(ref data) = ctx_completed {
+                populate_completed_menu(menu, data, w, cx)
+            } else if let Some(ref data) = ctx_stopped {
+                populate_stopped_menu(menu, data, w, cx)
+            } else {
+                menu
+            }
+        });
+        crate::media_slot::media_slot_wrapper(slot).into_any_element()
     }
 
     fn wrap_downloads_bg_menu(
@@ -3643,6 +3839,246 @@ impl Screen {
                     .into_any_element()
             }
             _ => base_area.into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_progress() -> Progress {
+        Progress {
+            fraction: 0.38,
+            speed: 3.4 * 1024.0 * 1024.0,
+            eta: Some(23),
+            downloaded_bytes: Some((48.6 * 1024.0 * 1024.0) as u64),
+            total_bytes: Some(128 * 1024 * 1024),
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn formats_eta_compactly() {
+        assert_eq!(format_eta(23), "23s");
+        assert_eq!(format_eta(0), "0s");
+        assert_eq!(format_eta(83), "1m 23s");
+        assert_eq!(format_eta(3725), "1h 02m");
+    }
+
+    #[::core::prelude::v1::test]
+    fn formats_downloading_progress_for_en_us_and_pt_br() {
+        let model = DownloadProgressModel {
+            state: State::Downloading,
+            progress: sample_progress(),
+            ..Default::default()
+        };
+        let en = format_progress_stats_for(&model, i18n::Locale::EnUs);
+        assert_eq!(en.percent.as_deref(), Some("38.0%"));
+        assert_eq!(en.bytes.as_deref(), Some("48.6 MiB / 128.0 MiB"));
+        assert_eq!(en.transfer.as_deref(), Some("3.4 MiB/s · 23s left"));
+
+        let pt = format_progress_stats_for(&model, i18n::Locale::PtBr);
+        assert_eq!(pt.percent.as_deref(), Some("38,0%"));
+        assert_eq!(pt.bytes.as_deref(), Some("48,6 MiB / 128,0 MiB"));
+        assert_eq!(pt.transfer.as_deref(), Some("3,4 MiB/s · 23s restantes"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn handles_unknown_total_and_missing_speed_or_eta() {
+        let model = DownloadProgressModel {
+            state: State::Downloading,
+            progress: Progress {
+                fraction: 0.0,
+                speed: 0.0,
+                eta: None,
+                downloaded_bytes: Some(12 * 1024 * 1024),
+                total_bytes: None,
+            },
+            ..Default::default()
+        };
+        let stats = format_progress_stats_for(&model, i18n::Locale::EnUs);
+        assert_eq!(stats.percent, None);
+        assert_eq!(stats.bytes.as_deref(), Some("12.0 MiB"));
+        assert_eq!(stats.transfer, None);
+
+        let only_speed = DownloadProgressModel {
+            progress: Progress {
+                speed: 1024.0 * 1024.0,
+                ..model.progress
+            },
+            ..model
+        };
+        assert_eq!(
+            format_progress_stats_for(&only_speed, i18n::Locale::EnUs)
+                .transfer
+                .as_deref(),
+            Some("1.0 MiB/s")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn state_rules_preserve_progress_and_suppress_stale_transfer_info() {
+        let base = sample_progress();
+
+        let queued = DownloadProgressModel {
+            state: State::Queued,
+            progress: Progress::default(),
+            ..Default::default()
+        };
+        assert_eq!(
+            progress_bar_mode(&queued),
+            ProgressBarMode::Determinate(0.0)
+        );
+        assert_eq!(
+            format_progress_stats_for(&queued, i18n::Locale::EnUs),
+            ProgressMetricsText {
+                percent: None,
+                bytes: None,
+                transfer: None,
+            }
+        );
+
+        let paused = DownloadProgressModel {
+            state: State::Paused,
+            progress: base,
+            ..Default::default()
+        };
+        assert_eq!(
+            progress_bar_mode(&paused),
+            ProgressBarMode::Determinate(0.38)
+        );
+        let paused_stats = format_progress_stats_for(&paused, i18n::Locale::EnUs);
+        assert_eq!(paused_stats.percent.as_deref(), Some("38.0%"));
+        assert_eq!(paused_stats.bytes.as_deref(), Some("48.6 MiB / 128.0 MiB"));
+        assert_eq!(paused_stats.transfer, None);
+
+        let failed = DownloadProgressModel {
+            state: State::Failed,
+            progress: base,
+            error: "HTTP 403 Forbidden".into(),
+            ..Default::default()
+        };
+        let failed_stats = format_progress_stats_for(&failed, i18n::Locale::EnUs);
+        assert_eq!(failed_stats.percent.as_deref(), Some("38.0%"));
+        assert_eq!(failed_stats.transfer.as_deref(), Some("HTTP 403 Forbidden"));
+
+        let cancelled = DownloadProgressModel {
+            state: State::Cancelled,
+            progress: base,
+            ..Default::default()
+        };
+        let cancelled_stats = format_progress_stats_for(&cancelled, i18n::Locale::EnUs);
+        assert_eq!(cancelled_stats.percent, None);
+        assert_eq!(cancelled_stats.transfer, None);
+        assert_eq!(
+            cancelled_stats.bytes.as_deref(),
+            Some("48.6 MiB / 128.0 MiB")
+        );
+
+        let completed = DownloadProgressModel {
+            state: State::Completed,
+            progress: base,
+            known_size: Some(128 * 1024 * 1024),
+            ..Default::default()
+        };
+        assert_eq!(
+            progress_bar_mode(&completed),
+            ProgressBarMode::Determinate(1.0)
+        );
+        let completed_stats = format_progress_stats_for(&completed, i18n::Locale::EnUs);
+        assert_eq!(completed_stats.percent.as_deref(), Some("100.0%"));
+        assert_eq!(completed_stats.bytes.as_deref(), Some("128.0 MiB"));
+        assert_eq!(completed_stats.transfer, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn processing_is_indeterminate_unless_playlist_has_measurable_progress() {
+        let single_proc = DownloadProgressModel {
+            state: State::Processing,
+            progress: sample_progress(),
+            playlist: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            progress_bar_mode(&single_proc),
+            ProgressBarMode::Indeterminate
+        );
+        assert_eq!(
+            format_progress_stats_for(&single_proc, i18n::Locale::EnUs).percent,
+            None
+        );
+
+        let playlist_proc = DownloadProgressModel {
+            playlist: true,
+            ..single_proc
+        };
+        assert_eq!(
+            progress_bar_mode(&playlist_proc),
+            ProgressBarMode::Determinate(0.38)
+        );
+        assert_eq!(
+            format_progress_stats_for(&playlist_proc, i18n::Locale::EnUs)
+                .percent
+                .as_deref(),
+            Some("38.0%")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn progress_interpolation_gates_by_state_retry_and_reduce_motion() {
+        let active = DownloadProgressModel {
+            state: State::Downloading,
+            progress: sample_progress(),
+            ..Default::default()
+        };
+        assert!(progress_animates_fraction(&active));
+        assert!(!progress_animates_fraction(&DownloadProgressModel {
+            reduce: true,
+            ..active.clone()
+        }));
+        assert!(!progress_animates_fraction(&DownloadProgressModel {
+            retry_in_secs: Some(5),
+            ..active.clone()
+        }));
+        assert!(!progress_animates_fraction(&DownloadProgressModel {
+            progress: Progress::default(),
+            ..active.clone()
+        }));
+        for state in [
+            State::Queued,
+            State::Processing,
+            State::Paused,
+            State::Interrupted,
+            State::Completed,
+            State::Failed,
+            State::Cancelled,
+        ] {
+            assert!(
+                !progress_animates_fraction(&DownloadProgressModel {
+                    state,
+                    ..active.clone()
+                }),
+                "unexpected animation for {state:?}"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn semantic_colors_follow_theme_engine_for_all_builtin_themes() {
+        for theme_id in ThemeId::ALL {
+            let p = Palette::for_theme(theme_id, None);
+            assert_eq!(progress_state_color(State::Downloading, false, p), p.accent);
+            assert_eq!(progress_state_color(State::Queued, true, p), p.accent);
+            assert_eq!(progress_state_color(State::Processing, false, p), p.info);
+            assert_eq!(progress_state_color(State::Paused, false, p), p.paused);
+            assert_eq!(progress_state_color(State::Interrupted, false, p), p.paused);
+            assert_eq!(
+                progress_state_color(State::Completed, false, p),
+                p.completed
+            );
+            assert_eq!(progress_state_color(State::Failed, false, p), p.failed);
+            assert_eq!(progress_state_color(State::Cancelled, false, p), p.dim);
+            assert_eq!(progress_state_color(State::Queued, false, p), p.queued);
         }
     }
 }

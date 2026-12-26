@@ -417,6 +417,66 @@ fn handles_etag_304_and_rate_limit_429() {
 }
 
 #[test]
+fn selects_v26_4_1_for_v26_3_and_v26_4_clients_and_ignores_prereleases() {
+    let source = ReleaseSource::official();
+    let json = serde_json::json!([
+        {
+            "tag_name": "v26.4.1",
+            "html_url": "https://github.com/vegecederi/ClipX/releases/tag/v26.4.1",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{
+                "name": "ClipX-26.4.1-linux-x86_64.AppImage",
+                "browser_download_url": "https://github.com/vegecederi/ClipX/releases/download/v26.4.1/ClipX-26.4.1-linux-x86_64.AppImage",
+                "size": 1024,
+                "digest": null
+            }]
+        },
+        {
+            "tag_name": "v26.4.2",
+            "html_url": "https://github.com/vegecederi/ClipX/releases/tag/v26.4.2",
+            "draft": false,
+            "prerelease": true,
+            "assets": [{
+                "name": "ClipX-26.4.2-linux-x86_64.AppImage",
+                "browser_download_url": "https://github.com/vegecederi/ClipX/releases/download/v26.4.2/ClipX-26.4.2-linux-x86_64.AppImage",
+                "size": 1024,
+                "digest": null
+            }]
+        },
+        {
+            "tag_name": "v26.4.10",
+            "html_url": "https://github.com/vegecederi/ClipX/releases/tag/v26.4.10",
+            "draft": true,
+            "prerelease": false,
+            "assets": []
+        }
+    ]);
+    let bytes = serde_json::to_vec(&json).unwrap();
+    for installed in [ClipxVersion::new(26, 3, 0), ClipxVersion::new(26, 4, 0)] {
+        let out = select_latest_stable_from_list_json(
+            &source,
+            &bytes,
+            installed,
+            PlatformTarget::LinuxX86_64,
+        )
+        .unwrap();
+        match out {
+            CheckOutcome::UpdateAvailable(meta) => {
+                assert_eq!(meta.version, ClipxVersion::new(26, 4, 1));
+                assert_eq!(meta.tag_name, "v26.4.1");
+                assert_eq!(meta.asset.name, "ClipX-26.4.1-linux-x86_64.AppImage");
+            }
+            other => panic!("expected v26.4.1 update for {installed}, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        PlatformTarget::WindowsX86_64.expected_asset_name(ClipxVersion::new(26, 4, 1)),
+        "ClipX-26.4.1-windows-x64-setup.exe"
+    );
+}
+
+#[test]
 fn updater_rejects_bad_hash_and_missing_attestation() {
     let payload = b"pretend-appimage-bytes".to_vec();
     let real_sha = clipx_updater::github::hex_lower(&Sha256::digest(&payload));

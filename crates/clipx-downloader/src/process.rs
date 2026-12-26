@@ -795,7 +795,10 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
                 emit(Event::Processing(j.id));
             }
         } else if let Some((p, cli_line, is_finished)) = parse_progress_line(line) {
-            if (last.is_some() || p.fraction > 0. || p.speed > 0.)
+            if (last.is_some()
+                || p.fraction > 0.
+                || p.speed > 0.
+                || p.downloaded_bytes.is_some_and(|b| b > 0))
                 && (p.fraction >= 1.
                     || last.is_none_or(|t: Instant| t.elapsed() > Duration::from_millis(180)))
             {
@@ -1100,6 +1103,8 @@ mod unit_tests {
         )
         .expect("progress line");
         assert!((p.fraction - 0.5).abs() < 1e-6);
+        assert_eq!(p.downloaded_bytes, Some(50));
+        assert_eq!(p.total_bytes, Some(100));
         assert_eq!(p.eta, Some(2));
         assert_eq!(
             cli,

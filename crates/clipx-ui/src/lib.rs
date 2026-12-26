@@ -5,6 +5,7 @@ mod converter;
 mod design;
 mod download_window;
 mod library;
+mod media_slot;
 mod panel;
 mod profiles_window;
 mod settings;
@@ -312,7 +313,7 @@ fn sync_gpui_theme_colors(p: Palette, active: bool, cx: &mut App) {
         t.radius = ft.popup_radius;
         t.shadow = true;
         t.window_radius = px(9.);
-        t.window_border = if active { p.line } else { p.line.opacity(0.6) };
+        t.window_border = window_frame_border_color(active, p);
 
         // Core surfaces & typography
         t.background = p.bg;
@@ -1620,7 +1621,10 @@ impl Screen {
         .detach();
         let meters = jobs
             .iter()
-            .map(|j| (j.id, cx.new(|_| library::Meter::default())))
+            .map(|j| {
+                let model = Self::meter_model(j, Progress::default(), &prefs);
+                (j.id, cx.new(|_| library::Meter { model }))
+            })
             .collect();
         let collapsed = prefs.sidebar_collapsed;
         Self {
@@ -2141,16 +2145,27 @@ impl Screen {
                 }
                 let id = j.id;
                 if let Some(old) = self.jobs.iter_mut().find(|x| x.id == id) {
-                    if j.state == State::Queued {
-                        self.meters
-                            .insert(id, cx.new(|_| library::Meter::default()));
+                    let reset_progress = j.state == State::Queued && old.state != State::Queued;
+                    if let Some(m) = self.meters.get(&id) {
+                        m.update(cx, |m, cx| {
+                            let prev = if reset_progress {
+                                Progress::default()
+                            } else {
+                                m.model.progress
+                            };
+                            m.model = Self::meter_model(&j, prev, &self.prefs);
+                            cx.notify();
+                        });
+                    } else {
+                        let model = Self::meter_model(&j, Progress::default(), &self.prefs);
+                        self.meters.insert(id, cx.new(|_| library::Meter { model }));
                     }
                     *old = *j
                 } else {
                     self.jobs.insert(0, *j);
                     self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                    self.meters
-                        .insert(id, cx.new(|_| library::Meter::default()));
+                    let model = Self::meter_model(&self.jobs[0], Progress::default(), &self.prefs);
+                    self.meters.insert(id, cx.new(|_| library::Meter { model }));
                 }
                 if newly_completed {
                     self.record_recent_completion(w, cx);
@@ -2192,7 +2207,7 @@ impl Screen {
                 }
                 if let Some(m) = self.meters.get(&id) {
                     m.update(cx, |m, cx| {
-                        m.0 = p;
+                        m.model.progress = p;
                         cx.notify()
                     });
                 }
@@ -2572,6 +2587,14 @@ impl Screen {
                                     false,
                                     cx,
                                 );
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(i18n::t("profile-window-title"))
+                            .icon(icon("bookmark").small())
+                            .on_click(|_, _, cx| {
+                                profiles_window::open_profiles_window(cx);
                             }),
                     )
             };
@@ -4483,7 +4506,7 @@ impl Render for Screen {
             )
             .into_any_element()
         };
-        col()
+        with_windows_window_frame(col(), w, p)
             .size_full()
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)

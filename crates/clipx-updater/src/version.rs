@@ -1,8 +1,9 @@
-//! Version parsing and numeric comparison tailored to ClipX release tags (`v26.3`, `v26.10`, `26.3.0`).
+//! Version parsing and numeric comparison tailored to ClipX CalVer release tags
+//! (`v26.3`, `v26.4`, `v26.4.1`, `v26.4.10`, `v26.5`, `v27.1`).
 use std::cmp::Ordering;
 use std::fmt;
 
-/// Parsed ClipX release version (major, minor, patch).
+/// Parsed ClipX stable release version (major, minor, patch).
 ///
 /// Pre-release and build-metadata suffixes are intentionally rejected for stable
 /// release matching so drafts, alphas, betas, and RCs are never offered as updates.
@@ -22,9 +23,10 @@ impl ClipxVersion {
         }
     }
 
-    /// Parses a stable ClipX version string or tag such as `"v26.4"`, `"26.4"`, `"v26.10.1"`, or `"26.3.0"`.
-    /// Rejects pre-release tags (`-alpha`, `-beta`, `-rc`, etc.), empty parts, non-ASCII digits,
-    /// leading/trailing whitespace, or invalid component counts.
+    /// Parses a stable numeric ClipX version string or tag such as `"v26.4"`,
+    /// `"26.4"`, `"v26.4.1"`, `"v26.4.10"`, `"v26.5"`, or `"27.1.0"`.
+    /// Rejects non-numeric suffixes, pre-release tags (`-alpha`, `-beta`, `-rc`, etc.),
+    /// empty parts, non-ASCII digits, leading/trailing whitespace, or invalid counts.
     pub fn parse_stable(raw: &str) -> Option<Self> {
         if raw.is_empty() || raw != raw.trim() {
             return None;
@@ -62,7 +64,7 @@ impl ClipxVersion {
         self > installed
     }
 
-    /// Returns the short tag form used by ClipX releases (e.g. `"v26.4"` or `"v26.4.1"`).
+    /// Returns the official tag form used by ClipX releases (e.g. `"v26.4"` or `"v26.4.1"`).
     pub fn to_tag(self) -> String {
         if self.patch == 0 {
             format!("v{}.{}", self.major, self.minor)
@@ -106,21 +108,32 @@ mod tests {
     #[test]
     fn parses_valid_stable_versions() {
         assert_eq!(
+            ClipxVersion::parse_stable("v26.3"),
+            Some(ClipxVersion::new(26, 3, 0))
+        );
+        assert_eq!(
             ClipxVersion::parse_stable("v26.4"),
             Some(ClipxVersion::new(26, 4, 0))
         );
         assert_eq!(
-            ClipxVersion::parse_stable("26.3.0"),
-            Some(ClipxVersion::new(26, 3, 0))
+            ClipxVersion::parse_stable("26.4.1"),
+            Some(ClipxVersion::new(26, 4, 1))
         );
         assert_eq!(
-            ClipxVersion::parse_stable("v26.10"),
-            Some(ClipxVersion::new(26, 10, 0))
+            ClipxVersion::parse_stable("v26.4.10"),
+            Some(ClipxVersion::new(26, 4, 10))
         );
         assert_eq!(
-            ClipxVersion::parse_stable("v26.10.2"),
-            Some(ClipxVersion::new(26, 10, 2))
+            ClipxVersion::parse_stable("v26.5"),
+            Some(ClipxVersion::new(26, 5, 0))
         );
+        assert_eq!(
+            ClipxVersion::parse_stable("v27.1"),
+            Some(ClipxVersion::new(27, 1, 0))
+        );
+        assert_eq!(ClipxVersion::new(26, 4, 0).to_tag(), "v26.4");
+        assert_eq!(ClipxVersion::new(26, 4, 1).to_tag(), "v26.4.1");
+        assert_eq!(ClipxVersion::new(26, 4, 10).to_asset_version(), "26.4.10");
     }
 
     #[test]
@@ -130,6 +143,7 @@ mod tests {
             "v26.1-alpha",
             "v26.4-beta.1",
             "v26.4-rc1",
+            "v26.4-hotfix.1",
             "26.4+build.1",
             "V26.4",
             "v26",
@@ -147,19 +161,25 @@ mod tests {
     }
 
     #[test]
-    fn numeric_comparison_handles_v26_9_vs_v26_10_and_blocks_downgrades() {
-        let v26_3 = ClipxVersion::parse_stable("26.3.0").unwrap();
-        let v26_4 = ClipxVersion::parse_stable("v26.4").unwrap();
-        let v26_9 = ClipxVersion::parse_stable("v26.9").unwrap();
-        let v26_10 = ClipxVersion::parse_stable("v26.10").unwrap();
-        let v26_10_1 = ClipxVersion::parse_stable("v26.10.1").unwrap();
-        let v27_0 = ClipxVersion::parse_stable("v27.0").unwrap();
+    fn numeric_comparison_handles_calver_patch_and_multi_digits() {
+        let chain = [
+            "v26.3", "v26.4", "v26.4.1", "v26.4.2", "v26.4.10", "v26.5", "v27.1",
+        ]
+        .map(|s| ClipxVersion::parse_stable(s).unwrap());
 
-        assert!(v26_10.is_newer_than(v26_9));
-        assert!(!v26_9.is_newer_than(v26_10));
-        assert!(v26_10_1.is_newer_than(v26_10));
-        assert!(v26_4.is_newer_than(v26_3));
-        assert!(v27_0.is_newer_than(v26_10_1));
-        assert!(!v26_3.is_newer_than(ClipxVersion::new(26, 3, 0)));
+        for pair in chain.windows(2) {
+            assert!(pair[1].is_newer_than(pair[0]), "{} > {}", pair[1], pair[0]);
+            assert!(
+                !pair[0].is_newer_than(pair[1]),
+                "{} !> {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert_eq!(
+            ClipxVersion::parse_stable("v26.4.1"),
+            ClipxVersion::parse_stable("26.4.1")
+        );
+        assert!(!chain[2].is_newer_than(ClipxVersion::new(26, 4, 1)));
     }
 }

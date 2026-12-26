@@ -10,33 +10,62 @@ use std::path::PathBuf;
 pub const APP_NAME: &str = "ClipX";
 pub const APP_VERSION_SEMVER: &str = env!("CARGO_PKG_VERSION");
 
-/// Formats a Cargo SemVer string (`"26.4.0"`) into the short display version (`"v26.4"`).
-pub fn format_short_version(semver: &str) -> String {
+/// Formats a Cargo SemVer string into the public ClipX CalVer version:
+/// - `"26.4.0"` -> `"26.4"`
+/// - `"26.4.1"` -> `"26.4.1"`
+/// - `"26.4.10"` -> `"26.4.10"`
+/// - `"27.0.0"` -> `"27.0"`
+pub fn format_public_version(semver: &str) -> String {
     let mut parts = semver.split('.');
-    match (parts.next(), parts.next()) {
-        (Some(major), Some(minor)) if !major.is_empty() && !minor.is_empty() => {
-            format!("v{major}.{minor}")
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(major), Some(minor), Some(patch))
+            if !major.is_empty()
+                && !minor.is_empty()
+                && !patch.is_empty()
+                && patch.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            match patch.parse::<u32>() {
+                Ok(0) => format!("{major}.{minor}"),
+                Ok(n) => format!("{major}.{minor}.{n}"),
+                Err(_) => format!("{major}.{minor}"),
+            }
         }
-        _ => format!("v{semver}"),
+        (Some(major), Some(minor), None) if !major.is_empty() && !minor.is_empty() => {
+            format!("{major}.{minor}")
+        }
+        _ => semver.to_string(),
     }
 }
 
-/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.4"`.
+/// Public release version without leading `'v'`, e.g. `"26.4.1"`.
+pub fn app_version_public() -> String {
+    format_public_version(APP_VERSION_SEMVER)
+}
+
+/// Formats a Cargo SemVer string into the prefixed display version / release tag
+/// (e.g. `"26.4.0"` -> `"v26.4"`, `"26.4.1"` -> `"v26.4.1"`).
+pub fn format_short_version(semver: &str) -> String {
+    format!("v{}", format_public_version(semver))
+}
+
+/// Short application version derived from `CARGO_PKG_VERSION`, e.g. `"v26.4.1"`.
 pub fn app_version_short() -> String {
     format_short_version(APP_VERSION_SEMVER)
 }
 
-/// Display version string, e.g. `"v26.4"`.
+/// Display version string, e.g. `"v26.4.1"`.
 pub fn app_version_display() -> String {
     app_version_short()
 }
 
-/// Full CLI `--version` string, e.g. `"ClipX v26.4 (26.4.0)"`.
+/// Full CLI `--version` string (e.g. `"ClipX v26.4.1"`, or `"ClipX v26.4 (26.4.0)"`).
 pub fn app_version_cli() -> String {
-    format!(
-        "{APP_NAME} {} ({APP_VERSION_SEMVER})",
-        app_version_display()
-    )
+    let public = app_version_public();
+    if public == APP_VERSION_SEMVER {
+        format!("{APP_NAME} v{public}")
+    } else {
+        format!("{APP_NAME} v{public} ({APP_VERSION_SEMVER})")
+    }
 }
 
 fn default_true() -> bool {
@@ -1266,11 +1295,13 @@ pub fn is_duplicate_active(jobs: &[Job], url: &str) -> bool {
         ) && normalize_url(&j.url) == target
     })
 }
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Progress {
     pub fraction: f32,
     pub speed: f64,
     pub eta: Option<u64>,
+    pub downloaded_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
 }
 pub fn filename(s: &str) -> String {
     s.chars()
@@ -1453,14 +1484,19 @@ mod tests {
     }
 
     #[test]
-    fn centralized_version_helpers_match_v26_4() {
+    fn centralized_version_helpers_match_v26_4_1() {
         assert_eq!(APP_NAME, "ClipX");
-        assert_eq!(APP_VERSION_SEMVER, "26.4.0");
-        assert_eq!(app_version_short(), "v26.4");
-        assert_eq!(app_version_display(), "v26.4");
-        assert_eq!(app_version_cli(), "ClipX v26.4 (26.4.0)");
+        assert_eq!(APP_VERSION_SEMVER, "26.4.1");
+        assert_eq!(app_version_public(), "26.4.1");
+        assert_eq!(app_version_short(), "v26.4.1");
+        assert_eq!(app_version_display(), "v26.4.1");
+        assert_eq!(app_version_cli(), "ClipX v26.4.1");
+        assert_eq!(format_public_version("26.4.0"), "26.4");
+        assert_eq!(format_public_version("26.4.1"), "26.4.1");
+        assert_eq!(format_public_version("26.4.10"), "26.4.10");
         assert_eq!(format_short_version("26.4.0"), "v26.4");
-        assert_eq!(format_short_version("27.0.3"), "v27.0");
+        assert_eq!(format_short_version("26.4.1"), "v26.4.1");
+        assert_eq!(format_short_version("27.1.0"), "v27.1");
     }
 
     #[test]

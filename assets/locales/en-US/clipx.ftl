@@ -97,6 +97,7 @@ status-cancelled = Cancelled
 status-connecting = Connecting
 status-merging = Merging
 status-converting = Converting
+progress-eta-left = { $time } left
 
 ## Filter labels
 filter-all-media = All media

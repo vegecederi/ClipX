@@ -763,18 +763,32 @@ pub fn parse_ffprobe(root: &Value, existing: &JobMeta, is_audio_only: bool) -> J
 
 pub fn progress(line: &str) -> Option<Progress> {
     let v: Value = serde_json::from_str(line.strip_prefix("CX:")?).ok()?;
-    let total = v["total_bytes"]
-        .as_f64()
-        .or_else(|| v["total_bytes_estimate"].as_f64())
-        .unwrap_or_default();
+    let parse_u64 = |val: &Value| {
+        val.as_u64().or_else(|| {
+            val.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f.round() as u64)
+        })
+    };
+    let downloaded_bytes = parse_u64(&v["downloaded_bytes"]);
+    let total_bytes = parse_u64(&v["total_bytes"])
+        .or_else(|| parse_u64(&v["total_bytes_estimate"]))
+        .filter(|&n| n > 0);
+    let total = total_bytes.map(|n| n as f64).unwrap_or_default();
+    let downloaded = downloaded_bytes.map(|n| n as f64).unwrap_or_default();
     Some(Progress {
         fraction: if total > 0. {
-            (v["downloaded_bytes"].as_f64().unwrap_or_default() / total).clamp(0., 1.) as f32
+            (downloaded / total).clamp(0., 1.) as f32
         } else {
             0.
         },
-        speed: v["speed"].as_f64().unwrap_or_default(),
+        speed: v["speed"]
+            .as_f64()
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .unwrap_or_default(),
         eta: v["eta"].as_u64(),
+        downloaded_bytes,
+        total_bytes,
     })
 }
 #[cfg(test)]
@@ -804,12 +818,26 @@ mod tests {
     }
     #[test]
     fn estimates() {
-        assert_eq!(
-            progress(r#"CX:{"total_bytes_estimate":50,"downloaded_bytes":25}"#)
-                .unwrap()
-                .fraction,
-            0.5
-        )
+        let p = progress(r#"CX:{"total_bytes_estimate":50,"downloaded_bytes":25}"#).unwrap();
+        assert_eq!(p.fraction, 0.5);
+        assert_eq!(p.downloaded_bytes, Some(25));
+        assert_eq!(p.total_bytes, Some(50));
+
+        let unknown_total =
+            progress(r#"CX:{"total_bytes":null,"total_bytes_estimate":"NA","downloaded_bytes":1024,"speed":512.0,"eta":null}"#)
+                .unwrap();
+        assert_eq!(unknown_total.fraction, 0.0);
+        assert_eq!(unknown_total.downloaded_bytes, Some(1024));
+        assert_eq!(unknown_total.total_bytes, None);
+        assert_eq!(unknown_total.speed, 512.0);
+        assert_eq!(unknown_total.eta, None);
+
+        let zero_total =
+            progress(r#"CX:{"total_bytes":0,"downloaded_bytes":0,"speed":-5.0}"#).unwrap();
+        assert_eq!(zero_total.fraction, 0.0);
+        assert_eq!(zero_total.downloaded_bytes, Some(0));
+        assert_eq!(zero_total.total_bytes, None);
+        assert_eq!(zero_total.speed, 0.0);
     }
 }
 

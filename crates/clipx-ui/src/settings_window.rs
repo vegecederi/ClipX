@@ -892,7 +892,7 @@ impl Render for SettingsView {
             .child(header)
             .child(content);
 
-        row()
+        with_windows_window_frame(row(), w, p)
             .relative()
             .size_full()
             .rounded_tl(radii.top_left)

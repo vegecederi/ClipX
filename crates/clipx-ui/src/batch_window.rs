@@ -1422,117 +1422,103 @@ impl BatchDownloadView {
                 }
             };
 
-            let slot = row()
-                .id(SharedString::from(format!("batch-item-{idx}")))
-                .relative()
-                .w_full()
-                .pl(px(14.))
-                .pr_3()
-                .py_2()
-                .gap_3()
-                .items_center()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(if is_sel {
-                    p.accent.opacity(0.45)
-                } else {
-                    p.line
+            let batch_style = crate::media_slot::MediaSlotSize::Compact.style();
+            let batch_glyph = if item.is_playlist() {
+                "list-video"
+            } else {
+                "film"
+            };
+            let actions_el = row()
+                .gap_1()
+                .flex_shrink_0()
+                .when(matches!(item.status, ItemStatus::Failed(_)), |r| {
+                    r.child(crate::widgets::with_tooltip(
+                        SharedString::from(format!("tip-batch-retry-{idx}")),
+                        i18n::t("batch-item-retry"),
+                        Button::new(SharedString::from(format!("batch-retry-{idx}")))
+                            .xsmall()
+                            .ghost()
+                            .icon(icon("rotate-cw").size(px(13.)).text_color(p.dim))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.retry_item(idx, cx);
+                            })),
+                    ))
                 })
-                .bg(if is_sel { p.selected } else { p.rail })
-                .cursor_pointer()
-                .when(!is_sel, |r| r.hover(|s| s.bg(p.hover)))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.config_mode = ConfigMode::Individual;
-                    v.selected_idx = Some(idx);
-                    v.request_playlist_thumbs(idx);
-                    cx.notify();
-                }))
-                .when(is_sel, |r| {
-                    r.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(8.))
-                            .bottom(px(8.))
-                            .w(px(3.))
-                            .rounded(px(2.))
-                            .bg(p.accent),
-                    )
-                })
-                .child(library::thumbnail(&item.thumb, 64., 36., p))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .items_center()
-                                .child(
+                .child(crate::widgets::with_tooltip(
+                    SharedString::from(format!("tip-batch-rm-{idx}")),
+                    i18n::t("batch-item-remove"),
+                    Button::new(SharedString::from(format!("batch-rm-{idx}")))
+                        .xsmall()
+                        .ghost()
+                        .icon(icon("trash").size(px(13.)).text_color(p.dim))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.remove_item(idx, cx);
+                        })),
+                ));
+            let slot = crate::media_slot::media_slot_card(
+                SharedString::from(format!("batch-item-{idx}")),
+                batch_style,
+                is_sel,
+                p,
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.config_mode = ConfigMode::Individual;
+                v.selected_idx = Some(idx);
+                v.request_playlist_thumbs(idx);
+                cx.notify();
+            }))
+            .child(crate::media_slot::full_bleed_thumbnail(
+                &item.thumb,
+                batch_glyph,
+                batch_style,
+                p,
+            ))
+            .child(crate::media_slot::media_slot_content(
+                batch_style,
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(title),
+                            )
+                            .when(item.override_cfg.is_some(), |r| {
+                                r.child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.text)
-                                        .child(title),
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(p.accent.opacity(0.18))
+                                        .text_size(px(10.))
+                                        .text_color(p.accent)
+                                        .child(i18n::t("batch-item-customized")),
                                 )
-                                .when(item.override_cfg.is_some(), |r| {
-                                    r.child(
-                                        div()
-                                            .px(px(5.))
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .bg(p.accent.opacity(0.18))
-                                            .text_size(px(10.))
-                                            .text_color(p.accent)
-                                            .child(i18n::t("batch-item-customized")),
-                                    )
-                                }),
-                        )
-                        .child(
-                            row()
-                                .gap_2()
-                                .items_center()
-                                .child(status_badge)
-                                .when(!meta_parts.is_empty(), |r| {
-                                    r.child(caption(meta_parts.join(" · "), p).truncate())
-                                }),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .when(matches!(item.status, ItemStatus::Failed(_)), |r| {
-                            r.child(crate::widgets::with_tooltip(
-                                SharedString::from(format!("tip-batch-retry-{idx}")),
-                                i18n::t("batch-item-retry"),
-                                Button::new(SharedString::from(format!("batch-retry-{idx}")))
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(icon("rotate-cw").size(px(13.)).text_color(p.dim))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        cx.stop_propagation();
-                                        v.retry_item(idx, cx);
-                                    })),
-                            ))
-                        })
-                        .child(crate::widgets::with_tooltip(
-                            SharedString::from(format!("tip-batch-rm-{idx}")),
-                            i18n::t("batch-item-remove"),
-                            Button::new(SharedString::from(format!("batch-rm-{idx}")))
-                                .xsmall()
-                                .ghost()
-                                .icon(icon("trash").size(px(13.)).text_color(p.dim))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    cx.stop_propagation();
-                                    v.remove_item(idx, cx);
-                                })),
-                        )),
-                );
+                            }),
+                    )
+                    .child(
+                        row()
+                            .gap_2()
+                            .items_center()
+                            .child(status_badge)
+                            .when(!meta_parts.is_empty(), |r| {
+                                r.child(caption(meta_parts.join(" · "), p).truncate())
+                            }),
+                    ),
+                Some(actions_el.into_any_element()),
+            ));
             list = list.child(slot);
         }
         body = body.child(list);
@@ -1628,51 +1614,45 @@ impl BatchDownloadView {
                             .get(&e_idx)
                             .cloned()
                             .unwrap_or_default();
+                        let row_style = crate::media_slot::MediaSlotSize::Dense.style();
+                        let checkbox = div()
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(if checked { p.accent } else { p.line_active })
+                            .bg(if checked { p.accent } else { p.input_bg })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(checked, |d| {
+                                d.child(icon("check").size(px(11.)).text_color(p.ink))
+                            });
                         entries_box = entries_box.child(
-                            row()
-                                .id(SharedString::from(format!("bpl-{idx}-{e_idx}")))
-                                .w_full()
-                                .px_2()
-                                .py(px(6.))
-                                .gap_2()
-                                .items_center()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(if checked {
-                                    p.accent.opacity(0.35)
-                                } else {
-                                    p.line_subtle
-                                })
-                                .bg(if checked { p.selected } else { p.bg })
-                                .cursor_pointer()
-                                .when(!checked, |r| r.hover(|s| s.bg(p.hover)))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Some(it) = v.items.get_mut(idx)
-                                        && !it.playlist_selected.remove(&e_idx)
-                                    {
-                                        it.playlist_selected.insert(e_idx);
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .size(px(16.))
-                                        .rounded(px(4.))
-                                        .border_1()
-                                        .border_color(if checked { p.accent } else { p.line })
-                                        .bg(if checked { p.accent } else { p.input_bg })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(checked, |d| {
-                                            d.child(icon("check").size(px(11.)).text_color(p.ink))
-                                        }),
-                                )
-                                .child(library::thumbnail(&ethumb, 48., 27., p))
-                                .child(
+                            crate::media_slot::media_slot_card(
+                                SharedString::from(format!("bpl-{idx}-{e_idx}")),
+                                row_style,
+                                checked,
+                                p,
+                            )
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if let Some(it) = v.items.get_mut(idx)
+                                    && !it.playlist_selected.remove(&e_idx)
+                                {
+                                    it.playlist_selected.insert(e_idx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(crate::media_slot::full_bleed_thumbnail(
+                                &ethumb, "film", row_style, p,
+                            ))
+                            .child(
+                                crate::media_slot::media_slot_content(
+                                    row_style,
                                     col()
                                         .flex_1()
                                         .min_w_0()
+                                        .gap(px(1.))
                                         .child(
                                             div()
                                                 .truncate()
@@ -1684,10 +1664,10 @@ impl BatchDownloadView {
                                             row()
                                                 .gap_2()
                                                 .when(entry.duration > 0, |r| {
-                                                    r.child(caption(
-                                                        library::time(entry.duration),
-                                                        p,
-                                                    ))
+                                                    r.child(
+                                                        caption(library::time(entry.duration), p)
+                                                            .text_size(px(11.)),
+                                                    )
                                                 })
                                                 .when(is_dup, |r| {
                                                     r.child(
@@ -1700,7 +1680,9 @@ impl BatchDownloadView {
                                                     )
                                                 }),
                                         ),
+                                    Some(checkbox.into_any_element()),
                                 ),
+                            ),
                         );
                     }
                     pl_sec = pl_sec.child(entries_box);

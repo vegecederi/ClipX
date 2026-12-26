@@ -96,7 +96,7 @@ pub(crate) fn choices(
     apply: impl Fn(&mut Screen, usize, &mut Window, &mut Context<Screen>) + 'static,
 ) -> AnyElement {
     let p = Palette::for_app(cx);
-    crate::widgets::droplist_minimal(
+    crate::widgets::droplist_settings(
         id,
         label,
         options,

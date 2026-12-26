@@ -322,7 +322,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-media-type"),
             None,
             prof.media_type != def_mt,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-media-type-dd"),
                 media_type_label,
                 media_type_opts,
@@ -377,7 +377,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-output-format"),
             None,
             prof.output_format != def_fmt,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-format-dd"),
                 format_profile_format(&prof.output_format),
                 fmt_labels,
@@ -438,7 +438,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-max-resolution"),
             None,
             prof.max_resolution != def_res,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-res-dd"),
                 format_profile_resolution(prof.max_resolution),
                 res_labels,
@@ -470,7 +470,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-fps"),
             None,
             prof.fps_limit != def_fps,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-fps-dd"),
                 format_profile_fps(prof.fps_limit),
                 fps_labels,
@@ -507,7 +507,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-video-codec"),
             None,
             prof.video_codec != def_vc,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-vcodec-dd"),
                 format_profile_codec(&prof.video_codec),
                 vc_labels,
@@ -545,7 +545,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-audio-codec"),
             None,
             prof.audio_codec != def_ac,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-acodec-dd"),
                 format_profile_codec(&prof.audio_codec),
                 ac_labels,
@@ -583,7 +583,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-audio-bitrate"),
             None,
             prof.audio_bitrate != def_br,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-bitrate-dd"),
                 format_profile_bitrate(prof.audio_bitrate),
                 br_labels,
@@ -632,7 +632,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-audio-quality"),
             None,
             prof.audio_quality != def_q,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-aquality-dd"),
                 format_audio_quality(&prof.audio_quality),
                 q_labels,
@@ -1038,7 +1038,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-duplicate-behavior"),
             None,
             prof.duplicate_behavior != def_dup,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-dup-dd"),
                 format_duplicate_behavior(prof.duplicate_behavior),
                 dup_labels,
@@ -1084,7 +1084,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-priority"),
             None,
             prof.priority != def_p,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-priority-dd"),
                 format_priority(prof.priority),
                 prio_labels,
@@ -1125,7 +1125,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-quality-fallback"),
             None,
             prof.quality_fallback != def_fb,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-fallback-dd"),
                 format_quality_fallback(prof.quality_fallback),
                 fb_labels,
@@ -1166,7 +1166,7 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             i18n::t("profile-playlist-behavior"),
             None,
             prof.playlist_behavior != def_pl,
-            crate::widgets::droplist_minimal(
+            crate::widgets::droplist_settings(
                 format!("{prefix}-playlist-dd"),
                 format_playlist_behavior(prof.playlist_behavior),
                 pl_labels,
@@ -1872,7 +1872,7 @@ impl Render for ProfilesView {
             .child(header)
             .child(content);
 
-        row()
+        with_windows_window_frame(row(), w, p)
             .relative()
             .size_full()
             .rounded_tl(radii.top_left)

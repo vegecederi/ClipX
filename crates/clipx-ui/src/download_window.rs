@@ -979,7 +979,7 @@ impl NewDownloadView {
         bar
     }
 
-    fn media_summary_card(&self, p: Palette) -> Div {
+    fn media_summary_card(&self, p: Palette) -> Stateful<Div> {
         let m = &self.media;
         let platform_info = detect_platform(&m.url);
         let platform_label = platform_info
@@ -998,57 +998,63 @@ impl NewDownloadView {
                 &[("count", m.entries.len().into())],
             ));
         }
-        row()
-            .w_full()
-            .flex_shrink_0()
-            .p_4()
-            .gap_4()
-            .items_center()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.rail)
-            .child(library::thumbnail(&self.thumb, 152., 86., p))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(5.))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .items_center()
-                            .when_some(platform_info, |d, info| {
-                                d.child(
-                                    Icon::default()
-                                        .path(info.icon_path)
-                                        .size(px(16.))
-                                        .flex_shrink_0()
-                                        .text_color(p.accent),
-                                )
-                            })
-                            .child(
-                                caption(platform_label, p)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .whitespace_normal()
-                            .child(m.title.clone()),
-                    )
-                    .when(!meta_parts.is_empty(), |d| {
-                        d.child(caption(meta_parts.join("  ·  "), p).whitespace_normal())
-                    }),
-            )
+        let card_style = crate::media_slot::MediaSlotSize::Feature.style();
+        let fallback_glyph = if m.playlist { "list-video" } else { "film" };
+        crate::media_slot::media_slot_card_interactive(
+            "dl-media-summary",
+            card_style,
+            false,
+            false,
+            p,
+        )
+        .child(crate::media_slot::full_bleed_thumbnail(
+            &self.thumb,
+            fallback_glyph,
+            card_style,
+            p,
+        ))
+        .child(crate::media_slot::media_slot_content(
+            card_style,
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(5.))
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .items_center()
+                        .when_some(platform_info, |d, info| {
+                            d.child(
+                                Icon::default()
+                                    .path(info.icon_path)
+                                    .size(px(16.))
+                                    .flex_shrink_0()
+                                    .text_color(p.accent),
+                            )
+                        })
+                        .child(
+                            caption(platform_label, p)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .line_clamp(2)
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(m.title.clone()),
+                )
+                .when(!meta_parts.is_empty(), |d| {
+                    d.child(caption(meta_parts.join("  ·  "), p).truncate())
+                }),
+            None,
+        ))
     }
 
     fn render_configure_step(&self, p: Palette, cx: &Context<Self>) -> Div {
@@ -1151,118 +1157,75 @@ impl NewDownloadView {
                     )
                     .child(
                         div()
+                            .id("wiz-pl-scroll")
+                            .flex()
+                            .flex_col()
                             .w_full()
                             .flex_shrink_0()
-                            .max_h(px(220.))
-                            .overflow_hidden()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(p.line)
-                            .bg(p.rail)
-                            .child(
-                                div()
-                                    .id("wiz-pl-scroll")
+                            .max_h(px(236.))
+                            .gap(px(5.))
+                            .overflow_y_scrollbar()
+                            .children(m.entries.iter().map(|entry| {
+                                let idx = entry.index;
+                                let unavail = entry.unavailable;
+                                let checked = !unavail && self.playlist_selected.contains(&idx);
+                                let row_style = crate::media_slot::MediaSlotSize::Dense.style();
+                                let thumb_path = self
+                                    .playlist_thumbs
+                                    .get(&idx)
+                                    .map(PathBuf::as_path)
+                                    .unwrap_or_else(|| std::path::Path::new(""));
+                                let thumb_el = crate::media_slot::full_bleed_thumbnail(
+                                    thumb_path,
+                                    if unavail { "eye-off" } else { "film" },
+                                    row_style,
+                                    p,
+                                );
+                                let checkbox = div()
+                                    .size(px(16.))
+                                    .flex_shrink_0()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if checked { p.accent } else { p.line_active })
+                                    .bg(if checked {
+                                        p.accent
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
                                     .flex()
-                                    .flex_col()
-                                    .w_full()
-                                    .max_h(px(220.))
-                                    .overflow_y_scrollbar()
-                                    .children(m.entries.iter().map(|entry| {
-                                        let idx = entry.index;
-                                        let unavail = entry.unavailable;
-                                        let checked =
-                                            !unavail && self.playlist_selected.contains(&idx);
-                                        let thumb_el = if let Some(tp) =
-                                            self.playlist_thumbs.get(&idx)
-                                        {
-                                            div()
-                                                .w(px(52.))
-                                                .h(px(30.))
-                                                .flex_shrink_0()
-                                                .rounded(px(4.))
-                                                .overflow_hidden()
-                                                .bg(p.hover)
-                                                .child(
-                                                    img(tp.clone())
-                                                        .size_full()
-                                                        .rounded(px(4.))
-                                                        .object_fit(ObjectFit::Cover),
-                                                )
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .w(px(52.))
-                                                .h(px(30.))
-                                                .flex_shrink_0()
-                                                .rounded(px(4.))
-                                                .bg(p.hover)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(
-                                                    icon(if unavail { "eye-off" } else { "film" })
-                                                        .xsmall()
-                                                        .text_color(p.dim),
-                                                )
-                                                .into_any_element()
-                                        };
+                                    .items_center()
+                                    .justify_center()
+                                    .when(checked, |d| {
+                                        d.child(icon("check").size(px(11.)).text_color(p.ink))
+                                    })
+                                    .when(unavail, |d| {
+                                        d.child(icon("ban").size(px(10.)).text_color(p.dim))
+                                    });
+                                crate::media_slot::media_slot_card_interactive(
+                                    SharedString::from(format!("wiz-pl-item-{idx}")),
+                                    row_style,
+                                    checked,
+                                    !unavail,
+                                    p,
+                                )
+                                .when(!unavail, |d| {
+                                    d.on_click(cx.listener(move |v, _, _, cx| {
+                                        if !v.playlist_selected.remove(&idx) {
+                                            v.playlist_selected.insert(idx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                })
+                                .when(unavail, |d| d.opacity(0.55))
+                                .child(thumb_el)
+                                .child(
+                                    crate::media_slot::media_slot_content(
+                                        row_style,
                                         row()
-                                            .id(SharedString::from(format!("wiz-pl-item-{idx}")))
-                                            .w_full()
-                                            .flex_shrink_0()
-                                            .min_h(px(46.))
-                                            .px_3()
-                                            .py(px(6.))
-                                            .gap_3()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(8.))
                                             .items_center()
-                                            .border_b_1()
-                                            .border_color(p.line.opacity(0.45))
-                                            .when(!unavail, |d| {
-                                                d.cursor_pointer()
-                                                    .hover(|d| d.bg(p.hover))
-                                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                                        if !v.playlist_selected.remove(&idx) {
-                                                            v.playlist_selected.insert(idx);
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                            })
-                                            .when(unavail, |d| d.opacity(0.55))
-                                            .child(
-                                                div()
-                                                    .size(px(16.))
-                                                    .flex_shrink_0()
-                                                    .rounded(px(4.))
-                                                    .border_1()
-                                                    .border_color(if checked {
-                                                        p.accent
-                                                    } else {
-                                                        p.dim
-                                                    })
-                                                    .bg(if checked {
-                                                        p.accent
-                                                    } else {
-                                                        gpui::transparent_black()
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .when(checked, |d| {
-                                                        d.child(
-                                                            icon("check")
-                                                                .size(px(11.))
-                                                                .text_color(p.ink),
-                                                        )
-                                                    })
-                                                    .when(unavail, |d| {
-                                                        d.child(
-                                                            icon("ban")
-                                                                .size(px(10.))
-                                                                .text_color(p.dim),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(thumb_el)
                                             .child(caption(format!("{idx:02}"), p).flex_shrink_0())
                                             .child(
                                                 div()
@@ -1270,6 +1233,7 @@ impl NewDownloadView {
                                                     .flex_col()
                                                     .flex_1()
                                                     .min_w_0()
+                                                    .gap(px(1.))
                                                     .child(
                                                         div()
                                                             .truncate()
@@ -1290,16 +1254,21 @@ impl NewDownloadView {
                                                             .text_size(px(10.5))
                                                             .text_color(p.bad),
                                                         )
+                                                    })
+                                                    .when(entry.duration > 0 && !unavail, |d| {
+                                                        d.child(
+                                                            caption(
+                                                                library::time(entry.duration),
+                                                                p,
+                                                            )
+                                                            .text_size(px(11.)),
+                                                        )
                                                     }),
-                                            )
-                                            .when(entry.duration > 0 && !unavail, |d| {
-                                                d.child(
-                                                    caption(library::time(entry.duration), p)
-                                                        .flex_shrink_0(),
-                                                )
-                                            })
-                                    })),
-                            ),
+                                            ),
+                                        Some(checkbox.into_any_element()),
+                                    ),
+                                )
+                            })),
                     );
             }
             body = body.child(sec);
@@ -1597,29 +1566,44 @@ impl NewDownloadView {
                 format!("≈ {}", i18n::fmt_bytes(bytes)),
             ));
         }
+        let review_style = crate::media_slot::MediaSlotSize::Compact.style();
+        let review_glyph = if self.media.playlist {
+            "list-video"
+        } else {
+            "film"
+        };
         vblock()
             .gap_4()
             .child(
-                row()
-                    .w_full()
-                    .flex_shrink_0()
-                    .gap_3()
-                    .items_center()
-                    .child(library::thumbnail(&self.thumb, 108., 60., p))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(14.))
-                                    .truncate()
-                                    .child(name),
-                            )
-                            .child(caption(self.media.title.clone(), p)),
-                    ),
+                crate::media_slot::media_slot_card_interactive(
+                    "dl-review-summary",
+                    review_style,
+                    false,
+                    false,
+                    p,
+                )
+                .child(crate::media_slot::full_bleed_thumbnail(
+                    &self.thumb,
+                    review_glyph,
+                    review_style,
+                    p,
+                ))
+                .child(crate::media_slot::media_slot_content(
+                    review_style,
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(14.))
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(caption(self.media.title.clone(), p).truncate()),
+                    None,
+                )),
             )
             .child(card)
     }
@@ -2569,7 +2553,7 @@ impl Render for NewDownloadView {
             _ => None,
         };
 
-        col()
+        with_windows_window_frame(col(), w, p)
             .relative()
             .size_full()
             .rounded_tl(radii.top_left)

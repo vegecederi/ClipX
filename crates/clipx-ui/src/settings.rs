@@ -1205,72 +1205,43 @@ impl Screen {
                     AccelMode::Hardware => i18n::t("conv-accel-hw"),
                     AccelMode::Software => i18n::t("conv-accel-sw"),
                 };
-                let weak_s = cx.weak_entity();
                 let cur_max = prefs.converter.max_concurrent.clamp(1, 8);
-                let accel_dd = Button::new("settings-conv-accel")
-                    .outline()
-                    .small()
-                    .label(accel_lbl)
-                    .icon(icon("chevron-down").size(px(12.)))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, {
-                        let w = weak_s.clone();
-                        move |mut menu, _, _| {
-                            for mode in [AccelMode::Auto, AccelMode::Hardware, AccelMode::Software] {
-                                let label = match mode {
-                                    AccelMode::Auto => i18n::t("conv-accel-auto"),
-                                    AccelMode::Hardware => i18n::t("conv-accel-hw"),
-                                    AccelMode::Software => i18n::t("conv-accel-sw"),
-                                };
-                                let w = w.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(label)
-                                        .checked(cur_accel == mode)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w.update(cx, |s, cx| {
-                                                s.prefs.converter.accel_mode = mode;
-                                                s.converter.defaults.accel_mode = mode;
-                                                s.converter.send(
-                                                    clipx_converter::ConverterRequest::UpdateSettings(
-                                                        Box::new(s.prefs.clone()),
-                                                    ),
-                                                );
-                                                s.save(cx);
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        }
-                    });
-                let max_dd = Button::new("settings-conv-max")
-                    .outline()
-                    .small()
-                    .label(cur_max.to_string())
-                    .icon(icon("chevron-down").size(px(12.)))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, {
-                        let w = weak_s.clone();
-                        move |mut menu, _, _| {
-                            for n in 1..=8usize {
-                                let w = w.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(n.to_string())
-                                        .checked(cur_max == n)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w.update(cx, |s, cx| {
-                                                s.prefs.converter.max_concurrent = n;
-                                                s.converter.send(
-                                                    clipx_converter::ConverterRequest::UpdateSettings(
-                                                        Box::new(s.prefs.clone()),
-                                                    ),
-                                                );
-                                                s.save(cx);
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        }
-                    });
+                let accel_opts = vec![
+                    i18n::t("conv-accel-auto"),
+                    i18n::t("conv-accel-hw"),
+                    i18n::t("conv-accel-sw"),
+                ];
+                let accel_dd = choices("settings-conv-accel", accel_lbl, accel_opts, cx, {
+                    move |s, i, _, cx| {
+                        let mode = match i {
+                            1 => AccelMode::Hardware,
+                            2 => AccelMode::Software,
+                            _ => AccelMode::Auto,
+                        };
+                        s.prefs.converter.accel_mode = mode;
+                        s.converter.defaults.accel_mode = mode;
+                        s.converter
+                            .send(clipx_converter::ConverterRequest::UpdateSettings(Box::new(
+                                s.prefs.clone(),
+                            )));
+                        s.save(cx);
+                    }
+                });
+                let max_opts: Vec<String> = (1..=8usize).map(|n| n.to_string()).collect();
+                let max_dd = choices(
+                    "settings-conv-max",
+                    cur_max.to_string(),
+                    max_opts,
+                    cx,
+                    move |s, i, _, cx| {
+                        s.prefs.converter.max_concurrent = (i + 1).clamp(1, 8);
+                        s.converter
+                            .send(clipx_converter::ConverterRequest::UpdateSettings(Box::new(
+                                s.prefs.clone(),
+                            )));
+                        s.save(cx);
+                    },
+                );
 
                 vec![flat_group!(i18n::t("settings-cat-tools"), |d: Div| {
                     d

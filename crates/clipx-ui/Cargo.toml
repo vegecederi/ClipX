@@ -1,6 +1,6 @@
 [package]
 name="clipx-ui"
-version="26.4.0"
+version="26.4.1"
 edition="2024"
 license="MIT"
 repository="https://github.com/vegecederi/ClipX"
@@ -22,8 +22,8 @@ async-channel="2"
 anyhow="1"
 tracing="0.1"
 gpui-base={version="1.1",default-features=false,features=["gpui-pre"]}
+raw-window-handle="0.6"
 
 [target.'cfg(target_os="linux")'.dependencies]
 ashpd={version="0.14",default-features=false,features=["async-io","file_chooser","raw_handle","wayland"]}
-raw-window-handle="0.6"
 url="2"

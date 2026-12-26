@@ -890,6 +890,59 @@ pub(crate) fn window_frame_radii(w: &Window, cx: &App) -> Corners<Pixels> {
     )
 }
 
+/// Converts a GPUI `Hsla` color to an opaque `0xRRGGBB` value.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn hsla_to_rgb_u32(c: Hsla) -> u32 {
+    let r = gpui::Rgba::from(c);
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (ch(r.r) << 16) | (ch(r.g) << 8) | ch(r.b)
+}
+
+/// Resolves the Theme Engine frame border color (`0xRRGGBB`) for active and
+/// inactive windows. Inactive borders blend `p.line` at 60% over `p.bg` so the
+/// opaque Windows 11 `DWMWA_BORDER_COLOR` matches the top edge seamlessly.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn effective_window_border_rgb(active: bool, p: Palette) -> u32 {
+    let line = hsla_to_rgb_u32(p.line);
+    if active {
+        line
+    } else {
+        mix_rgb(hsla_to_rgb_u32(p.bg), line, 0.6)
+    }
+}
+
+/// Shared frame border `Hsla` matching `Theme::window_border`.
+pub(crate) fn window_frame_border_color(active: bool, p: Palette) -> Hsla {
+    if active { p.line } else { p.line.opacity(0.6) }
+}
+
+/// Centralized Windows frame border integration shared by every ClipX window.
+/// On Windows, `gpui_platform_windows` inherits `Decorations::Server` (so
+/// `gpui_component::WindowBorder` skips drawing all edges) and preserves
+/// `rgrc[0].top = saved_top` in `WM_NCCALCSIZE`, removing the OS top border.
+/// When windowed on Windows, this draws a 1px theme-matched top border inside
+/// the client edge and syncs `DWMWA_BORDER_COLOR` on Windows 11 so all four
+/// edges match in both active and inactive states. Complete no-op on Linux.
+pub(crate) fn with_windows_window_frame<E: Styled>(el: E, w: &Window, p: Palette) -> E {
+    #[cfg(target_os = "windows")]
+    {
+        let active = w.is_window_active();
+        let border_rgb = effective_window_border_rgb(active, p);
+        if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(w)
+            && let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            let window_key = w.window_handle().window_id().as_u64();
+            clipx_platform::set_window_border_color(window_key, win32.hwnd.get(), border_rgb);
+        }
+        if !w.is_maximized() && !w.is_fullscreen() {
+            return el.border_t_1().border_color(rgb(border_rgb));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (w, p);
+    el
+}
+
 /// Shared circular window control cluster (`min`, `max`/`restore`, `close`)
 /// reused across main, secondary, and integrated-header titlebars.
 pub(crate) fn window_controls_row(
@@ -1194,6 +1247,24 @@ mod asset_tests {
             effective_window_radii(false, Corners::all(px(9.))),
             Corners::all(px(9.))
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn effective_window_border_matches_theme_active_and_inactive() {
+        for id in ThemeId::ALL {
+            let p = Palette::for_theme(id, None);
+            let spec = id.spec().palette;
+            assert_eq!(effective_window_border_rgb(true, p), spec.line);
+            assert_eq!(
+                effective_window_border_rgb(false, p),
+                mix_rgb(spec.bg, spec.line, 0.6)
+            );
+            assert_ne!(
+                effective_window_border_rgb(true, p),
+                effective_window_border_rgb(false, p),
+                "{id:?} active and inactive border colors must differ"
+            );
+        }
     }
 
     #[::core::prelude::v1::test]

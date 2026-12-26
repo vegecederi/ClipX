@@ -274,7 +274,7 @@ pub fn droplist_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
         .active(ft.item_pressed_bg)
 }
 
-/// Minimalist trigger variant for Settings dropdowns: transparent at rest, subtle rounded hover.
+/// Minimalist trigger variant for compact embedded selectors: transparent at rest, subtle rounded hover.
 pub fn droplist_minimal_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .color(gpui::transparent_black())
@@ -282,6 +282,24 @@ pub fn droplist_minimal_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVar
         .hover(p.hover)
         .hover_foreground(p.text)
         .active(p.selected)
+}
+
+/// Settings trigger variant with a permanent elevated rounded surface and subtle border
+/// contrasting against Settings group cards (`p.rail`) across all built-in themes.
+pub fn droplist_settings_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(p.elevated)
+        .foreground(p.text)
+        .hover(p.hover)
+        .hover_foreground(p.text)
+        .active(p.selected)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DroplistStyle {
+    Standard,
+    Minimal,
+    Settings,
 }
 
 type DroplistApply = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
@@ -296,7 +314,7 @@ pub struct ClipxDroplist {
     selected: Option<usize>,
     full_width: bool,
     disabled: bool,
-    minimal: bool,
+    style: DroplistStyle,
     max_h: Pixels,
     p: Palette,
     apply: DroplistApply,
@@ -315,26 +333,30 @@ impl RenderOnce for ClipxDroplist {
         let label_shared: SharedString = self.label.clone().into();
         let target_rad = if is_open { std::f32::consts::PI } else { 0.0 };
 
-        let variant = if self.minimal {
-            droplist_minimal_trigger_variant(self.p, cx)
-        } else {
-            droplist_trigger_variant(self.p, cx)
+        let is_minimal = self.style == DroplistStyle::Minimal;
+        let is_settings = self.style == DroplistStyle::Settings;
+        let variant = match self.style {
+            DroplistStyle::Standard => droplist_trigger_variant(self.p, cx),
+            DroplistStyle::Minimal => droplist_minimal_trigger_variant(self.p, cx),
+            DroplistStyle::Settings => droplist_settings_trigger_variant(self.p, cx),
         };
         let mut trigger = Button::new(self.id)
             .custom(variant)
             .small()
-            .h(px(if self.minimal { 28. } else { 30. }))
-            .rounded(px(if self.minimal { 6. } else { 7. }))
+            .h(px(if is_minimal { 28. } else { 30. }))
+            .rounded(px(if is_minimal { 6. } else { 7. }))
             .border_1()
             .border_color(if is_open {
                 self.p.accent
-            } else if self.minimal {
+            } else if is_minimal {
                 gpui::transparent_black()
+            } else if is_settings {
+                self.p.line
             } else {
                 ft.popup_border
             })
-            .px(px(if self.minimal { 8. } else { 10. }))
-            .gap(px(if self.minimal { 6. } else { 8. }))
+            .px(px(if is_minimal { 8. } else { 10. }))
+            .gap(px(if is_minimal { 6. } else { 8. }))
             .justify_between()
             .disabled(self.disabled)
             .font_family(primary_font(cx))
@@ -344,11 +366,11 @@ impl RenderOnce for ClipxDroplist {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(self.minimal && !self.full_width, |d| d.text_right())
-                    .when(!self.minimal || self.full_width, |d| d.text_left())
+                    .when(is_minimal && !self.full_width, |d| d.text_right())
+                    .when(!is_minimal || self.full_width, |d| d.text_left())
                     .text_color(if self.disabled {
                         self.p.text_disabled
-                    } else if self.minimal {
+                    } else if is_minimal {
                         self.p.text_secondary
                     } else {
                         self.p.text
@@ -448,7 +470,7 @@ pub fn droplist<V: 'static>(
         selected,
         full_width,
         disabled,
-        minimal: false,
+        style: DroplistStyle::Standard,
         max_h,
         p,
         apply: Rc::new(move |i, w, cx| {
@@ -461,8 +483,7 @@ pub fn droplist<V: 'static>(
     .into_any_element()
 }
 
-/// Minimalist ClipX Droplist variant for Settings rows (transparent trigger at rest,
-/// right-aligned value, subtle rounded hover, crisp active border when open).
+/// Minimalist ClipX Droplist variant for compact embedded selectors (transparent at rest).
 #[allow(clippy::too_many_arguments)]
 pub fn droplist_minimal<V: 'static>(
     id: impl Into<ElementId>,
@@ -485,7 +506,44 @@ pub fn droplist_minimal<V: 'static>(
         selected,
         full_width,
         disabled,
-        minimal: true,
+        style: DroplistStyle::Minimal,
+        max_h,
+        p,
+        apply: Rc::new(move |i, w, cx| {
+            let _ = weak.update(cx, |v, cx| {
+                apply(v, i, w, cx);
+                cx.notify();
+            });
+        }),
+    }
+    .into_any_element()
+}
+
+/// Settings ClipX Droplist variant with permanent elevated rounded surface background,
+/// subtle border, consistent height/padding, and crisp hover/open states across all themes.
+#[allow(clippy::too_many_arguments)]
+pub fn droplist_settings<V: 'static>(
+    id: impl Into<ElementId>,
+    label: String,
+    options: Vec<String>,
+    selected: Option<usize>,
+    full_width: bool,
+    disabled: bool,
+    max_h: Pixels,
+    p: Palette,
+    cx: &Context<V>,
+    apply: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
+    let weak = cx.weak_entity();
+    let apply = Rc::new(apply);
+    ClipxDroplist {
+        id: id.into(),
+        label,
+        options,
+        selected,
+        full_width,
+        disabled,
+        style: DroplistStyle::Settings,
         max_h,
         p,
         apply: Rc::new(move |i, w, cx| {
@@ -541,5 +599,25 @@ mod tests {
             ("More options", None)
         );
         assert_eq!(split_tooltip_shortcut("Open file"), ("Open file", None));
+    }
+
+    #[::core::prelude::v1::test]
+    fn settings_droplist_surface_contrasts_with_cards_in_all_themes() {
+        for id in clipx_core::theme::ThemeId::ALL {
+            let spec = id.spec().palette;
+            assert_ne!(
+                spec.elevated, spec.rail,
+                "{id:?} Settings droplist bg must differ from card bg"
+            );
+            assert_ne!(
+                spec.hover, spec.elevated,
+                "{id:?} Settings droplist hover must differ from resting bg"
+            );
+            let fg_ratio = clipx_core::theme::contrast_ratio(spec.text, spec.elevated);
+            assert!(
+                fg_ratio >= 7.0,
+                "{id:?} Settings droplist text/bg contrast too low: {fg_ratio:.2}"
+            );
+        }
     }
 }

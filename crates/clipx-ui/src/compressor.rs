@@ -1963,37 +1963,41 @@ impl Screen {
                 .into_any_element()
         };
 
+        let slot_style = if main_w < 380. {
+            crate::media_slot::MediaSlotSize::Compact.style()
+        } else {
+            crate::media_slot::MediaSlotSize::Regular.style()
+        };
         let thumb_path = job
             .source
             .thumbnail_path
             .as_deref()
             .filter(|tp| tp.is_file())
             .unwrap_or_else(|| std::path::Path::new(""));
-        let thumb = library::media_availability_thumbnail(
-            -id,
+        let thumb = crate::media_slot::full_bleed_availability_thumbnail(
+            ("tool-deleted-thumb", (-id) as usize),
             thumb_path,
             cmp_media_glyph(job.kind),
             deleted,
-            94.,
-            54.,
+            slot_style,
             reduce,
             p,
         );
 
+        let mut transfer_parts: Vec<String> = Vec::new();
         let mut status_parts = vec![cmp_state_label(state)];
         if state == CompressorState::Compressing {
-            status_parts.push(format!("{:.0}%", job.progress * 100.0));
             if let Some(ref sp) = job.speed {
-                status_parts.push(sp.clone());
+                transfer_parts.push(sp.clone());
             }
             if job.elapsed_secs > 0 {
-                status_parts.push(i18n::t_args(
+                transfer_parts.push(i18n::t_args(
                     "cmp-elapsed",
                     &[("time", library::time(job.elapsed_secs).into())],
                 ));
             }
             if let Some(eta) = job.eta_secs {
-                status_parts.push(i18n::t_args(
+                transfer_parts.push(i18n::t_args(
                     "cmp-eta",
                     &[("time", library::time(eta).into())],
                 ));
@@ -2106,10 +2110,79 @@ impl Screen {
         }
         actions = actions.child(more_btn);
 
+        let mono = mono_font(cx);
+        let pct_text = i18n::fmt_percent(job.progress.clamp(0.0, 1.0) * 100.0);
+        let status_block: AnyElement = if state == CompressorState::Compressing {
+            col()
+                .w_full()
+                .min_w_0()
+                .pt(px(7.))
+                .gap(px(5.))
+                .child(crate::media_slot::compact_progress_bar(
+                    job.progress,
+                    p.accent,
+                    p,
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .min_w_0()
+                        .min_h(px(15.))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_size(px(11.))
+                                .text_color(p.dim)
+                                .child(transfer_parts.join(" · ")),
+                        )
+                        .child(
+                            row()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_secondary)
+                                        .child(pct_text),
+                                )
+                                .child(div().text_size(px(11.)).text_color(p.dim).child("·"))
+                                .child(status_icon)
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(status_color)
+                                        .child(status_parts.join(" · ")),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            row()
+                .pt(px(3.))
+                .gap(px(6.))
+                .items_center()
+                .child(status_icon)
+                .child(
+                    caption(status_parts.join(" · "), p)
+                        .text_color(status_color)
+                        .truncate(),
+                )
+                .into_any_element()
+        };
         let info = col()
             .flex_1()
             .min_w_0()
-            .gap(px(4.))
+            .gap(px(2.))
             .child(library::media_title_row(
                 self.prefs.metadata.show_type_icons,
                 icon(cmp_media_glyph(job.kind))
@@ -2134,78 +2207,23 @@ impl Screen {
                 }),
             ))
             .child(caption(format_cmp_meta(job), p).truncate())
-            .child(
-                row()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(status_icon)
-                    .child(caption(status_parts.join(" · "), p).text_color(status_color)),
-            )
-            .when(state == CompressorState::Compressing, |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .h(px(3.))
-                        .rounded_full()
-                        .bg(p.line)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(p.accent)
-                                .w(relative(job.progress.clamp(0.0, 1.0))),
-                        ),
-                )
-            })
+            .child(status_block)
             .when_some(job.error.clone(), |d, err| {
                 d.child(caption(err, p).text_color(p.bad).truncate())
             });
 
         let selected = self.compressor.selected == Some(id);
-        let content = row()
-            .w_full()
-            .min_h(px(90.))
-            .pl(px(15.))
-            .pr_3()
-            .py_3()
-            .gap_3()
-            .items_center()
-            .when(main_w >= 320., |d| d.child(thumb))
-            .child(info)
-            .child(actions);
-
-        div()
-            .id(("cmp-job", id as usize))
-            .relative()
-            .w_full()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if selected {
-                p.accent.opacity(0.45)
-            } else {
-                p.line
-            })
-            .bg(if selected { p.selected } else { p.rail })
-            .cursor_pointer()
-            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+        crate::media_slot::media_slot_card(("cmp-job", id as usize), slot_style, selected, p)
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.compressor.selected = Some(id);
                 cx.notify();
             }))
-            .child(content)
-            .when(selected, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(10.))
-                        .bottom(px(10.))
-                        .w(px(3.))
-                        .rounded(px(2.))
-                        .bg(p.accent),
-                )
-            })
+            .child(thumb)
+            .child(crate::media_slot::media_slot_content(
+                slot_style,
+                info,
+                Some(actions.into_any_element()),
+            ))
             .context_menu(move |menu, _, _| populate_compressor_menu(menu, &menu_ctx))
             .into_any_element()
     }
