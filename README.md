@@ -20,7 +20,7 @@
   </p>
 
   <p>
-    <sub>New release available: <a href="https://github.com/vegecederi/ClipX/releases/tag/v26.4"><strong>ClipX v26.4</strong></a>
+    <sub>New release available: <a href="https://github.com/vegecederi/ClipX/releases/tag/v26.4.1"><strong>ClipX v26.4.1</strong></a>
     </sub>
   </p>
 
@@ -49,9 +49,10 @@
 
 | | |
 | --- | --- |
-| **Media Downloads**<br>Download videos, audio and playlists from supported platforms. | **Smart Download**<br>Reusable profiles for effortless downloads. |
+| **Media Downloads**<br>Download videos, audio and playlists from supported platforms. | **Smart Download**<br>Reusable profiles with custom destinations for effortless downloads. |
 | **Batch Download**<br>Multiple links, one operation. | **Media Converter**<br>Convert local media into different formats. |
 | **Media Compressor**<br>Reduce file sizes with configurable quality. | **Download Manager**<br>Manage concurrent downloads and priorities. |
+| **Storage**<br>Monitor disk space and deduplicated ClipX storage usage. | **Custom Destinations**<br>Set per-profile download folders and media-type organization rules. |
 | **Personalization**<br>Built-in themes, custom colors and interface fonts. | **Desktop Integration**<br>Native notifications, system tray and automatic updates. |
 
 ---

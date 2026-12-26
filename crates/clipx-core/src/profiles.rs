@@ -50,6 +50,22 @@ pub enum DuplicateBehavior {
     Replace,
 }
 
+/// Per-profile media-type subfolder organization rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrganizeMode {
+    #[default]
+    InheritGlobal,
+    Enabled,
+    Disabled,
+}
+
+/// Explicit error returned when a download destination cannot be resolved safely.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestinationError {
+    EmptyCustomFolder,
+    EmptyDefaultFolder,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -102,6 +118,8 @@ pub struct DownloadProfile {
     pub custom_folder: PathBuf,
     #[serde(default = "default_true")]
     pub organize_by_type: bool,
+    #[serde(default)]
+    pub organize_mode: Option<OrganizeMode>,
     #[serde(default = "default_filename_template")]
     pub filename_template: String,
     pub duplicate_behavior: DuplicateBehavior,
@@ -135,6 +153,7 @@ impl Default for DownloadProfile {
             use_default_folder: true,
             custom_folder: PathBuf::new(),
             organize_by_type: true,
+            organize_mode: Some(OrganizeMode::InheritGlobal),
             filename_template: default_filename_template(),
             duplicate_behavior: DuplicateBehavior::Skip,
             priority: DownloadPriority::Normal,
@@ -361,7 +380,30 @@ impl DownloadProfile {
         }
     }
 
+    /// Returns the effective organization mode, migrating legacy profiles transparently.
+    pub fn effective_organize_mode(&self) -> OrganizeMode {
+        match self.organize_mode {
+            Some(mode) => mode,
+            None => {
+                if self.organize_by_type {
+                    OrganizeMode::InheritGlobal
+                } else {
+                    OrganizeMode::Disabled
+                }
+            }
+        }
+    }
+
+    /// Updates both `organize_mode` and the legacy `organize_by_type` boolean for compatibility.
+    pub fn set_organize_mode(&mut self, mode: OrganizeMode) {
+        self.organize_mode = Some(mode);
+        self.organize_by_type = !matches!(mode, OrganizeMode::Disabled);
+    }
+
     /// Returns the effective target root folder for a download using this profile.
+    /// Does NOT silently substitute the global folder if a custom folder is explicitly
+    /// selected with an empty path — callers enforcing safety should use
+    /// `resolve_download_destination`.
     pub fn resolve_root_folder(&self, default_folder: &std::path::Path) -> PathBuf {
         if self.use_default_folder || self.custom_folder.as_os_str().is_empty() {
             default_folder.to_path_buf()
@@ -369,6 +411,51 @@ impl DownloadProfile {
             self.custom_folder.clone()
         }
     }
+}
+
+/// Centralized download destination resolution following ClipX's strict priority order:
+/// 1. Explicit manual destination chosen for this download.
+/// 2. Custom folder configured on the active/selected profile (errors if empty — never silently falls back).
+/// 3. Global default download folder from Settings.
+///
+/// After selecting the base folder, applies media-type organization rules when enabled.
+/// Returns `(base_folder, effective_folder)`.
+pub fn resolve_download_destination(
+    prefs: &Settings,
+    default_fallback: &std::path::Path,
+    profile: Option<&DownloadProfile>,
+    manual_root: Option<&std::path::Path>,
+    manual_organize: Option<bool>,
+    kind: crate::MediaKind,
+    playlist_name: Option<&str>,
+) -> Result<(PathBuf, PathBuf), DestinationError> {
+    let base_root = if let Some(manual) = manual_root.filter(|p| !p.as_os_str().is_empty()) {
+        manual.to_path_buf()
+    } else if let Some(prof) = profile
+        && !prof.use_default_folder
+    {
+        if prof.custom_folder.as_os_str().is_empty() {
+            return Err(DestinationError::EmptyCustomFolder);
+        }
+        prof.custom_folder.clone()
+    } else if !prefs.folder.as_os_str().is_empty() {
+        prefs.folder.clone()
+    } else if !default_fallback.as_os_str().is_empty() {
+        default_fallback.to_path_buf()
+    } else {
+        return Err(DestinationError::EmptyDefaultFolder);
+    };
+
+    let organize = match manual_organize {
+        Some(v) => v,
+        None => match profile.map(DownloadProfile::effective_organize_mode) {
+            Some(OrganizeMode::Enabled) => true,
+            Some(OrganizeMode::Disabled) => false,
+            Some(OrganizeMode::InheritGlobal) | None => prefs.organize_by_type,
+        },
+    };
+    let effective = prefs.destination_for_with_organize(&base_root, kind, playlist_name, organize);
+    Ok((base_root, effective))
 }
 
 /// Generates a stable unique custom profile ID.
@@ -394,6 +481,13 @@ impl Settings {
             self.download_profiles = builtin_profiles();
         }
         for p in &mut self.download_profiles {
+            if p.organize_mode.is_none() {
+                p.organize_mode = Some(if p.organize_by_type {
+                    OrganizeMode::InheritGlobal
+                } else {
+                    OrganizeMode::Disabled
+                });
+            }
             p.sanitize();
         }
         if !self.profiles_migrated {
@@ -432,7 +526,11 @@ impl Settings {
                     prof.embed_thumbnail = self.embed_thumbnail;
                     prof.embed_subtitles = self.embed_subtitles;
                     prof.download_subtitles = self.embed_subtitles;
-                    prof.organize_by_type = self.organize_by_type;
+                    prof.set_organize_mode(if self.organize_by_type {
+                        OrganizeMode::InheritGlobal
+                    } else {
+                        OrganizeMode::Disabled
+                    });
                     prof.sanitize();
                     self.active_profile_id = target_id.into();
                 }
@@ -661,5 +759,154 @@ mod tests {
         assert!(!p.embed_thumbnail);
         assert!(!p.download_subtitles);
         assert!(!p.embed_subtitles);
+    }
+
+    #[test]
+    fn resolve_download_destination_enforces_priority_organize_modes_and_no_silent_fallback() {
+        let mut prefs = Settings {
+            folder: PathBuf::from("/global/dl"),
+            organize_by_type: true,
+            ..Default::default()
+        };
+        let mut prof = DownloadProfile {
+            id: "p1".into(),
+            name: "Custom".into(),
+            use_default_folder: true,
+            organize_mode: Some(OrganizeMode::InheritGlobal),
+            ..Default::default()
+        };
+
+        // 1. Default folder + InheritGlobal follows global setting changes.
+        let (base, eff) = resolve_download_destination(
+            &prefs,
+            std::path::Path::new("/fallback"),
+            Some(&prof),
+            None,
+            None,
+            crate::MediaKind::Video,
+            None,
+        )
+        .unwrap();
+        assert_eq!(base, PathBuf::from("/global/dl"));
+        assert_eq!(eff, PathBuf::from("/global/dl/Videos"));
+
+        prefs.folder = PathBuf::from("/global/new");
+        prefs.organize_by_type = false;
+        let (base2, eff2) = resolve_download_destination(
+            &prefs,
+            std::path::Path::new("/fallback"),
+            Some(&prof),
+            None,
+            None,
+            crate::MediaKind::Video,
+            None,
+        )
+        .unwrap();
+        assert_eq!(base2, PathBuf::from("/global/new"));
+        assert_eq!(eff2, PathBuf::from("/global/new"));
+
+        // 2. Profile custom folder + Enabled overrides global.
+        prof.use_default_folder = false;
+        prof.custom_folder = PathBuf::from("/ext/drive");
+        prof.set_organize_mode(OrganizeMode::Enabled);
+        let (base3, eff3) = resolve_download_destination(
+            &prefs,
+            std::path::Path::new("/fallback"),
+            Some(&prof),
+            None,
+            None,
+            crate::MediaKind::Audio,
+            None,
+        )
+        .unwrap();
+        assert_eq!(base3, PathBuf::from("/ext/drive"));
+        assert_eq!(eff3, PathBuf::from("/ext/drive/Audio"));
+
+        // 3. Profile Disabled saves directly in custom folder.
+        prof.set_organize_mode(OrganizeMode::Disabled);
+        let (_, eff4) = resolve_download_destination(
+            &prefs,
+            std::path::Path::new("/fallback"),
+            Some(&prof),
+            None,
+            None,
+            crate::MediaKind::Audio,
+            None,
+        )
+        .unwrap();
+        assert_eq!(eff4, PathBuf::from("/ext/drive"));
+
+        // 4. Manual destination beats profile custom folder.
+        let (base5, eff5) = resolve_download_destination(
+            &prefs,
+            std::path::Path::new("/fallback"),
+            Some(&prof),
+            Some(std::path::Path::new("/manual/dir")),
+            Some(true),
+            crate::MediaKind::Video,
+            Some("My Playlist"),
+        )
+        .unwrap();
+        assert_eq!(base5, PathBuf::from("/manual/dir"));
+        assert_eq!(eff5, PathBuf::from("/manual/dir/Playlists/My Playlist"));
+
+        // 5. Empty custom folder errors instead of silently falling back to global.
+        prof.custom_folder = PathBuf::new();
+        assert_eq!(
+            resolve_download_destination(
+                &prefs,
+                std::path::Path::new("/fallback"),
+                Some(&prof),
+                None,
+                None,
+                crate::MediaKind::Video,
+                None,
+            ),
+            Err(DestinationError::EmptyCustomFolder)
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_profile_destination_and_organize_fields_without_overwriting() {
+        let mut s = Settings {
+            profiles_migrated: true,
+            download_profiles: vec![
+                DownloadProfile {
+                    id: "legacy-on".into(),
+                    name: "Legacy On".into(),
+                    use_default_folder: true,
+                    custom_folder: PathBuf::new(),
+                    organize_by_type: true,
+                    organize_mode: None,
+                    ..Default::default()
+                },
+                DownloadProfile {
+                    id: "legacy-off".into(),
+                    name: "Legacy Off".into(),
+                    use_default_folder: false,
+                    custom_folder: PathBuf::from("/custom/keep"),
+                    organize_by_type: false,
+                    organize_mode: None,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        s.ensure_valid_profiles();
+        assert_eq!(
+            s.profile_by_id("legacy-on").unwrap().organize_mode,
+            Some(OrganizeMode::InheritGlobal)
+        );
+        let off = s.profile_by_id("legacy-off").unwrap();
+        assert!(!off.use_default_folder);
+        assert_eq!(off.custom_folder, PathBuf::from("/custom/keep"));
+        assert_eq!(off.organize_mode, Some(OrganizeMode::Disabled));
+
+        // Duplicating copies custom destination and organize mode.
+        let copy_id = s.duplicate_profile("legacy-off").unwrap();
+        let copy = s.profile_by_id(&copy_id).unwrap();
+        assert!(!copy.use_default_folder);
+        assert_eq!(copy.custom_folder, PathBuf::from("/custom/keep"));
+        assert_eq!(copy.organize_mode, Some(OrganizeMode::Disabled));
     }
 }

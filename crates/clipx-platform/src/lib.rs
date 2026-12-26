@@ -1,4 +1,5 @@
 mod clipboard;
+pub mod storage;
 pub use clipboard::read_clipboard_text;
 use std::{
     path::{Path, PathBuf},
@@ -196,7 +197,8 @@ pub fn set_window_border_color(window_key: u64, hwnd_raw: isize, rgb_u32: u32) -
         }
         let colorref = rgb_u32_to_colorref(rgb_u32);
         let key = (window_key, hwnd_raw);
-        static CACHE: OnceLock<Mutex<HashMap<(u64, isize), Option<u32>>>> = OnceLock::new();
+        type BorderColorCache = HashMap<(u64, isize), Option<u32>>;
+        static CACHE: OnceLock<Mutex<BorderColorCache>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(guard) = cache.lock()
             && let Some(prev) = guard.get(&key)

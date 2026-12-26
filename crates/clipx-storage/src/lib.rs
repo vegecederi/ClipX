@@ -1,3 +1,4 @@
+pub mod usage;
 use anyhow::Result;
 use clipx_core::{Job, Settings, State};
 use rusqlite::Connection;
@@ -209,6 +210,34 @@ mod tests {
         let (store, reloaded, _) = Store::open(dir.clone(), dir.join("downloads"))?;
         assert_eq!(reloaded.active_profile_id, custom_id);
         assert!(reloaded.profile_by_id(&custom_id).is_some());
+        drop(store);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn persists_profile_save_to_and_organize_mode_across_restarts() -> Result<()> {
+        use clipx_core::profiles::OrganizeMode;
+        let dir = std::env::temp_dir().join(format!("clipx-dest-persist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (store, mut s, _) = Store::open(dir.clone(), dir.join("downloads"))?;
+        let pid = s.create_profile(
+            "External".into(),
+            clipx_core::profiles::ProfileMediaType::Video,
+        );
+        let custom_dest = dir.join("custom-vol").join("Mídia");
+        let prof = s.profile_by_id_mut(&pid).unwrap();
+        prof.use_default_folder = false;
+        prof.custom_folder = custom_dest.clone();
+        prof.set_organize_mode(OrganizeMode::Disabled);
+        store.settings(&s)?;
+        drop(store);
+
+        let (store, reloaded, _) = Store::open(dir.clone(), dir.join("downloads"))?;
+        let loaded = reloaded.profile_by_id(&pid).unwrap();
+        assert!(!loaded.use_default_folder);
+        assert_eq!(loaded.custom_folder, custom_dest);
+        assert_eq!(loaded.effective_organize_mode(), OrganizeMode::Disabled);
         drop(store);
         fs::remove_dir_all(dir)?;
         Ok(())

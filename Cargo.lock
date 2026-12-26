@@ -1177,6 +1177,7 @@ dependencies = [
  "clipx-downloader",
  "clipx-media",
  "clipx-platform",
+ "clipx-storage",
  "clipx-updater",
  "futures-lite",
  "gpui",

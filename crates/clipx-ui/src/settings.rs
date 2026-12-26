@@ -11,6 +11,7 @@ impl Screen {
             SettingsPage::Appearance,
             SettingsPage::Notifications,
             SettingsPage::Downloads,
+            SettingsPage::Storage,
             SettingsPage::Network,
             SettingsPage::Advanced,
             SettingsPage::Tools,
@@ -803,6 +804,8 @@ impl Screen {
                 sections.extend(config_groups);
                 sections
             }
+
+            SettingsPage::Storage => self.storage_sections(p, cx),
 
             SettingsPage::Network => {
                 let speed_raw = self.speed_limit_input.read(cx).value().to_string();

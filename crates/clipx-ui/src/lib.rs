@@ -10,6 +10,7 @@ mod panel;
 mod profiles_window;
 mod settings;
 mod settings_window;
+mod storage_settings;
 mod terminal;
 mod theme_reveal;
 mod updater_ui;
@@ -87,6 +88,8 @@ struct AppController {
     pending_quit_confirm: bool,
     pending_tray_download: Option<InspectMode>,
     pending_url_download: Option<(InspectMode, String)>,
+    dest_status_cache: HashMap<PathBuf, clipx_platform::storage::DestinationPathStatus>,
+    dest_status_pending: HashSet<PathBuf>,
 }
 impl Global for AppController {}
 
@@ -1018,6 +1021,8 @@ pub fn run(
                 pending_quit_confirm: false,
                 pending_tray_download: None,
                 pending_url_download: None,
+                dest_status_cache: HashMap::new(),
+                dest_status_pending: HashSet::new(),
             });
             show_or_open_window(cx);
             cx.spawn(async move |cx| {
@@ -1392,6 +1397,14 @@ struct Screen {
     completed_badge_visible: bool,
     completed_badge_timer: Option<Task<()>>,
     seen_history: HashSet<i64>,
+    storage_snapshot: Option<storage_settings::StorageSnapshot>,
+    storage_loading: bool,
+    storage_refresh_spin_active: bool,
+    storage_spin_token: u64,
+    storage_spin_started_at: Option<std::time::Instant>,
+    storage_generation: u64,
+    storage_dirty: bool,
+    last_storage_key: String,
 
     searching: bool,
     filter: FilterState,
@@ -1627,6 +1640,7 @@ impl Screen {
             })
             .collect();
         let collapsed = prefs.sidebar_collapsed;
+        let last_storage_key = storage_settings::destinations_cache_key(&prefs);
         Self {
             tx,
             prefs,
@@ -1678,6 +1692,14 @@ impl Screen {
             completed_badge_visible: false,
             completed_badge_timer: None,
             seen_history,
+            storage_snapshot: None,
+            storage_loading: false,
+            storage_refresh_spin_active: false,
+            storage_spin_token: 0,
+            storage_spin_started_at: None,
+            storage_generation: 0,
+            storage_dirty: true,
+            last_storage_key,
 
             searching: false,
             filter: FilterState::default(),
@@ -1919,8 +1941,9 @@ impl Screen {
                 if let Ok(Ok(Some(mut paths))) = result
                     && let Some(path) = paths.pop()
                 {
-                    s.prefs.active_profile_mut().custom_folder = path;
+                    s.prefs.active_profile_mut().custom_folder = path.clone();
                     s.save(cx);
+                    storage_settings::recheck_destination(path, cx);
                 }
             });
         })
@@ -1939,6 +1962,7 @@ impl Screen {
 #[derive(Debug)]
 enum SmartJobFailure {
     Ambiguous { notice: String, media: Box<Media> },
+    DestinationError(String),
     Cancelled(&'static str),
 }
 
@@ -1964,7 +1988,6 @@ fn build_smart_job(
                     media: Box::new(m),
                 });
             };
-            let root = profile.resolve_root_folder(default_root);
             let meta = job_meta_from_media(&m, &format);
             let temp_job = Job {
                 format: format.clone(),
@@ -1972,17 +1995,26 @@ fn build_smart_job(
                 playlist: m.playlist,
                 ..Default::default()
             };
-            let folder = if profile.organize_by_type {
-                let mut temp_prefs = prefs.clone();
-                temp_prefs.organize_by_type = true;
-                temp_prefs.destination_for(
-                    &root,
-                    temp_job.media_kind(),
-                    m.playlist.then_some(name.as_str()),
-                )
-            } else {
-                root
-            };
+            let (_, folder) = profiles::resolve_download_destination(
+                prefs,
+                default_root,
+                Some(&profile),
+                None,
+                None,
+                temp_job.media_kind(),
+                m.playlist.then_some(name.as_str()),
+            )
+            .map_err(|err| match err {
+                profiles::DestinationError::EmptyCustomFolder => {
+                    SmartJobFailure::DestinationError(i18n::t("dl-dest-error-empty-custom"))
+                }
+                profiles::DestinationError::EmptyDefaultFolder => {
+                    SmartJobFailure::DestinationError(i18n::t_args(
+                        "dl-dest-error-unavailable",
+                        &[("path", "".into())],
+                    ))
+                }
+            })?;
             let playlist_total = m.entries.len();
             let sub = if profile.download_subtitles && !format.audio {
                 profile.subtitle_lang.trim().to_string()
@@ -2042,18 +2074,50 @@ impl Screen {
         };
         match build_smart_job(m, profile, &self.prefs, &default_root, self.thumb.clone()) {
             Ok(job) => {
+                let target_folder = job.folder.clone();
                 let name = job.name.clone();
-                let _ = std::fs::create_dir_all(&job.folder);
-                self.send(Request::Add(Box::new(job)));
-                self.media = None;
-                self.exiting_media = None;
-                self.error.clear();
-                self.show_notice(
-                    i18n::t_args("download-added-msg", &[("title", name.into())]),
-                    w,
-                    cx,
-                );
-                self.page(Page::Downloads, w, cx);
+                let bg = cx.background_executor().clone();
+                // Validate and create the resolved folder off the UI thread; never silently
+                // substitute the global folder when a custom destination is unavailable.
+                cx.spawn_in(w, async move |this, cx| {
+                    let check_path = target_folder.clone();
+                    let res =
+                        bg.spawn(async move {
+                            clipx_platform::storage::ensure_writable_dir(&check_path)
+                        })
+                        .await;
+                    let _ = this.update_in(cx, |s, w, cx| match res {
+                        Ok(()) => {
+                            s.send(Request::Add(Box::new(job)));
+                            s.media = None;
+                            s.exiting_media = None;
+                            s.error.clear();
+                            s.invalidate_storage();
+                            s.show_notice(
+                                i18n::t_args("download-added-msg", &[("title", name.into())]),
+                                w,
+                                cx,
+                            );
+                            s.page(Page::Downloads, w, cx);
+                        }
+                        Err(_) => {
+                            s.show_notice(
+                                i18n::t_args(
+                                    "dl-dest-error-unavailable",
+                                    &[("path", target_folder.display().to_string().into())],
+                                ),
+                                w,
+                                cx,
+                            );
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Err(SmartJobFailure::DestinationError(msg)) => {
+                self.show_notice(msg, w, cx);
+                cx.notify();
             }
             Err(SmartJobFailure::Ambiguous { notice, media }) => {
                 self.show_notice(notice, w, cx);
@@ -2168,6 +2232,7 @@ impl Screen {
                     self.meters.insert(id, cx.new(|_| library::Meter { model }));
                 }
                 if newly_completed {
+                    self.invalidate_storage();
                     self.record_recent_completion(w, cx);
                 }
                 self.mark_seen(cx);
@@ -2181,6 +2246,7 @@ impl Screen {
                 self.selected.remove(&id);
                 self.seen_history.remove(&id);
                 self.meters.remove(&id);
+                self.invalidate_storage();
                 self.total.update(cx, |t, cx| {
                     t.0.remove(&id);
                     cx.notify()
@@ -4964,6 +5030,7 @@ mod tests {
             use_default_folder: false,
             custom_folder: PathBuf::from("/tmp/clipx-custom"),
             organize_by_type: false,
+            organize_mode: Some(profiles::OrganizeMode::Disabled),
             filename_template: "{uploader} - {title}".into(),
             priority: DownloadPriority::High,
             download_subtitles: true,

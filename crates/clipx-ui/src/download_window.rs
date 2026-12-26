@@ -762,12 +762,18 @@ impl NewDownloadView {
         playlist: bool,
         name: &str,
     ) -> PathBuf {
-        if !self.organize_by_type {
-            return self.folder.clone();
-        }
-        let mut temp_prefs = prefs.clone();
-        temp_prefs.organize_by_type = true;
-        temp_prefs.destination_for(&self.folder, kind, playlist.then_some(name))
+        let fallback = clipx_platform::default_downloads_dir();
+        clipx_core::profiles::resolve_download_destination(
+            prefs,
+            &fallback,
+            None,
+            Some(&self.folder),
+            Some(self.organize_by_type),
+            kind,
+            playlist.then_some(name),
+        )
+        .map(|(_, eff)| eff)
+        .unwrap_or_else(|_| self.folder.clone())
     }
 
     fn enqueue_custom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -2027,6 +2033,66 @@ impl NewDownloadView {
                     }),
                 );
 
+                let dest_fallback = if prefs.folder.as_os_str().is_empty() {
+                    clipx_platform::default_downloads_dir()
+                } else {
+                    prefs.folder.clone()
+                };
+                let (dest_label, dest_warn) = if !selected_prof.use_default_folder
+                    && selected_prof.custom_folder.as_os_str().is_empty()
+                {
+                    (i18n::t("profile-dest-empty"), true)
+                } else {
+                    let eff_root = selected_prof.resolve_root_folder(&dest_fallback);
+                    let warn = !selected_prof.use_default_folder
+                        && cx
+                            .try_global::<AppController>()
+                            .and_then(|c| c.dest_status_cache.get(&selected_prof.custom_folder))
+                            .is_some_and(|st| !st.is_ok());
+                    (eff_root.display().to_string(), warn)
+                };
+                let dest_tip = dest_label.clone();
+                let dest_row = row()
+                    .id("dl-smart-dest")
+                    .w_full()
+                    .px_4()
+                    .py(px(8.))
+                    .gap(px(7.))
+                    .items_center()
+                    .tooltip(crate::widgets::tooltip(dest_tip))
+                    .child(
+                        icon(if dest_warn {
+                            "triangle-alert"
+                        } else {
+                            "folder"
+                        })
+                        .size(px(12.5))
+                        .flex_shrink_0()
+                        .text_color(if dest_warn {
+                            p.warn
+                        } else {
+                            p.dim
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(secondary_font(cx))
+                            .text_size(px(11.))
+                            .text_color(p.dim)
+                            .child(format!("{}:", i18n::t("dl-smart-destination"))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font(cx))
+                            .text_size(px(11.))
+                            .text_color(if dest_warn { p.warn } else { p.text_secondary })
+                            .child(dest_label),
+                    );
+
                 let profile_card = div()
                     .w_full()
                     .rounded(px(10.))
@@ -2036,7 +2102,9 @@ impl NewDownloadView {
                     .overflow_hidden()
                     .child(div().w_full().px_2().py(px(6.)).child(profile_dropdown))
                     .child(div().w_full().h(px(1.)).bg(p.line.opacity(0.5)))
-                    .child(summary_row);
+                    .child(summary_row)
+                    .child(div().w_full().h(px(1.)).bg(p.line.opacity(0.5)))
+                    .child(dest_row);
 
                 let manage_link = row()
                     .id("dl-manage-profiles")

@@ -159,6 +159,11 @@ pub(crate) fn persist_prefs(mut prefs: Settings, cx: &mut App) {
                 let _ = win.update(cx, |_, w, cx| {
                     let _ = screen_weak.update(cx, |s, cx| {
                         s.prefs = prefs.clone();
+                        let next_key = crate::storage_settings::destinations_cache_key(&s.prefs);
+                        if next_key != s.last_storage_key {
+                            s.last_storage_key = next_key;
+                            s.invalidate_storage();
+                        }
                         let active = s.prefs.active_profile().clone();
                         s.sync_profile_inputs_if_unfocused(&active, w, cx);
                         cx.notify();
@@ -168,10 +173,20 @@ pub(crate) fn persist_prefs(mut prefs: Settings, cx: &mut App) {
             (_, Some(screen_weak)) => {
                 let _ = screen_weak.update(cx, |s, cx| {
                     s.prefs = prefs.clone();
+                    let next_key = crate::storage_settings::destinations_cache_key(&s.prefs);
+                    if next_key != s.last_storage_key {
+                        s.last_storage_key = next_key;
+                        s.invalidate_storage();
+                    }
                     cx.notify();
                 });
             }
             _ => {}
+        }
+        for pr in &prefs.download_profiles {
+            if !pr.use_default_folder && !pr.custom_folder.as_os_str().is_empty() {
+                crate::storage_settings::recheck_destination(pr.custom_folder.clone(), cx);
+            }
         }
         cx.refresh_windows();
     });
@@ -876,24 +891,47 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
     // 3. File & destination
     let mut file_body = col().flex_shrink_0();
     {
-        let lbl = i18n::t("profile-use-default-folder");
+        let save_labels = vec![
+            i18n::t("profile-save-default"),
+            i18n::t("profile-save-custom"),
+        ];
+        let save_sel = if prof.use_default_folder {
+            Some(0)
+        } else {
+            Some(1)
+        };
         let m = mutate.clone();
         let mr = mutate.clone();
         let def_v = defaults.use_default_folder;
+        let save_desc = prof
+            .use_default_folder
+            .then(|| spec.default_folder.display().to_string());
+        let save_label = save_labels[save_sel.unwrap_or(0)].clone();
         file_body = file_body.child(profile_row(
-            format!("{prefix}-use-default-folder").into(),
-            lbl.clone(),
-            None,
+            format!("{prefix}-save-to").into(),
+            i18n::t("profile-save-to"),
+            save_desc,
             prof.use_default_folder != def_v,
-            Switch::new(SharedString::from(format!("{prefix}-sw-def-folder")))
-                .checked(prof.use_default_folder)
-                .color(p.accent)
-                .accessibility_label(lbl)
-                .tab_stop(true)
-                .on_change(cx.listener(move |v, val: &bool, w, cx| {
-                    let next = *val;
-                    m(v, w, cx, Box::new(move |pr| pr.use_default_folder = next));
-                })),
+            crate::widgets::droplist_settings(
+                format!("{prefix}-dd-save-to"),
+                save_label,
+                save_labels,
+                save_sel,
+                false,
+                false,
+                px(200.),
+                p,
+                cx,
+                move |v, i, w, cx| {
+                    let use_default = i == 0;
+                    m(
+                        v,
+                        w,
+                        cx,
+                        Box::new(move |pr| pr.use_default_folder = use_default),
+                    );
+                },
+            ),
             p,
             cx,
             move |v, w, cx| {
@@ -902,35 +940,68 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
         ));
     }
     if !prof.use_default_folder {
-        let cur_folder = if prof.custom_folder.as_os_str().is_empty() {
-            spec.default_folder.display().to_string()
+        let is_empty = prof.custom_folder.as_os_str().is_empty();
+        let cur_folder = if is_empty {
+            i18n::t("profile-dest-empty")
         } else {
             prof.custom_folder.display().to_string()
         };
+        let path_tip = (!is_empty).then(|| cur_folder.clone());
+        let status_warn = if is_empty {
+            Some(i18n::t("profile-dest-empty"))
+        } else {
+            cx.try_global::<AppController>()
+                .and_then(|c| c.dest_status_cache.get(&prof.custom_folder))
+                .and_then(crate::storage_settings::destination_status_message)
+        };
+        let has_warn = status_warn.is_some();
         let pf = pick_folder.clone();
         let mr = mutate.clone();
         let def_f = defaults.custom_folder.clone();
         file_body = file_body.child(profile_row(
             format!("{prefix}-custom-folder").into(),
             i18n::t("profile-custom-folder"),
-            None,
+            status_warn,
             prof.custom_folder != def_f,
             row()
                 .gap_2()
                 .items_center()
                 .child(
                     div()
+                        .id(SharedString::from(format!("{prefix}-custom-folder-box")))
                         .max_w(px(210.))
-                        .h(px(32.))
+                        .min_w(px(140.))
+                        .h(px(30.))
                         .px(px(10.))
-                        .rounded(px(6.))
+                        .rounded(px(7.))
                         .border_1()
-                        .border_color(p.line)
-                        .bg(p.bg)
+                        .border_color(if has_warn {
+                            p.warn.opacity(0.75)
+                        } else {
+                            p.line
+                        })
+                        .bg(p.elevated)
                         .flex()
                         .items_center()
+                        .gap(px(6.))
                         .overflow_hidden()
-                        .child(caption(cur_folder, p).truncate()),
+                        .when_some(path_tip, |d, tip| d.tooltip(crate::widgets::tooltip(tip)))
+                        .when(has_warn, |d| {
+                            d.child(
+                                icon("triangle-alert")
+                                    .size(px(12.5))
+                                    .flex_shrink_0()
+                                    .text_color(p.warn),
+                            )
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(if is_empty { p.dim } else { p.text })
+                                .child(cur_folder),
+                        ),
                 )
                 .child(crate::widgets::with_tooltip(
                     SharedString::from(format!("tip-{prefix}-pick-folder")),
@@ -938,9 +1009,9 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
                     Button::new(SharedString::from(format!("{prefix}-pick-folder")))
                         .small()
                         .outline()
-                        .size(px(32.))
+                        .size(px(30.))
                         .flex_shrink_0()
-                        .rounded(px(6.))
+                        .rounded(px(7.))
                         .icon(icon("folder-open").size(px(15.)))
                         .on_click(cx.listener(move |v, _, w, cx| pf(v, w, cx))),
                 )),
@@ -953,28 +1024,47 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
         ));
     }
     {
-        let lbl = i18n::t("profile-organize-by-type");
+        use clipx_core::profiles::OrganizeMode;
+        let org_opts = [
+            OrganizeMode::InheritGlobal,
+            OrganizeMode::Enabled,
+            OrganizeMode::Disabled,
+        ];
+        let org_labels = vec![
+            i18n::t("profile-organize-inherit"),
+            i18n::t("profile-organize-enabled"),
+            i18n::t("profile-organize-disabled"),
+        ];
+        let cur_mode = prof.effective_organize_mode();
+        let def_mode = defaults.effective_organize_mode();
+        let org_sel = org_opts.iter().position(|&m| m == cur_mode);
         let m = mutate.clone();
         let mr = mutate.clone();
-        let def_v = defaults.organize_by_type;
+        let org_label = org_labels[org_sel.unwrap_or(0)].clone();
         file_body = file_body.child(profile_row(
             format!("{prefix}-organize").into(),
-            lbl.clone(),
+            i18n::t("profile-organize-by-type"),
             None,
-            prof.organize_by_type != def_v,
-            Switch::new(SharedString::from(format!("{prefix}-sw-org")))
-                .checked(prof.organize_by_type)
-                .color(p.accent)
-                .accessibility_label(lbl)
-                .tab_stop(true)
-                .on_change(cx.listener(move |v, val: &bool, w, cx| {
-                    let next = *val;
-                    m(v, w, cx, Box::new(move |pr| pr.organize_by_type = next));
-                })),
+            cur_mode != def_mode,
+            crate::widgets::droplist_settings(
+                format!("{prefix}-dd-org"),
+                org_label,
+                org_labels,
+                org_sel,
+                false,
+                false,
+                px(200.),
+                p,
+                cx,
+                move |v, i, w, cx| {
+                    let next = org_opts[i];
+                    m(v, w, cx, Box::new(move |pr| pr.set_organize_mode(next)));
+                },
+            ),
             p,
             cx,
             move |v, w, cx| {
-                mr(v, w, cx, Box::new(move |pr| pr.organize_by_type = def_v));
+                mr(v, w, cx, Box::new(move |pr| pr.set_organize_mode(def_mode)));
             },
         ));
     }
@@ -1944,6 +2034,17 @@ pub(crate) fn open_profiles_window(cx: &mut App) {
             return;
         }
         cx.global_mut::<AppController>().profiles_window = None;
+    }
+    let custom_paths: Vec<PathBuf> = cx
+        .global::<AppController>()
+        .prefs
+        .download_profiles
+        .iter()
+        .filter(|pr| !pr.use_default_folder && !pr.custom_folder.as_os_str().is_empty())
+        .map(|pr| pr.custom_folder.clone())
+        .collect();
+    for path in custom_paths {
+        crate::storage_settings::request_destination_check(path, cx);
     }
     let visible = cx.primary_display().map(|d| {
         let b = d.visible_bounds();

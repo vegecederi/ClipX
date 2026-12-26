@@ -110,7 +110,22 @@ pub(crate) fn choices(
     )
 }
 impl Screen {
-    pub(crate) fn save(&self, cx: &mut Context<Self>) {
+    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        let next_key = crate::storage_settings::destinations_cache_key(&self.prefs);
+        if next_key != self.last_storage_key {
+            self.last_storage_key = next_key;
+            self.invalidate_storage();
+            let custom_paths: Vec<PathBuf> = self
+                .prefs
+                .download_profiles
+                .iter()
+                .filter(|pr| !pr.use_default_folder && !pr.custom_folder.as_os_str().is_empty())
+                .map(|pr| pr.custom_folder.clone())
+                .collect();
+            for p in custom_paths {
+                crate::storage_settings::recheck_destination(p, cx);
+            }
+        }
         if cx.has_global::<AppController>() {
             cx.global_mut::<AppController>().prefs = self.prefs.clone();
         }

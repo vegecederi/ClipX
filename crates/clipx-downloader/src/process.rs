@@ -583,7 +583,7 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
         valid(&j.url) && !j.name.is_empty() && filename(&j.name) == j.name,
         "Invalid URL or filename"
     );
-    tokio::fs::create_dir_all(&j.folder).await?;
+    clipx_platform::storage::ensure_writable_dir(&j.folder).map_err(|msg| anyhow::anyhow!(msg))?;
     let mut cmd = base(s);
     let mut hash = DefaultHasher::new();
     (&j.url, &j.format.selector, &j.output, j.id).hash(&mut hash);

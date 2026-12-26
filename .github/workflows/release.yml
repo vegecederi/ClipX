@@ -242,19 +242,34 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RELEASE_NOTES="$(cat <<'EOF'
-          **ClipX v26.4.1** is a stable maintenance release fixing Windows window border rendering and unifying Settings dropdown styling.
+          **ClipX v26.4.1** is a stable release introducing Storage management and custom destinations per download profile, alongside media slot and progress bar refinements, Windows border and CI fixes, and Scroll Spy improvements.
 
-          ### Fixes & Improvements
-          - **Windows Top Window Border** — Restored the missing 1px top window border across all ClipX windows on Windows (main window, Settings, Download Profiles, and New Download) via a centralized frame helper, with Windows 11 DWM border color synchronization (`DWMWA_BORDER_COLOR`) integrated with the Theme Engine for active and inactive states. Maximized/fullscreen windows remain borderless and Linux window behavior is unchanged.
-          - **Settings Dropdown Consistency** — Standardized all Settings dropdown selectors (Theme, Fonts, Language, Download behavior, Download profiles, Media settings, Network, Advanced, Tools, and Terminal) with a permanent rounded surface background, subtle border, hover/open states, and aligned text/chevron across all built-in light and dark themes.
-          - **Stable Numeric CalVer** — Standardized versioning to `26.4.1` (`v26.4.1`) across the workspace, About, CLI `--version`/`--help`, installers, and release workflows, ensuring automatic updates for existing `v26.3` and `v26.4` installations.
+          ### New features
+          - **Storage Settings & Disk Monitoring** — Added a **Storage** category in Settings (between **Downloads** and **Network**) with **Disk space** (volume identification, total/used/free capacity, occupancy bar, low/critical space warnings, open folder, and animated refresh) and **ClipX storage usage** (deduplicated accounting of tracked Videos, Audio, Playlists, Other, Cache, and Temporary files without counting personal files in shared folders).
+          - **Custom Destinations per Download Profile** — Download profiles now support **Save to** (default folder or custom folder) and a three-state **Organize by media type** option (inherit global, enabled, or disabled), with inline destination validation (empty, disconnected, read-only, invalid) and effective destination preview in Smart Download.
+          - **Download Profiles Shortcut** — Added a **Download profiles** entry to the **New download** chevron menu (available with both expanded and collapsed sidebar) to open the profile manager directly.
 
-          ### Downloads & Integrity
-          - **Windows (x64 Installer):** `ClipX-26.4.1-windows-x64-setup.exe`
-          - **Linux (x86_64 AppImage):** `ClipX-26.4.1-linux-x86_64.AppImage`
-          - **Checksums:** `SHA256SUMS.txt`
-          - **SBOM:** `ClipX-26.4.1-windows-x64.cdx.json`, `ClipX-26.4.1-linux-x86_64.cdx.json`
-          - **Provenance:** GitHub Artifact Attestations (see `docs/security/release-security.md`)
+          ### Improvements
+          - **Full-Bleed Media Slots & Progress Bar Redesign** — Unified media slots across Downloads, Completed, History, Converter, Compressor, Custom Download, Batch Download, Properties, and playlist selectors with edge-to-edge 1:1 rounded thumbnails and a cleaner 4-part progress layout (title, metadata, rounded progress bar, and left-aligned size / right-aligned status using real downloaded/total byte counts).
+          - **Settings Dropdown Consistency** — Standardized all Settings dropdown selectors with a permanent rounded surface background, subtle border, hover/open states, and aligned text/chevron across all built-in light and dark themes.
+          - **Storage Card Polish & Animated Refresh** — Aligned the `"available"` label to the baseline of the large free-space value, standardized vertical alignment across badges, legends, and numbers, and replaced temporary checking text with a constant-speed 600 ms 360° **Refresh** icon rotation (respecting Reduce Motion and preventing concurrent clicks).
+          - **Stable Numeric CalVer** — Standardized versioning to `26.4.1` (`v26.4.1`) across the workspace, About, CLI `--version`/`--help`, installers, and release workflows, keeping automatic numeric updates working for `v26.3` and `v26.4`.
+
+          ### Bug fixes
+          - **Windows Top Window Border** — Restored the missing 1px top border across all ClipX windows on Windows via a centralized frame helper with Windows 11 `DWMWA_BORDER_COLOR` Theme Engine synchronization for active and inactive states (maximized/fullscreen windows remain borderless; Linux behavior unchanged).
+          - **Settings Scroll Spy Accuracy** — Removed the dropped first-scroll-tick ignore flag, evaluated Scroll Spy on the next frame after scroll events, and evenly partitioned unreachable trailing sections so sections like **File & destination** are no longer skipped in either scroll direction.
+          - **Progress Bar Pill Clipping** — Fixed square edges on progress bar fills, including the indeterminate Processing animation and low/100% progress states.
+          - **Windows Target Fixes** — Fixed `encode_wide()` usage in Windows volume queries, resolved `clippy::type_complexity` on `BorderColorCache`, and gated `libc` under `[target.'cfg(unix)'.dependencies]`.
+
+          ### Reliability & security
+          - **Pre-Transfer Destination Validation** — Validates destination availability and writability via `ensure_writable_dir` before invoking `yt-dlp`.
+          - **Hardened CI & Pre-Release Validation** — Added explicit job timeouts and shells (`bash` / `pwsh`), `--all-targets` workspace checks, script syntax verification in CI, and the cross-platform `scripts/validate.py` validator documented in `AGENTS.md`.
+          - **Downloads & Integrity** — Official releases include SHA-256 checksums (`SHA256SUMS.txt`), CycloneDX SBOMs (`*.cdx.json`), SHA-256-verified bundled tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`), and GitHub Artifact Attestations verified before publishing.
+            - **Windows (x64 Installer):** `ClipX-26.4.1-windows-x64-setup.exe`
+            - **Linux (x86_64 AppImage):** `ClipX-26.4.1-linux-x86_64.AppImage`
+            - **Checksums:** `SHA256SUMS.txt`
+            - **SBOM:** `ClipX-26.4.1-windows-x64.cdx.json`, `ClipX-26.4.1-linux-x86_64.cdx.json`
+            - **Provenance:** GitHub Artifact Attestations (see `docs/security/release-security.md`)
           EOF
           )"
           gh release create "${GITHUB_REF_NAME}" --verify-tag --repo "$GITHUB_REPOSITORY" \

@@ -748,7 +748,18 @@ impl Settings {
         kind: MediaKind,
         playlist_name: Option<&str>,
     ) -> PathBuf {
-        if !self.organize_by_type {
+        self.destination_for_with_organize(root, kind, playlist_name, self.organize_by_type)
+    }
+
+    /// Resolves the target download directory under `root` using an explicit `organize` flag.
+    pub fn destination_for_with_organize(
+        &self,
+        root: &std::path::Path,
+        kind: MediaKind,
+        playlist_name: Option<&str>,
+        organize: bool,
+    ) -> PathBuf {
+        if !organize {
             return root.to_path_buf();
         }
         if let Some(name) = playlist_name {

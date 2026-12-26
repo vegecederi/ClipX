@@ -13,6 +13,7 @@ clipx-converter={path="../clipx-converter"}
 clipx-downloader={path="../clipx-downloader"}
 clipx-media={path="../clipx-media"}
 clipx-platform={path="../clipx-platform"}
+clipx-storage={path="../clipx-storage"}
 clipx-updater={path="../clipx-updater"}
 gpui="0.3"
 gpui-component="1.1"

@@ -16,6 +16,9 @@ pub(crate) enum SettingsCategory {
     DownloadsMetadataSub,
     DownloadsFileSub,
     DownloadsBehaviorSub,
+    Storage,
+    StorageDiskSpaceSub,
+    StorageUsageSub,
     Network,
     Advanced,
     BehaviorSub,
@@ -36,6 +39,7 @@ pub(crate) enum SettingsPage {
     Appearance,
     Notifications,
     Downloads,
+    Storage,
     Network,
     Advanced,
     Tools,
@@ -60,6 +64,9 @@ impl SettingsCategory {
             | Self::DownloadsMetadataSub
             | Self::DownloadsFileSub
             | Self::DownloadsBehaviorSub => SettingsPage::Downloads,
+            Self::Storage | Self::StorageDiskSpaceSub | Self::StorageUsageSub => {
+                SettingsPage::Storage
+            }
             Self::Network => SettingsPage::Network,
             Self::Advanced | Self::BehaviorSub | Self::PostProcSub | Self::ToolsSub => {
                 SettingsPage::Advanced
@@ -89,6 +96,8 @@ impl SettingsCategory {
             Self::DownloadsMetadataSub => 3,
             Self::DownloadsFileSub => 4,
             Self::DownloadsBehaviorSub => 5,
+            Self::Storage | Self::StorageDiskSpaceSub => 0,
+            Self::StorageUsageSub => 1,
             Self::Advanced | Self::BehaviorSub => 0,
             Self::PostProcSub => 1,
             Self::ToolsSub => 2,
@@ -121,6 +130,8 @@ impl SettingsCategory {
             (SettingsPage::Downloads, 3) => Self::DownloadsMetadataSub,
             (SettingsPage::Downloads, 4) => Self::DownloadsFileSub,
             (SettingsPage::Downloads, _) => Self::DownloadsBehaviorSub,
+            (SettingsPage::Storage, 0) => Self::StorageDiskSpaceSub,
+            (SettingsPage::Storage, _) => Self::StorageUsageSub,
             (SettingsPage::Network, _) => Self::Network,
             (SettingsPage::Tools, _) => Self::Tools,
             (SettingsPage::Terminal, _) => Self::Terminal,
@@ -143,6 +154,9 @@ impl SettingsCategory {
             Self::DownloadsMetadataSub => i18n::t("profile-section-metadata"),
             Self::DownloadsFileSub => i18n::t("profile-section-file"),
             Self::DownloadsBehaviorSub => i18n::t("profile-section-behavior"),
+            Self::Storage => i18n::t("settings-cat-storage"),
+            Self::StorageDiskSpaceSub => i18n::t("settings-sub-storage-disk"),
+            Self::StorageUsageSub => i18n::t("settings-sub-storage-usage"),
             Self::Network => i18n::t("settings-cat-network"),
             Self::Advanced => i18n::t("settings-cat-advanced"),
             Self::BehaviorSub => i18n::t("settings-sub-behavior"),
@@ -193,6 +207,15 @@ impl SettingsCategory {
             Self::DownloadsBehaviorSub => {
                 "download behavior comportamento priority prioridade fallback unavailable indisponivel playlist"
             }
+            Self::Storage => {
+                "storage armazenamento disk disco space espaco volume usage uso cache temp"
+            }
+            Self::StorageDiskSpaceSub => {
+                "disk disco space espaco free livre used usado capacity capacidade volume external externo drive"
+            }
+            Self::StorageUsageSub => {
+                "storage armazenamento usage uso videos audio playlists other outros cache temporary temporarios total"
+            }
             Self::Network => "network rede proxy speed timeout retries",
             Self::Advanced => "advanced avancado behavior post processing tools diagnostics",
             Self::BehaviorSub => {
@@ -225,6 +248,7 @@ impl SettingsCategory {
             Self::Appearance => Some("palette"),
             Self::Notifications => Some("bell"),
             Self::Downloads => Some("download"),
+            Self::Storage => Some("hard-drive"),
             Self::Network => Some("globe"),
             Self::Advanced => Some("sliders-horizontal"),
             Self::Tools => Some("wrench"),
@@ -240,6 +264,7 @@ pub(crate) struct SettingsUiState {
     pub category: SettingsCategory,
     pub appearance_open: bool,
     pub downloads_open: bool,
+    pub storage_open: bool,
     pub advanced_open: bool,
     pub about_open: bool,
 }
@@ -250,6 +275,7 @@ impl Default for SettingsUiState {
             category: SettingsCategory::General,
             appearance_open: false,
             downloads_open: false,
+            storage_open: false,
             advanced_open: false,
             about_open: false,
         }
@@ -260,6 +286,7 @@ pub(crate) struct SettingsView {
     pub category: SettingsCategory,
     pub appearance_open: bool,
     pub downloads_open: bool,
+    pub storage_open: bool,
     pub advanced_open: bool,
     pub about_open: bool,
     pub search: Entity<InputState>,
@@ -267,7 +294,6 @@ pub(crate) struct SettingsView {
     pub focus: FocusHandle,
     pub screen: WeakEntity<Screen>,
     pub last_lang: String,
-    scroll_spy_ignore: bool,
 }
 
 impl SettingsView {
@@ -280,10 +306,18 @@ impl SettingsView {
             .detach();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        if saved.category.page() == SettingsPage::Storage
+            && let Some(screen_entity) = screen.upgrade()
+        {
+            cx.defer(move |cx| {
+                screen_entity.update(cx, |s, cx| s.ensure_storage_loaded(cx));
+            });
+        }
         Self {
             category: saved.category,
             appearance_open: saved.appearance_open,
             downloads_open: saved.downloads_open,
+            storage_open: saved.storage_open,
             advanced_open: saved.advanced_open,
             about_open: saved.about_open,
             search,
@@ -291,7 +325,6 @@ impl SettingsView {
             focus,
             screen,
             last_lang: lang,
-            scroll_spy_ignore: false,
         }
     }
 
@@ -300,6 +333,7 @@ impl SettingsView {
             category: self.category,
             appearance_open: self.appearance_open,
             downloads_open: self.downloads_open,
+            storage_open: self.storage_open,
             advanced_open: self.advanced_open,
             about_open: self.about_open,
         };
@@ -312,6 +346,7 @@ impl SettingsView {
             cat,
             SettingsCategory::Appearance
                 | SettingsCategory::Downloads
+                | SettingsCategory::Storage
                 | SettingsCategory::Advanced
                 | SettingsCategory::About
         );
@@ -319,6 +354,7 @@ impl SettingsView {
             match cat {
                 SettingsCategory::Appearance => self.appearance_open = !self.appearance_open,
                 SettingsCategory::Downloads => self.downloads_open = !self.downloads_open,
+                SettingsCategory::Storage => self.storage_open = !self.storage_open,
                 SettingsCategory::Advanced => self.advanced_open = !self.advanced_open,
                 SettingsCategory::About => self.about_open = !self.about_open,
                 _ => {}
@@ -332,37 +368,42 @@ impl SettingsView {
             if new_page == SettingsPage::Downloads {
                 self.downloads_open = true;
             }
+            if new_page == SettingsPage::Storage {
+                self.storage_open = true;
+            }
             if new_page == SettingsPage::About {
                 self.about_open = true;
             }
             if old_page == new_page {
                 // Pure anchor navigation within the same page — no content replacement or rebuild!
-                self.scroll_spy_ignore = true;
                 self.scroll.scroll_to_top_of_item(cat.anchor_index());
             } else if (new_page == SettingsPage::About && cat != SettingsCategory::AboutUpdatesSub)
                 || (new_page == SettingsPage::Downloads
                     && cat != SettingsCategory::DownloadsGeneralSub)
+                || (new_page == SettingsPage::Storage
+                    && cat != SettingsCategory::StorageDiskSpaceSub)
             {
-                self.scroll_spy_ignore = true;
                 self.scroll.scroll_to_top_of_item(cat.anchor_index());
             } else {
                 self.scroll.set_offset(point(px(0.), px(0.)));
             }
+        }
+        if new_page == SettingsPage::Storage
+            && let Some(screen_entity) = self.screen.upgrade()
+        {
+            screen_entity.update(cx, |s, cx| s.ensure_storage_loaded(cx));
         }
         self.persist_ui_state(cx);
         cx.notify();
     }
 
     fn sync_scroll_spy(&mut self, cx: &mut Context<Self>) {
-        if self.scroll_spy_ignore {
-            self.scroll_spy_ignore = false;
-            return;
-        }
         let page = self.category.page();
         // `(first_item_ix, section_count)`: About skips item `0` (centered logo header card).
         let (first_ix, section_count) = match page {
             SettingsPage::Appearance => (0usize, 4usize),
             SettingsPage::Downloads => (0usize, 6usize),
+            SettingsPage::Storage => (0usize, 2usize),
             SettingsPage::Advanced => (0usize, 3usize),
             SettingsPage::About => (1usize, 4usize),
             _ => return,
@@ -560,6 +601,11 @@ fn breadcrumb_segments(cat: SettingsCategory) -> Vec<SharedString> {
             SettingsCategory::Downloads.label().into(),
             cat.label().into(),
         ],
+        SettingsCategory::StorageDiskSpaceSub | SettingsCategory::StorageUsageSub => vec![
+            root,
+            SettingsCategory::Storage.label().into(),
+            cat.label().into(),
+        ],
         SettingsCategory::BehaviorSub
         | SettingsCategory::PostProcSub
         | SettingsCategory::ToolsSub => vec![
@@ -676,6 +722,34 @@ impl Render for SettingsView {
                     "settings-sub-downloads",
                     open,
                     dl_subs,
+                    p,
+                    reduce,
+                    cx,
+                ));
+            }
+        }
+        let storage_subs: Vec<SettingsCategory> = [
+            SettingsCategory::StorageDiskSpaceSub,
+            SettingsCategory::StorageUsageSub,
+        ]
+        .into_iter()
+        .filter(|&c| show(c))
+        .collect();
+        if show(SettingsCategory::Storage) || !storage_subs.is_empty() {
+            let open = self.storage_open || !query_lower.is_empty();
+            tree = tree.child(self.nav_row(
+                SettingsCategory::Storage,
+                false,
+                Some(open),
+                p,
+                reduce,
+                cx,
+            ));
+            if !storage_subs.is_empty() {
+                tree = tree.child(self.animated_sub_list(
+                    "settings-sub-storage",
+                    open,
+                    storage_subs,
                     p,
                     reduce,
                     cx,
@@ -864,7 +938,13 @@ impl Render for SettingsView {
                         .gap_3()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
-                        .on_scroll(cx.listener(|s, _, _, cx| {
+                        .on_scroll(cx.listener(|s, _, w, cx| {
+                            // Read `scroll.offset()` on the next frame so GPUI's scroll handler
+                            // and prepaint have applied the wheel/trackpad delta first.
+                            let weak = cx.weak_entity();
+                            w.on_next_frame(move |_, cx| {
+                                let _ = weak.update(cx, |s, cx| s.sync_scroll_spy(cx));
+                            });
                             s.sync_scroll_spy(cx);
                         }))
                         .children(sections),
@@ -928,33 +1008,67 @@ fn resolve_scroll_spy_section(
     if n == 0 || max_offset <= 0.0 || offset_y <= 0.0 {
         return 0;
     }
-    // Find the last section whose top naturally reaches `reference_y` within `[0, max_offset]`.
+    // Natural scroll offset where each section's top reaches `reference_y`.
     let last_reachable = pre_scroll_tops_rel
         .iter()
         .rposition(|&pre_top| pre_top - reference_y <= max_offset)
         .unwrap_or(0);
-    let effective_ref = if last_reachable + 1 < n {
-        // When one or more trailing sections cannot reach `reference_y` before hitting
-        // `max_offset`, smoothly sweep the reference line down to just past the final
-        // section's top at `max_offset` so every intermediate section is visited in order
-        // without abrupt bottom snapping or skipped sub-tabs.
-        let start_off = (pre_scroll_tops_rel[last_reachable] - reference_y).max(0.0);
-        if offset_y <= start_off {
-            reference_y
+
+    if last_reachable + 1 < n {
+        let trailing_count = n - 1 - last_reachable;
+        let last_start = (pre_scroll_tops_rel[last_reachable] - reference_y).max(0.0);
+        let next_start = (pre_scroll_tops_rel[last_reachable + 1] - reference_y).max(last_start);
+        let last_dwell = (max_offset - last_start).max(0.0);
+        let next_gap = (next_start - last_start).max(1.0);
+
+        if trailing_count >= 2 {
+            // Multiple trailing sections cannot reach `reference_y`: give `last_reachable`
+            // and every unreachable trailing section equal scroll bands over `[last_start, max_offset]`
+            // so no intermediate section (e.g. `File & destination`) is ever squeezed out.
+            if offset_y >= last_start {
+                let bands = trailing_count + 1;
+                let span = (max_offset - last_start).max(1.0);
+                let progress = ((offset_y - last_start) / span).clamp(0.0, 1.0);
+                let step = (progress * bands as f32).floor() as usize;
+                return (last_reachable + step).min(n - 1);
+            }
+        } else if last_reachable > 0 && last_dwell < 0.25 * next_gap {
+            // Single unreachable trailing section squeezing `last_reachable` into a sliver near
+            // `max_offset`: share `[prev_start, max_offset]` evenly across `prev`, `last_reachable`,
+            // and `n - 1` so every section stays reachable under normal wheel increments.
+            let prev_start = (pre_scroll_tops_rel[last_reachable - 1] - reference_y).max(0.0);
+            if offset_y >= prev_start {
+                let span = (max_offset - prev_start).max(1.0);
+                let progress = ((offset_y - prev_start) / span).clamp(0.0, 1.0);
+                let step = (progress * 3.0).floor() as usize;
+                return (last_reachable - 1 + step).min(n - 1);
+            }
         } else {
-            let end_off = (max_offset - 8.0).max(start_off + 1.0);
-            let t = ((offset_y - start_off) / (end_off - start_off)).clamp(0.0, 1.0);
-            let last_top_at_max = pre_scroll_tops_rel[n - 1] - max_offset;
-            let target_ref = (last_top_at_max + 12.0).max(reference_y);
-            reference_y + t * (target_ref - reference_y)
+            // One unreachable trailing section and `last_reachable` already has comfortable dwell:
+            // smoothly sweep the reference line down to the final section at `max_offset`.
+            if offset_y > last_start {
+                let end_off = (max_offset - 8.0).max(last_start + 1.0);
+                let t = ((offset_y - last_start) / (end_off - last_start)).clamp(0.0, 1.0);
+                let last_top_at_max = pre_scroll_tops_rel[n - 1] - max_offset;
+                let target_ref = (last_top_at_max + 12.0).max(reference_y);
+                let effective_ref = reference_y + t * (target_ref - reference_y);
+                let mut found = 0usize;
+                for (ix, &pre_top) in pre_scroll_tops_rel.iter().enumerate() {
+                    if pre_top - offset_y <= effective_ref {
+                        found = ix;
+                    } else {
+                        break;
+                    }
+                }
+                return found;
+            }
         }
-    } else {
-        reference_y
-    };
+    }
+
     let mut found = 0usize;
     for (ix, &pre_top) in pre_scroll_tops_rel.iter().enumerate() {
         let visual_top = pre_top - offset_y;
-        if visual_top <= effective_ref {
+        if visual_top <= reference_y {
             found = ix;
         } else {
             break;
@@ -1134,27 +1248,53 @@ mod tests {
         let max_offset = 1060.0;
         let ref_y = 56.0;
 
-        // Forward scroll hits every section without skipping
-        for (expected, offset) in [
-            (0, 0.0),
-            (1, 290.0),
-            (2, 450.0),
-            (3, 770.0),
-            (4, 1025.0),
-            (5, 1055.0),
-        ] {
-            assert_eq!(
-                resolve_scroll_spy_section(&tops, offset, max_offset, ref_y),
-                expected
-            );
+        // Forward scroll hits every section without skipping (even when section 4 is squeezed near max_offset)
+        let mut seen_forward = Vec::new();
+        let mut off = 0.0f32;
+        while off <= max_offset {
+            let idx = resolve_scroll_spy_section(&tops, off, max_offset, ref_y);
+            if seen_forward.last().copied() != Some(idx) {
+                seen_forward.push(idx);
+            }
+            off += 40.0;
         }
-        // Reverse scroll hits every section back to General
-        for (expected, offset) in [(4, 1025.0), (3, 770.0), (2, 450.0), (1, 290.0), (0, 10.0)] {
-            assert_eq!(
-                resolve_scroll_spy_section(&tops, offset, max_offset, ref_y),
-                expected
-            );
+        assert_eq!(seen_forward, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, 910.0, max_offset, ref_y),
+            4
+        );
+        assert_eq!(
+            resolve_scroll_spy_section(&tops, max_offset, max_offset, ref_y),
+            5
+        );
+
+        // Reverse scroll hits every section back to General with 60px wheel ticks
+        let mut seen_reverse = Vec::new();
+        let mut roff = max_offset;
+        loop {
+            let idx = resolve_scroll_spy_section(&tops, roff, max_offset, ref_y);
+            if seen_reverse.last().copied() != Some(idx) {
+                seen_reverse.push(idx);
+            }
+            if roff <= 0.0 {
+                break;
+            }
+            roff = (roff - 60.0).max(0.0);
         }
+        assert_eq!(seen_reverse, vec![5, 4, 3, 2, 1, 0]);
+
+        // Also verify when 2 trailing sections (File & destination + Download behavior) are unreachable
+        let max_short = 880.0;
+        let mut seen_short = Vec::new();
+        let mut soff = 0.0f32;
+        while soff <= max_short {
+            let idx = resolve_scroll_spy_section(&tops, soff, max_short, ref_y);
+            if seen_short.last().copied() != Some(idx) {
+                seen_short.push(idx);
+            }
+            soff += 40.0;
+        }
+        assert_eq!(seen_short, vec![0, 1, 2, 3, 4, 5]);
 
         // Round-trip mapping between anchors and SettingsCategory variants
         for (ix, expected) in [

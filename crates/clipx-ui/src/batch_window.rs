@@ -731,17 +731,19 @@ impl BatchDownloadView {
                 playlist: item.is_playlist(),
                 ..Default::default()
             };
-            let folder = if cfg.organize_by_type {
-                let mut temp_prefs = cx.global::<AppController>().prefs.clone();
-                temp_prefs.organize_by_type = true;
-                temp_prefs.destination_for(
-                    &base_folder,
-                    temp_job.media_kind(),
-                    item.is_playlist().then_some(job_name.as_str()),
-                )
-            } else {
-                base_folder
-            };
+            let prefs_snap = cx.global::<AppController>().prefs.clone();
+            let fallback = clipx_platform::default_downloads_dir();
+            let folder = clipx_core::profiles::resolve_download_destination(
+                &prefs_snap,
+                &fallback,
+                None,
+                Some(&base_folder),
+                Some(cfg.organize_by_type),
+                temp_job.media_kind(),
+                item.is_playlist().then_some(job_name.as_str()),
+            )
+            .map(|(_, eff)| eff)
+            .unwrap_or(base_folder);
             let _ = std::fs::create_dir_all(&folder);
             let (playlist_items, playlist_selected_count) = if item.is_playlist() {
                 let dups = duplicate_playlist_entry_indices(&standalone, &item.url, &media.entries);
