@@ -13,21 +13,24 @@ pub const LANGUAGE_SYSTEM: &str = "system";
 
 const EN_US_FTL: &str = include_str!("../../../assets/locales/en-US/clipx.ftl");
 const PT_BR_FTL: &str = include_str!("../../../assets/locales/pt-BR/clipx.ftl");
+const UK_UA_FTL: &str = include_str!("../../../assets/locales/uk-UA/clipx.ftl");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Locale {
     EnUs = 0,
     PtBr = 1,
+    UkUa = 2,
 }
 
 impl Locale {
-    pub const ALL: &'static [Locale] = &[Locale::EnUs, Locale::PtBr];
+    pub const ALL: &'static [Locale] = &[Locale::EnUs, Locale::PtBr, Locale::UkUa];
 
     pub fn code(self) -> &'static str {
         match self {
             Locale::EnUs => "en-US",
             Locale::PtBr => "pt-BR",
+            Locale::UkUa => "uk-UA",
         }
     }
 
@@ -36,12 +39,15 @@ impl Locale {
         match self {
             Locale::EnUs => "English (United States)",
             Locale::PtBr => "Português (Brasil)",
+            Locale::UkUa => "Українська",
         }
     }
 
     pub fn from_code(code: &str) -> Option<Locale> {
         let normalized = code.trim().replace('_', "-").to_ascii_lowercase();
-        if normalized.starts_with("pt-br") || normalized == "pt" {
+        if normalized.starts_with("uk") {
+            Some(Locale::UkUa)
+        } else if normalized.starts_with("pt-br") || normalized == "pt" {
             Some(Locale::PtBr)
         } else if normalized.starts_with("en") {
             Some(Locale::EnUs)
@@ -53,6 +59,7 @@ impl Locale {
     fn from_u8(v: u8) -> Locale {
         match v {
             1 => Locale::PtBr,
+            2 => Locale::UkUa,
             _ => Locale::EnUs,
         }
     }
@@ -61,6 +68,7 @@ impl Locale {
         match self {
             Locale::EnUs => EN_US_FTL,
             Locale::PtBr => PT_BR_FTL,
+            Locale::UkUa => UK_UA_FTL,
         }
     }
 }
@@ -91,7 +99,7 @@ pub fn detect_system_locale() -> Locale {
     Locale::EnUs
 }
 
-/// Resolves a persisted language preference (`"system"`, `"en-US"`, `"pt-BR"`) to a concrete `Locale`.
+/// Resolves a persisted language preference (`"system"`, `"en-US"`, `"pt-BR"`, `"uk-UA"`) to a concrete `Locale`.
 pub fn resolve_language_pref(pref: &str) -> Locale {
     if pref.trim().is_empty() || pref.eq_ignore_ascii_case(LANGUAGE_SYSTEM) {
         detect_system_locale()
@@ -164,7 +172,8 @@ pub fn set_locale(locale: Locale) {
     ACTIVE_LOCALE.store(locale as u8, Ordering::Relaxed);
 }
 
-/// Applies a language preference (`"system"`, `"en-US"`, `"pt-BR"`) and returns the resolved `Locale`.
+/// Applies a language preference and returns the resolved `Locale`.
+/// Supported values are `"system"`, `"en-US"`, `"pt-BR"` and `"uk-UA"`.
 pub fn set_language_pref(pref: &str) -> Locale {
     let locale = resolve_language_pref(pref);
     set_locale(locale);
@@ -274,7 +283,7 @@ pub fn t_args(key: &str, pairs: &[(&str, ArgValue<'_>)]) -> String {
 // Locale-aware number, date, and unit formatting (presentation only)
 // ---------------------------------------------------------------------------
 
-/// Formats an integer with locale-appropriate thousands separators (`1,024` vs `1.024`).
+/// Formats an integer with locale-appropriate thousands separators.
 pub fn fmt_integer(value: u64) -> String {
     fmt_integer_for(current_locale(), value)
 }
@@ -283,6 +292,7 @@ pub fn fmt_integer_for(locale: Locale, value: u64) -> String {
     let sep = match locale {
         Locale::EnUs => ',',
         Locale::PtBr => '.',
+        Locale::UkUa => '\u{00a0}',
     };
     let s = value.to_string();
     let bytes = s.as_bytes();
@@ -309,7 +319,7 @@ pub fn fmt_decimal_for(locale: Locale, value: f64, decimals: usize) -> String {
     let raw = format!("{value:.decimals$}");
     match locale {
         Locale::EnUs => raw,
-        Locale::PtBr => raw.replace('.', ","),
+        Locale::PtBr | Locale::UkUa => raw.replace('.', ","),
     }
 }
 
@@ -326,6 +336,15 @@ pub fn parse_localized_f64(input: &str) -> Option<f64> {
                 trimmed.replace('.', "").replace(',', ".")
             } else {
                 trimmed.to_owned()
+            }
+        }
+        Locale::UkUa => {
+            if trimmed.contains(',') {
+                trimmed
+                    .replace(['.', '\u{00a0}', '\u{202f}', ' '], "")
+                    .replace(',', ".")
+            } else {
+                trimmed.replace(['\u{00a0}', '\u{202f}', ' '], "")
             }
         }
         Locale::EnUs => trimmed.replace(',', ""),
@@ -399,6 +418,7 @@ pub fn fmt_date_unix_for(locale: Locale, ts: u64) -> String {
             format!("{m} {day}, {year}")
         }
         Locale::PtBr => format!("{day:02}/{month:02}/{year:04}"),
+        Locale::UkUa => format!("{day:02}.{month:02}.{year:04}"),
     }
 }
 
@@ -496,29 +516,37 @@ mod tests {
     }
 
     #[test]
-    fn pt_br_has_complete_key_and_variable_parity_with_en_us() {
+    fn all_non_english_locales_have_complete_key_and_variable_parity() {
         let (en_keys, en_vars) = extract_keys_and_vars(EN_US_FTL);
-        let (pt_keys, pt_vars) = extract_keys_and_vars(PT_BR_FTL);
-
-        let en_set: HashSet<_> = en_keys.iter().collect();
-        let pt_set: HashSet<_> = pt_keys.iter().collect();
-
-        let missing: Vec<_> = en_set.difference(&pt_set).collect();
-        let extra: Vec<_> = pt_set.difference(&en_set).collect();
-        assert!(missing.is_empty(), "Missing pt-BR keys: {missing:?}");
-        assert!(extra.is_empty(), "Extra pt-BR keys not in en-US: {extra:?}");
-
-        for key in &en_keys {
-            assert_eq!(
-                en_vars.get(key),
-                pt_vars.get(key),
-                "Variable mismatch for key `{key}` between en-US and pt-BR"
+        for (locale, source) in [(Locale::PtBr, PT_BR_FTL), (Locale::UkUa, UK_UA_FTL)] {
+            let (keys, vars) = extract_keys_and_vars(source);
+            let en_set: HashSet<_> = en_keys.iter().collect();
+            let locale_set: HashSet<_> = keys.iter().collect();
+            let missing: Vec<_> = en_set.difference(&locale_set).collect();
+            let extra: Vec<_> = locale_set.difference(&en_set).collect();
+            assert!(
+                missing.is_empty(),
+                "Missing keys in {}: {missing:?}",
+                locale.code()
             );
+            assert!(
+                extra.is_empty(),
+                "Extra keys in {}: {extra:?}",
+                locale.code()
+            );
+            for key in &en_keys {
+                assert_eq!(
+                    en_vars.get(key),
+                    vars.get(key),
+                    "Variable mismatch for key `{key}` in {}",
+                    locale.code()
+                );
+            }
         }
     }
 
     #[test]
-    fn pluralization_and_fallback_work_in_both_locales() {
+    fn pluralization_and_fallback_work_in_all_locales() {
         let _guard = super::TEST_LOCALE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -558,12 +586,111 @@ mod tests {
             "2 itens"
         );
         assert_eq!(t("nav-settings"), "Configurações");
+
+        set_locale(Locale::UkUa);
+        assert_eq!(t("nav-settings"), "Налаштування");
+        assert_eq!(
+            t_args("active-downloads", &[("count", 2usize.into())]),
+            "2 активні завантаження"
+        );
+        for (count, expected) in [
+            (1usize, "1 активне завантаження"),
+            (2, "2 активні завантаження"),
+            (4, "4 активні завантаження"),
+            (5, "5 активних завантажень"),
+            (11, "11 активних завантажень"),
+            (21, "21 активне завантаження"),
+            (22, "22 активні завантаження"),
+            (25, "25 активних завантажень"),
+        ] {
+            assert_eq!(
+                t_args("active-downloads", &[("count", count.into())]),
+                expected
+            );
+        }
+        for (count, expected) in [
+            (1usize, "1 файл"),
+            (2, "2 файли"),
+            (5, "5 файлів"),
+            (11, "11 файлів"),
+            (21, "21 файл"),
+            (22, "22 файли"),
+            (25, "25 файлів"),
+        ] {
+            assert_eq!(
+                t_args("tool-files-count", &[("count", count.into())]),
+                expected
+            );
+        }
+        for (count, expected) in [
+            (
+                1usize,
+                "1 файл було пропущено — ClipX підтримує лише відео- та аудіофайли.",
+            ),
+            (
+                2,
+                "2 файли було пропущено — ClipX підтримує лише відео- та аудіофайли.",
+            ),
+            (
+                5,
+                "5 файлів було пропущено — ClipX підтримує лише відео- та аудіофайли.",
+            ),
+            (
+                11,
+                "11 файлів було пропущено — ClipX підтримує лише відео- та аудіофайли.",
+            ),
+            (
+                21,
+                "21 файл було пропущено — ClipX підтримує лише відео- та аудіофайли.",
+            ),
+        ] {
+            assert_eq!(
+                t_args("media-input-rejected-many", &[("count", count.into())]),
+                expected
+            );
+        }
+        for (count, expected) in [
+            (1usize, "1 помилка"),
+            (2, "2 помилки"),
+            (5, "5 помилок"),
+            (11, "11 помилок"),
+            (21, "21 помилка"),
+        ] {
+            assert_eq!(
+                t_args("tool-status-failed", &[("count", count.into())]),
+                expected
+            );
+        }
+        for (count, expected) in [
+            (1usize, "1 дублікат"),
+            (2, "2 дублікати"),
+            (5, "5 дублікатів"),
+            (11, "11 дублікатів"),
+            (21, "21 дублікат"),
+        ] {
+            assert_eq!(
+                t_args("batch-count-duplicate", &[("count", count.into())]),
+                expected
+            );
+        }
+        for (key, expected) in [
+            ("search-downloads", "Пошук завантажень"),
+            ("search-favorites", "Пошук в обраному"),
+            ("search-history", "Пошук в історії"),
+            ("search-terminal", "Пошук у терміналі"),
+        ] {
+            assert_eq!(t(key), expected);
+        }
+        assert_eq!(Locale::from_code("uk-UA"), Some(Locale::UkUa));
+        assert_eq!(Locale::from_code("uk"), Some(Locale::UkUa));
+        assert_eq!(resolve_language_pref("uk-UA"), Locale::UkUa);
     }
 
     #[test]
     fn number_and_date_formatting_respects_locale() {
         assert_eq!(fmt_integer_for(Locale::EnUs, 1024), "1,024");
         assert_eq!(fmt_integer_for(Locale::PtBr, 1024), "1.024");
+        assert_eq!(fmt_integer_for(Locale::UkUa, 1024), "1\u{00a0}024");
 
         assert_eq!(
             fmt_speed_for(Locale::EnUs, 12.5 * 1024.0 * 1024.0),
@@ -573,6 +700,10 @@ mod tests {
             fmt_speed_for(Locale::PtBr, 12.5 * 1024.0 * 1024.0),
             "12,5 MiB/s"
         );
+        assert_eq!(
+            fmt_speed_for(Locale::UkUa, 12.5 * 1024.0 * 1024.0),
+            "12,5 MiB/s"
+        );
 
         // 2026-12-22 00:00:00 UTC = 1797897600
         assert_eq!(
@@ -580,6 +711,7 @@ mod tests {
             "Dec 22, 2026"
         );
         assert_eq!(fmt_date_unix_for(Locale::PtBr, 1_797_897_600), "22/12/2026");
+        assert_eq!(fmt_date_unix_for(Locale::UkUa, 1_797_897_600), "22.12.2026");
     }
 
     #[test]
@@ -590,6 +722,9 @@ mod tests {
         set_locale(Locale::PtBr);
         assert_eq!(parse_localized_f64("12,5"), Some(12.5));
         assert_eq!(parse_localized_f64("12.5"), Some(12.5));
+        set_locale(Locale::UkUa);
+        assert_eq!(parse_localized_f64("12,5"), Some(12.5));
+        assert_eq!(parse_localized_f64("1\u{00a0}234,5"), Some(1234.5));
         set_locale(Locale::EnUs);
         assert_eq!(parse_localized_f64("12.5"), Some(12.5));
     }

@@ -162,15 +162,17 @@ impl Screen {
 
         match page {
             SettingsPage::General => on_own_frame(|| {
-                let lang_codes = [i18n::LANGUAGE_SYSTEM, "en-US", "pt-BR"];
+                let lang_codes = [i18n::LANGUAGE_SYSTEM, "en-US", "pt-BR", "uk-UA"];
                 let lang_labels = vec![
                     i18n::t("pref-language-system"),
                     i18n::Locale::EnUs.native_name().to_string(),
                     i18n::Locale::PtBr.native_name().to_string(),
+                    i18n::Locale::UkUa.native_name().to_string(),
                 ];
                 let lang_current = match prefs.language.as_str() {
                     "en-US" => i18n::Locale::EnUs.native_name().to_string(),
                     "pt-BR" => i18n::Locale::PtBr.native_name().to_string(),
+                    "uk-UA" => i18n::Locale::UkUa.native_name().to_string(),
                     _ => i18n::t("pref-language-system"),
                 };
                 let language_row = on_own_frame(|| {

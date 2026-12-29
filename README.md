@@ -19,7 +19,7 @@ ClipX is a desktop app for downloading and editing video and audio, built with R
 - **Compressor:** reduce file size with configurable quality.
 - **Trimmer:** cut video and audio on a preview timeline, with accurate or lossless export.
 
-It also includes themes, interface fonts, storage monitoring, a system tray menu, notifications and automatic updates, in English and Brazilian Portuguese.
+It also includes themes, interface fonts, storage monitoring, a system tray menu, notifications and automatic updates, in English, Brazilian Portuguese and Ukrainian.
 
 ## Installation
 

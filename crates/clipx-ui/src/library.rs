@@ -1121,6 +1121,7 @@ fn format_eta_left_for(locale: i18n::Locale, secs: u64) -> String {
     } else {
         match locale {
             i18n::Locale::PtBr => format!("{t} restantes"),
+            i18n::Locale::UkUa => format!("Залишилося {t}"),
             i18n::Locale::EnUs => format!("{t} left"),
         }
     }
