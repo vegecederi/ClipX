@@ -2,32 +2,10 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import Icons from '../components/Icons.astro';
 import TypewriterText from '../components/TypewriterText.astro';
+import { loadRepoContributors } from '../lib/contributors-server';
 import { SITE_TITLE } from '../lib/site';
 
-interface Contributor {
-  username: string;
-  role: string;
-  githubUrl: string;
-  avatarUrl: string;
-  initials: string;
-}
-
-const contributors: Contributor[] = [
-  {
-    username: 'vegecederi',
-    role: 'ClipX & Website Development',
-    githubUrl: 'https://github.com/vegecederi',
-    avatarUrl: 'https://github.com/vegecederi.png',
-    initials: 'V',
-  },
-  {
-    username: 'werbtonf',
-    role: 'Liquid Glass Effect',
-    githubUrl: 'https://github.com/werbtonf',
-    avatarUrl: 'https://github.com/werbtonf.png',
-    initials: 'W',
-  },
-];
+const contributors = await loadRepoContributors();
 ---
 
 <BaseLayout
@@ -48,9 +26,13 @@ const contributors: Contributor[] = [
     <section class="about-section" aria-labelledby="credits-contributors">
       <h2 id="credits-contributors" class="about-section-title">Contributors</h2>
       <div class="about-section-body">
-        <ul class="credits-list" role="list">
+        <ul class="credits-list" role="list" data-credits-list>
           {contributors.map((person, index) => (
-            <li class="credit-row" style={`--credit-delay: ${index * 80}ms;`}>
+            <li
+              class="credit-row"
+              data-credit-username={person.username}
+              style={`--credit-delay: ${Math.min(index, 8) * 80}ms;`}
+            >
               <div class="credit-avatar-wrap">
                 <span class="credit-avatar-fallback" aria-hidden="true">
                   {person.initials}
@@ -61,7 +43,7 @@ const contributors: Contributor[] = [
                   alt={`${person.username}'s GitHub avatar`}
                   width="56"
                   height="56"
-                  loading="eager"
+                  loading={index < 6 ? 'eager' : 'lazy'}
                   decoding="async"
                   data-credit-avatar
                 />
@@ -82,22 +64,15 @@ const contributors: Contributor[] = [
             </li>
           ))}
         </ul>
+
+        <template data-credit-external-icon>
+          <Icons name="external-link" size={13} />
+        </template>
       </div>
     </section>
   </article>
 
   <script>
-    const avatars = document.querySelectorAll<HTMLImageElement>('[data-credit-avatar]');
-    const markFailed = (img: HTMLImageElement): void => {
-      img.dataset.failed = 'true';
-      img.setAttribute('aria-hidden', 'true');
-    };
-    for (const img of avatars) {
-      if (img.complete && img.naturalWidth === 0) {
-        markFailed(img);
-      } else {
-        img.addEventListener('error', () => markFailed(img), { once: true });
-      }
-    }
+    import '../scripts/credits';
   </script>
 </BaseLayout>

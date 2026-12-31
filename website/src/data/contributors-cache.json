@@ -1,0 +1,20 @@
+{
+  "fetchedAt": "2026-12-29T15:25:00.175Z",
+  "source": "https://api.github.com/repos/vegecederi/ClipX/contributors?per_page=100",
+  "contributors": [
+    {
+      "login": "vegecederi",
+      "type": "User",
+      "html_url": "https://github.com/vegecederi",
+      "avatar_url": "https://avatars.githubusercontent.com/u/296268305?v=4",
+      "contributions": 58
+    },
+    {
+      "login": "VoronUA1",
+      "type": "User",
+      "html_url": "https://github.com/VoronUA1",
+      "avatar_url": "https://avatars.githubusercontent.com/u/66647299?v=4",
+      "contributions": 17
+    }
+  ]
+}
