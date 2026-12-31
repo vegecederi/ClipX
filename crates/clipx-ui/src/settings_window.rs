@@ -21,6 +21,7 @@ pub(crate) enum SettingsCategory {
     StorageDiskSpaceSub,
     StorageUsageSub,
     Network,
+    ApiServer,
     Advanced,
     BehaviorSub,
     PostProcSub,
@@ -45,6 +46,7 @@ pub(crate) enum SettingsPage {
     Downloads,
     Storage,
     Network,
+    ApiServer,
     Advanced,
     Tools,
     About,
@@ -72,6 +74,7 @@ impl SettingsCategory {
                 SettingsPage::Storage
             }
             Self::Network => SettingsPage::Network,
+            Self::ApiServer => SettingsPage::ApiServer,
             Self::Advanced | Self::BehaviorSub | Self::PostProcSub => SettingsPage::Advanced,
             Self::Tools
             | Self::ToolsGeneralSub
@@ -144,6 +147,7 @@ impl SettingsCategory {
             (SettingsPage::Storage, 0) => Self::StorageDiskSpaceSub,
             (SettingsPage::Storage, _) => Self::StorageUsageSub,
             (SettingsPage::Network, _) => Self::Network,
+            (SettingsPage::ApiServer, _) => Self::ApiServer,
             (SettingsPage::Tools, 0) => Self::ToolsGeneralSub,
             (SettingsPage::Tools, 1) => Self::ToolsConverterSub,
             (SettingsPage::Tools, 2) => Self::ToolsCompressorSub,
@@ -165,7 +169,10 @@ impl SettingsCategory {
             SettingsPage::Advanced => Self::Advanced,
             SettingsPage::Tools => Self::Tools,
             SettingsPage::About => Self::About,
-            SettingsPage::General | SettingsPage::Notifications | SettingsPage::Network => {
+            SettingsPage::General
+            | SettingsPage::Notifications
+            | SettingsPage::Network
+            | SettingsPage::ApiServer => {
                 return None;
             }
         };
@@ -193,6 +200,7 @@ impl SettingsCategory {
             Self::StorageDiskSpaceSub => "settings-sub-storage-disk",
             Self::StorageUsageSub => "settings-sub-storage-usage",
             Self::Network => "settings-cat-network",
+            Self::ApiServer => "settings-cat-api",
             Self::Advanced => "settings-cat-advanced",
             Self::BehaviorSub => "settings-sub-behavior",
             Self::PostProcSub => "settings-sub-postprocessing",
@@ -219,6 +227,7 @@ impl SettingsCategory {
             Self::Downloads => Some("download"),
             Self::Storage => Some("hard-drive"),
             Self::Network => Some("globe"),
+            Self::ApiServer => Some("server"),
             Self::Advanced => Some("sliders-horizontal"),
             Self::Tools => Some("wrench"),
             Self::About => Some("info"),
@@ -844,6 +853,7 @@ impl Render for SettingsView {
             ));
         }
         tree = tree.child(self.nav_row(SettingsCategory::Network, false, None, p, reduce, cx));
+        tree = tree.child(self.nav_row(SettingsCategory::ApiServer, false, None, p, reduce, cx));
         let adv_subs: Vec<SettingsCategory> =
             [SettingsCategory::BehaviorSub, SettingsCategory::PostProcSub].to_vec();
         {

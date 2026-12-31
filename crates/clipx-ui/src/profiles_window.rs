@@ -862,12 +862,8 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
                 crate::settings_registry::label("profile-sub-lang"),
                 None,
                 prof.subtitle_lang != def_lang,
-                div()
+                crate::widgets::settings_field(false, p)
                     .w(px(140.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.bg)
                     .font_family(mono_font(cx))
                     .child(clipboard::input(
                         spec.sub_lang_input,
@@ -973,9 +969,9 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
                         .id(SharedString::from(format!("{prefix}-custom-folder-box")))
                         .max_w(px(210.))
                         .min_w(px(140.))
-                        .h(rem_px(30.))
+                        .h(px(crate::widgets::CONTROL_HEIGHT))
                         .px(px(10.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::widgets::CONTROL_RADIUS))
                         .border_1()
                         .border_color(if has_warn {
                             p.warn.opacity(0.75)
@@ -1008,13 +1004,13 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
                 .child(crate::widgets::with_tooltip(
                     SharedString::from(format!("tip-{prefix}-pick-folder")),
                     i18n::t("tip-choose-folder"),
-                    Button::new(SharedString::from(format!("{prefix}-pick-folder")))
-                        .icon_box(30., 15.)
-                        .outline()
-                        .flex_shrink_0()
-                        .rounded(px(7.))
-                        .icon(icon("folder-open").size(px(15.)))
-                        .on_click(cx.listener(move |v, _, w, cx| pf(v, w, cx))),
+                    crate::widgets::settings_icon_button(
+                        SharedString::from(format!("{prefix}-pick-folder")),
+                        "folder-open",
+                        p,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| pf(v, w, cx))),
                 )),
             p,
             cx,
@@ -1083,13 +1079,9 @@ pub(crate) fn build_profile_config_groups<V: 'static>(
             crate::settings_registry::label("profile-template"),
             Some(tpl_desc),
             prof.filename_template != def_tpl,
-            div()
+            crate::widgets::settings_field(false, p)
                 .w(px(210.))
                 .max_w_full()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.bg)
                 .font_family(mono_font(cx))
                 .child(clipboard::input(
                     spec.filename_input,

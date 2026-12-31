@@ -1,6 +1,7 @@
 //! Trimmer page. It is its own entity, kept by the app controller, so an export
 //! keeps running while other pages are shown or the window is reopened.
 
+mod api;
 mod timeline;
 
 use crate::{
@@ -1468,6 +1469,7 @@ impl Render for TrimmerView {
             });
         // Below this height the page scrolls instead of squeezing the controls.
         let min_height = if self.compact { 470. } else { 510. };
+        let api_trims = self.api_trims(p, cx);
         let page = col()
             .w_full()
             .h_full()
@@ -1479,7 +1481,8 @@ impl Render for TrimmerView {
             .child(separator())
             .child(self.transport(p, cx))
             .child(self.timeline(p, cx))
-            .when(ready, |d| d.child(self.range_fields(p, cx)));
+            .when(ready, |d| d.child(self.range_fields(p, cx)))
+            .children(api_trims);
         let geometry = self.geometry.clone();
         let view_id = cx.entity_id();
         let measure = canvas(

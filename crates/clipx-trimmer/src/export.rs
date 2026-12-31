@@ -64,7 +64,8 @@ fn extension(source: &Path) -> String {
         .unwrap_or_else(|| "mkv".into())
 }
 
-pub(crate) fn temp_path(request: &ExportRequest) -> PathBuf {
+/// Where [`run_export`] writes before the file gets its final name.
+pub fn temp_path(request: &ExportRequest) -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -304,12 +305,10 @@ async fn export(
         let tail: Vec<&str> = errors.lines().rev().take(3).collect();
         return Err(tail.into_iter().rev().collect::<Vec<_>>().join(" "));
     }
-    let output = output_path(request);
-    clipx_media::finalize_temp_file(temp, &output).await?;
-    Ok(output)
+    clipx_media::finalize_unique(temp, || output_path(request)).await
 }
 
-pub(crate) async fn run(
+pub async fn run_export(
     request: ExportRequest,
     temp: PathBuf,
     events: async_channel::Sender<Event>,

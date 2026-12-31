@@ -48,6 +48,43 @@ fn write_stdout_line(text: &str) -> io::Result<()> {
     }
 }
 
+/// Creates the local REST API controller and records in `startup.log` what it does, since
+/// release builds have no console.
+fn start_api(
+    rt: &tokio::runtime::Runtime,
+    prefs: clipx_core::ApiPrefs,
+    data_dir: &std::path::Path,
+    downloads: clipx_downloader::DownloadService,
+    media: clipx_operations::MediaHub,
+) -> clipx_api::ApiController {
+    use clipx_api::ApiStatus;
+    use clipx_platform::diagnostics::note;
+    let api = clipx_api::ApiController::spawn(
+        rt.handle(),
+        data_dir.to_owned(),
+        std::sync::Arc::new(downloads),
+        std::sync::Arc::new(media),
+    );
+    if !prefs.enabled {
+        note(&format!(
+            "API disabled in {}",
+            data_dir.join("settings.toml").display()
+        ));
+    }
+    let mut status = api.subscribe();
+    rt.spawn(async move {
+        while status.changed().await.is_ok() {
+            match &*status.borrow_and_update() {
+                ApiStatus::Running(address) => note(&format!("API listening on http://{address}/")),
+                ApiStatus::Failed(failure) => note(&format!("API not running: {failure:?}")),
+                ApiStatus::Disabled | ApiStatus::Starting => {}
+            }
+        }
+    });
+    api.apply(prefs);
+    api
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // First, so that a panic anywhere during startup leaves a record on disk.
     clipx_platform::diagnostics::install_panic_hook(clipx_core::APP_VERSION_SEMVER);
@@ -173,6 +210,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let compressor =
         clipx_compressor::start_compressor(&rt, session.client.settings.clone(), data_dir.clone());
     let cmp_tx = compressor.tx.clone();
+    let (settings, downloads) = (session.downloads.clone(), session.downloads.clone());
+    let (media, converter, compressor) = clipx_operations::MediaHub::attach(
+        rt.handle(),
+        converter,
+        compressor,
+        move || settings.settings(),
+        move || downloads.completed_files(),
+    );
+    // A failing API is reported but never keeps the desktop application from opening.
+    let api = start_api(
+        &rt,
+        session.client.settings.api.clone(),
+        &data_dir,
+        session.downloads.clone(),
+        media.clone(),
+    );
     let (tool_watch_tx, tool_watch_rx) =
         rt.block_on(async { clipx_downloader::monitor::start_paths() });
     let updater = clipx_updater::start_updater(
@@ -195,8 +248,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         updater,
         tool_watch_tx,
         tool_watch_rx,
+        api.clone(),
+        std::sync::Arc::new(media.clone()),
     );
     set_stage("shutdown");
+    rt.block_on(api.shutdown());
+    rt.block_on(media.shutdown());
     updater_exit.quit();
     let _ = cmp_tx.try_send(clipx_compressor::CompressorRequest::Quit);
     let _ = conv_tx.try_send(clipx_converter::ConverterRequest::Quit);

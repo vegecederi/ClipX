@@ -1,3 +1,4 @@
+mod api_settings;
 mod batch_window;
 mod brand;
 mod chrome;
@@ -24,7 +25,9 @@ mod updater_ui;
 mod widgets;
 use clipx_compressor::{CompressorClient, CompressorRequest};
 use clipx_converter::{ConverterClient, ConverterRequest};
+use clipx_core::media_ops::{MediaOperations, OperationDelivery, OperationKind};
 use clipx_core::*;
+use clipx_downloader::PlanError;
 use clipx_downloader::{Client, Event, Request, ToolDiagnostics, media::SmartPlan};
 use clipx_platform::TrayEvent;
 use clipx_updater::{ReleaseMetadata, UpdateState, UpdaterClient};
@@ -38,6 +41,7 @@ use gpui_component::{
     scroll::ScrollableElement,
     slider::{SliderEvent, SliderState, SliderValue},
 };
+use std::sync::Arc;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -119,37 +123,14 @@ struct AppController {
     pending_url_download: Option<(InspectMode, String)>,
     /// Tool page to open once the window the tray asked for exists.
     pending_page: Option<Page>,
+    api: clipx_api::ApiController,
+    media: Arc<dyn MediaOperations>,
     dest_status_cache: HashMap<PathBuf, clipx_platform::storage::DestinationPathStatus>,
     dest_status_pending: HashSet<PathBuf>,
 }
 impl Global for AppController {}
 
-pub(crate) fn job_meta_from_media(m: &Media, f: &Format) -> JobMeta {
-    JobMeta {
-        video_codec: if f.audio {
-            String::new()
-        } else {
-            f.vcodec.clone()
-        },
-        audio_codec: f.acodec.clone(),
-        height: if f.audio || f.height == 0 {
-            None
-        } else {
-            Some(f.height)
-        },
-        fps: if f.audio { None } else { f.fps },
-        bitrate_kbps: f.bitrate_kbps,
-        size_bytes: f.bytes,
-        duration: (m.duration > 0).then_some(m.duration),
-        author: m.author.clone(),
-        platform: m.site.clone(),
-        created_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|d| d.as_secs() as i64),
-        completed_at: None,
-    }
-}
+pub(crate) use clipx_downloader::job_meta_from_media;
 
 fn open_quit_dialog(handle: WindowHandle<Root>, cx: &mut App) {
     let active_count = cx
@@ -1033,6 +1014,18 @@ fn finish_converter_event(cx: &mut App, ev: clipx_converter::ConverterEvent) {
     }
 }
 
+/// Redraws the Trimmer for trims requested through the API. Conversions and
+/// compressions already reach their pages through the engines' own events.
+fn finish_media_event(cx: &mut App, delivery: OperationDelivery) {
+    let trim = match delivery {
+        OperationDelivery::Event(event) => event.operation.kind == OperationKind::Trim,
+        OperationDelivery::Missed(_) => true,
+    };
+    if trim && let Some(view) = cx.global::<AppController>().trimmer.clone() {
+        view.update(cx, |_, cx| cx.notify());
+    }
+}
+
 fn finish_compressor_event(cx: &mut App, ev: clipx_compressor::CompressorEvent) {
     let (win_handle, screen_weak) = {
         let c = cx.global::<AppController>();
@@ -1075,6 +1068,7 @@ fn finish_tool_monitor_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     client: Client,
     converter: ConverterClient,
@@ -1085,6 +1079,8 @@ pub fn run(
         clipx_downloader::monitor::Target,
         clipx_downloader::monitor::Status,
     )>,
+    api: clipx_api::ApiController,
+    media: Arc<dyn MediaOperations>,
 ) {
     gpui_platform::application()
         .with_assets(Assets)
@@ -1150,6 +1146,7 @@ pub fn run(
             let conv_rx = converter.rx;
             let cmp_rx = compressor.rx;
             let upd_rx = updater.rx.clone();
+            let mut api_status = api.subscribe();
             let init_theme_id = ThemePreference::parse(&client.settings.theme).resolve(true);
             let init_accent = parse_hex_color(&client.settings.accent);
             clipx_platform::set_live_theme_snapshot(
@@ -1191,6 +1188,8 @@ pub fn run(
                 pending_tray_download: None,
                 pending_url_download: None,
                 pending_page: None,
+                api,
+                media: media.clone(),
                 dest_status_cache: HashMap::new(),
                 dest_status_pending: HashSet::new(),
             });
@@ -1199,6 +1198,13 @@ pub fn run(
             cx.spawn(async move |cx| {
                 while let Ok(event) = rx.recv().await {
                     cx.update(|cx| dispatch_app_event(event, cx));
+                }
+            })
+            .detach();
+            let mut media_events = media.subscribe();
+            cx.spawn(async move |cx| {
+                while let Some(delivery) = media_events.next().await {
+                    cx.update(|cx| finish_media_event(cx, delivery));
                 }
             })
             .detach();
@@ -1217,6 +1223,13 @@ pub fn run(
             cx.spawn(async move |cx| {
                 while let Ok((target, status)) = tool_watch_rx.recv().await {
                     cx.update(|cx| finish_tool_monitor_event(cx, target, status));
+                }
+            })
+            .detach();
+            // Repaints whichever window shows the API status.
+            cx.spawn(async move |cx| {
+                while api_status.changed().await.is_ok() {
+                    cx.update(|cx| cx.refresh_windows());
                 }
             })
             .detach();
@@ -1393,77 +1406,7 @@ fn format_badge(count: usize) -> Option<String> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum SortKey {
-    #[default]
-    Added,
-    Name,
-    Size,
-    Duration,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum HistoryPeriod {
-    #[default]
-    All,
-    Today,
-    Yesterday,
-    Last7Days,
-    Last30Days,
-    Earlier,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MediaTypeFilter {
-    Video,
-    Audio,
-    Playlist,
-    Other,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FilterState {
-    pub kind: Option<MediaTypeFilter>,
-    pub format: Option<String>,
-    pub state: Option<State>,
-    pub platform: Option<String>,
-    pub resolution: Option<u32>,
-    pub period: HistoryPeriod,
-    pub sort: SortKey,
-    pub ascending: bool,
-}
-
-impl Default for FilterState {
-    fn default() -> Self {
-        Self {
-            kind: None,
-            format: None,
-            state: None,
-            platform: None,
-            resolution: None,
-            period: HistoryPeriod::All,
-            sort: SortKey::Added,
-            ascending: false,
-        }
-    }
-}
-
-impl FilterState {
-    pub fn active_count(&self) -> usize {
-        usize::from(self.kind.is_some())
-            + usize::from(self.format.is_some())
-            + usize::from(self.state.is_some())
-            + usize::from(self.platform.is_some())
-            + usize::from(self.resolution.is_some())
-            + usize::from(self.period != HistoryPeriod::All)
-    }
-    pub fn is_default(&self) -> bool {
-        self.active_count() == 0 && self.sort == SortKey::Added && !self.ascending
-    }
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-}
+pub(crate) use clipx_core::library::{FilterState, HistoryPeriod, MediaTypeFilter, SortKey};
 
 const FILTER_POPOVER_W: f32 = 236.;
 const FILTER_POPOVER_MAX_H: f32 = 360.;
@@ -1534,11 +1477,7 @@ fn count_badge_for_jobs(jobs: &[Job], seen_history: &HashSet<i64>, page: Page) -
         Page::Favorites => 0,
         Page::History => jobs
             .iter()
-            .filter(|j| {
-                !j.history_hidden
-                    && matches!(j.state, State::Completed | State::Failed | State::Cancelled)
-                    && !seen_history.contains(&j.id)
-            })
+            .filter(|j| j.in_history() && !seen_history.contains(&j.id))
             .count(),
         Page::Converter | Page::Compressor | Page::Trimmer | Page::Terminal | Page::Settings => 0,
     }
@@ -1570,6 +1509,7 @@ struct Screen {
     speed_limit_input: Field,
     ui_font_slider: Entity<SliderState>,
     proxy_input: Field,
+    api_port_input: Field,
     profile_filename_input: Field,
     profile_sub_lang_input: Field,
     editing: Option<i64>,
@@ -1699,6 +1639,8 @@ impl Screen {
                 .placeholder(i18n::t("pref-proxy-placeholder"))
                 .default_value(proxy_init)
         });
+        let port_init = prefs.api.port.to_string();
+        let api_port_input = cx.new(|cx| InputState::new(w, cx).default_value(port_init));
         let active_prof = prefs.active_profile().clone();
         let profile_filename_input = cx.new(|cx| {
             InputState::new(w, cx)
@@ -1808,6 +1750,22 @@ impl Screen {
             }
         })
         .detach();
+        // Applied on Enter or when leaving the field, so typing does not restart the server.
+        cx.subscribe_in(&api_port_input, w, |s, field, ev: &InputEvent, _, cx| {
+            match ev {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    if let Some(port) = api_settings::parse_port(&field.read(cx).value())
+                        && s.prefs.api.port != port
+                    {
+                        s.prefs.api.port = port;
+                        s.apply_api_prefs(cx);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify()
+        })
+        .detach();
         cx.subscribe_in(
             &profile_filename_input,
             w,
@@ -1896,6 +1854,7 @@ impl Screen {
             speed_limit_input,
             ui_font_slider,
             proxy_input,
+            api_port_input,
             profile_filename_input,
             profile_sub_lang_input,
             editing: None,
@@ -1978,7 +1937,7 @@ impl Screen {
     }
     pub(crate) fn set_favorite(&mut self, id: i64, favorite: bool, cx: &mut Context<Self>) {
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
-            let next = favorite && job.state == State::Completed && !job.missing();
+            let next = favorite && job.can_favorite();
             if favorite && !next {
                 return;
             }
@@ -2367,81 +2326,29 @@ fn build_smart_job(
     default_root: &std::path::Path,
     thumbnail: PathBuf,
 ) -> Result<Job, SmartJobFailure> {
-    match clipx_downloader::media::smart_plan_with_profile(&m, &profile) {
-        SmartPlan::Ready {
-            format_index,
-            output,
-            name,
-        } => {
-            let Some(format) = m.formats.get(format_index).cloned() else {
-                return Err(SmartJobFailure::Ambiguous {
-                    notice: "No compatible format available".into(),
-                    media: Box::new(m),
-                });
-            };
-            let meta = job_meta_from_media(&m, &format);
-            let temp_job = Job {
-                format: format.clone(),
-                output: output.clone(),
-                playlist: m.playlist,
-                ..Default::default()
-            };
-            let (_, folder) = profiles::resolve_download_destination(
-                prefs,
-                default_root,
-                Some(&profile),
-                None,
-                None,
-                temp_job.media_kind(),
-                m.playlist.then_some(name.as_str()),
-            )
-            .map_err(|err| match err {
-                profiles::DestinationError::EmptyCustomFolder => {
-                    SmartJobFailure::DestinationError(i18n::t("dl-dest-error-empty-custom"))
-                }
-                profiles::DestinationError::EmptyDefaultFolder => {
-                    SmartJobFailure::DestinationError(i18n::t_args(
-                        "dl-dest-error-unavailable",
-                        &[("path", "".into())],
-                    ))
-                }
-            })?;
-            let playlist_total = m.entries.len();
-            let sub = if profile.download_subtitles && !format.audio {
-                profile.subtitle_lang.trim().to_string()
-            } else {
-                String::new()
-            };
-            Ok(Job {
-                url: m.url,
-                name,
-                folder,
-                thumbnail,
-                format,
-                output,
-                sub,
-                priority: profile.priority,
-                playlist: m.playlist,
-                playlist_total,
-                playlist_selected_count: playlist_total,
-                meta,
-                profile_snapshot: Some(profile),
-                ..Default::default()
-            })
-        }
-        SmartPlan::Ambiguous(reason) => {
-            let notice = if m.playlist {
-                i18n::t("dl-smart-playlist-fallback")
-            } else {
-                reason.to_string()
-            };
-            Err(SmartJobFailure::Ambiguous {
-                notice,
-                media: Box::new(m),
-            })
-        }
-        SmartPlan::Cancelled(reason) => Err(SmartJobFailure::Cancelled(reason)),
-    }
+    let playlist = m.playlist;
+    clipx_downloader::plan_job(m, profile, prefs, default_root, thumbnail).map_err(
+        |err| match err {
+            PlanError::Ambiguous { reason, media } => SmartJobFailure::Ambiguous {
+                notice: if playlist {
+                    i18n::t("dl-smart-playlist-fallback")
+                } else {
+                    reason.to_string()
+                },
+                media,
+            },
+            PlanError::Cancelled(reason) => SmartJobFailure::Cancelled(reason),
+            PlanError::Destination(profiles::DestinationError::EmptyCustomFolder) => {
+                SmartJobFailure::DestinationError(i18n::t("dl-dest-error-empty-custom"))
+            }
+            PlanError::Destination(profiles::DestinationError::EmptyDefaultFolder) => {
+                SmartJobFailure::DestinationError(i18n::t_args(
+                    "dl-dest-error-unavailable",
+                    &[("path", "".into())],
+                ))
+            }
+        },
+    )
 }
 
 impl Screen {
@@ -2530,6 +2437,13 @@ impl Screen {
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
             Event::Job(j) => {
+                // A record that left this page, perhaps through the API, must not stay
+                // selected where the selection can no longer be seen.
+                if matches!(self.page, Page::Favorites | Page::History)
+                    && !self.matches_page(&j, self.page)
+                {
+                    self.selected.remove(&j.id);
+                }
                 if j.missing() && self.editing == Some(j.id) {
                     self.editing = None;
                 }
@@ -4699,6 +4613,7 @@ impl Render for Screen {
             &self.accent_input,
             &self.speed_limit_input,
             &self.proxy_input,
+            &self.api_port_input,
         ]
         .iter()
         .any(|f| f.read(cx).focus_handle(cx).is_focused(w));

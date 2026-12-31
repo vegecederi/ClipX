@@ -1,4 +1,5 @@
 use super::*;
+use crate::guard::Guard;
 use anyhow::{Context, ensure};
 use clipx_platform::{
     Process, command_with_override, executable_with_override, is_system_managed_binary,
@@ -106,6 +107,31 @@ pub async fn check_ytdlp_update(s: &Settings) -> Result<String> {
 
 pub async fn update_ytdlp(s: &Settings) -> Result<String> {
     super::ytdlp_update::update(s).await
+}
+
+/// Arguments that stop yt-dlp from treating a URL as an arbitrary web page or file.
+const RESTRICTED_EXTRACTORS: [&str; 2] = ["--use-extractors", "default,-generic"];
+
+/// The filtering proxy for a restricted run. A proxy the user configured takes its
+/// place, and then what may be reached is that proxy's policy.
+async fn guard_for(s: &Settings, restricted: bool) -> Result<Option<Guard>> {
+    let proxy = s.proxy.trim();
+    if !restricted || (!proxy.is_empty() && valid_proxy(proxy)) {
+        return Ok(None);
+    }
+    Ok(Some(Guard::start().await?))
+}
+
+fn guarded(cmd: &mut tokio::process::Command, guard: Option<&Guard>) {
+    let Some(guard) = guard else {
+        return;
+    };
+    cmd.args(["--proxy", &guard.url()]);
+    // Child processes such as FFmpeg take the proxy from the environment.
+    cmd.env_remove("no_proxy").env_remove("NO_PROXY");
+    for name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+        cmd.env(name, guard.url());
+    }
 }
 
 fn base(s: &Settings) -> tokio::process::Command {
@@ -323,10 +349,16 @@ async fn run_ytdlp_json(
     s: &Settings,
     args: &[&str],
     url: &str,
-    events: Option<&Sender<Event>>,
+    events: Option<&EventBus>,
     label: &str,
+    restricted: bool,
 ) -> Result<serde_json::Value> {
     let mut cmd = base(s);
+    let guard = guard_for(s, restricted).await?;
+    if restricted {
+        cmd.args(RESTRICTED_EXTRACTORS);
+        guarded(&mut cmd, guard.as_ref());
+    }
     cmd.args([
         "--socket-timeout",
         &s.socket_timeout.clamp(5, 300).to_string(),
@@ -418,7 +450,21 @@ async fn run_ytdlp_json(
     Ok(serde_json::from_str(&data)?)
 }
 
-pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) -> Result<Media> {
+pub async fn inspect(s: &Settings, url: String, events: Option<&EventBus>) -> Result<Media> {
+    lookup(s, url, events, false).await
+}
+
+/// [`inspect`] for URLs that did not come from the user of the interface.
+pub async fn inspect_restricted(s: &Settings, url: String) -> Result<Media> {
+    lookup(s, url, None, true).await
+}
+
+async fn lookup(
+    s: &Settings,
+    url: String,
+    events: Option<&EventBus>,
+    restricted: bool,
+) -> Result<Media> {
     ensure!(valid(&url), "Enter an HTTP or HTTPS media URL");
     if is_playlist_url(&url) {
         let flat = run_ytdlp_json(
@@ -435,6 +481,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
             &url,
             events,
             "Playlist lookup",
+            restricted,
         )
         .await;
         if let Ok(flat_json) = flat
@@ -462,6 +509,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
                         &url,
                         events,
                         "Metadata lookup",
+                        restricted,
                     )
                     .await;
                     if let Ok(json) = by_idx {
@@ -473,6 +521,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
                             &entry_url,
                             events,
                             "Metadata lookup",
+                            restricted,
                         )
                         .await
                         .ok()
@@ -494,6 +543,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
                     &url,
                     events,
                     "Metadata lookup",
+                    restricted,
                 )
                 .await
                 .ok(),
@@ -509,6 +559,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
         &url,
         events,
         "Metadata lookup",
+        restricted,
     )
     .await?;
     let m = if json["entries"].is_array() {
@@ -526,6 +577,7 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
             &url,
             events,
             "Playlist lookup",
+            restricted,
         )
         .await;
         match flat {
@@ -541,6 +593,19 @@ pub async fn inspect(s: &Settings, url: String, events: Option<&Sender<Event>>) 
     Ok(m)
 }
 pub async fn thumbnail(cache: PathBuf, url: String) -> PathBuf {
+    fetch_thumbnail(cache, url, None).await
+}
+
+/// [`thumbnail`] for addresses reported by a site the user did not choose: neither the
+/// address nor its redirects may lead to this computer or its network.
+pub async fn thumbnail_restricted(cache: PathBuf, url: String) -> PathBuf {
+    let Ok(guard) = Guard::start().await else {
+        return PathBuf::new();
+    };
+    fetch_thumbnail(cache, url, Some(guard.url())).await
+}
+
+async fn fetch_thumbnail(cache: PathBuf, url: String, proxy: Option<String>) -> PathBuf {
     if !valid(&url) {
         return PathBuf::new();
     }
@@ -549,9 +614,13 @@ pub async fn thumbnail(cache: PathBuf, url: String) -> PathBuf {
         url.hash(&mut hash);
         let path = cache.join(format!("{:x}.jpg", hash.finish()));
         if !path.exists() {
-            let bytes = ureq::get(&url)
+            let mut request = ureq::get(&url)
                 .config()
-                .timeout_global(Some(Duration::from_secs(8)))
+                .timeout_global(Some(Duration::from_secs(8)));
+            if let Some(proxy) = proxy {
+                request = request.proxy(Some(ureq::Proxy::new(&proxy)?));
+            }
+            let bytes = request
                 .build()
                 .call()?
                 .body_mut()
@@ -585,6 +654,12 @@ pub async fn transfer(s: &Settings, j: &Job, mut emit: impl FnMut(Event)) -> Res
     );
     clipx_platform::storage::ensure_writable_dir(&j.folder).map_err(|msg| anyhow::anyhow!(msg))?;
     let mut cmd = base(s);
+    // Lives until the transfer ends.
+    let guard = guard_for(s, j.restricted).await?;
+    if j.restricted {
+        cmd.args(RESTRICTED_EXTRACTORS);
+        guarded(&mut cmd, guard.as_ref());
+    }
     let mut hash = DefaultHasher::new();
     (&j.url, &j.format.selector, &j.output, j.id).hash(&mut hash);
     let staging = j.folder.join(format!(".clipx-{:x}", hash.finish()));
@@ -1163,6 +1238,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn progress_never_replaces_a_warning_read_between_two_updates() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("clipx-interleave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let exe = root.join("yt-dlp");
+        // The pauses fix the order in which the two pipes are read.
+        let script = r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in -P) shift; staging="$1" ;; esac
+  shift
+done
+progress() {
+  printf 'CX:{"downloaded_bytes":%s,"total_bytes":100,"speed":50,"eta":1,"status":"downloading"}\t[download]  %s.0%%%% of 100.00B\n' "$1" "$1"
+}
+printf "media" > "$staging/clip.mp4"
+progress 20
+sleep 0.2
+echo "WARNING: between updates" >&2
+sleep 0.2
+progress 60
+progress 80
+printf 'FILE:"%s"\n' "$staging/clip.mp4"
+"#;
+        std::fs::write(&exe, script)?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+        let mut settings = Settings {
+            binaries: root.clone(),
+            ..Default::default()
+        };
+        settings.terminal.enabled = true;
+        let j = Job {
+            id: 8,
+            url: "https://example.org/watch?v=1".into(),
+            folder: root.clone(),
+            name: "clip".into(),
+            output: "mp4".into(),
+            ..Default::default()
+        };
+        let mut replaced = Vec::new();
+        transfer(&settings, &j, |ev| {
+            if let Event::Terminal(c) = ev
+                && c.line.contains('%')
+            {
+                replaced.push(c.replace_last);
+            }
+        })
+        .await?;
+        assert_eq!(replaced, [false, false, true]);
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn terminal_captures_real_ytdlp_cli_without_leaking_internal_markers() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("clipx-term-{}", std::process::id()));
@@ -1193,6 +1322,8 @@ printf 'CX:{"downloaded_bytes":80,"total_bytes":100,"speed":50,"eta":0,"status":
 printf 'CX:{"downloaded_bytes":100,"total_bytes":100,"speed":50,"eta":0,"status":"finished"}\t[download] 100%% of  100.00B in 00:00:02 at   50.00B/s\n'
 echo "CX_POST:started"
 echo "POST"
+# stdout and stderr are separate pipes; let the progress above be read first.
+sleep 0.2
 echo "WARNING: [generic] minor warning" >&2
 printf 'frame=  10 fps=30 speed=1.0x\rframe=  20 fps=30 speed=1.2x\n' >&2
 echo "[Merger] Merging formats into \"$out\""
@@ -1279,8 +1410,14 @@ printf 'FILE:"%s"\n' "$out"
             .collect();
         assert_eq!(prog_chunks.len(), 3);
         assert!(!prog_chunks[0].replace_last);
-        assert!(prog_chunks[1].replace_last);
-        assert!(prog_chunks[2].replace_last);
+        // A line may only be replaced while it is still the last one. The order in
+        // which the two pipes are read is not fixed, so compare with what came before.
+        for pair in prog_chunks.windows(2) {
+            let adjacent = chunks
+                .windows(2)
+                .any(|w| std::ptr::eq(&w[0], pair[0]) && std::ptr::eq(&w[1], pair[1]));
+            assert_eq!(pair[1].replace_last, adjacent, "{}", pair[1].line);
+        }
 
         // Stderr severity: WARNING -> Warning, FFmpeg progress -> Info (with CR replace_last).
         let warn = chunks
@@ -1334,5 +1471,45 @@ printf 'FILE:"%s"\n' "$out"
             parse_playlist_item_line("[download] 45.2% of 10.00MiB"),
             None
         );
+    }
+
+    /// Needs a real yt-dlp: `cargo test -p clipx-downloader -- --ignored restricted_`.
+    #[tokio::test]
+    #[ignore = "runs the installed yt-dlp"]
+    async fn restricted_ytdlp_cannot_reach_local_services() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let url = format!(
+            "http://127.0.0.1:{}/video.mp4",
+            listener.local_addr()?.port()
+        );
+        let guard = Guard::start().await?;
+        let mut cmd = base(&Settings::default());
+        guarded(&mut cmd, Some(&guard));
+        let output = cmd.args(["-J", "--", &url]).output().await?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("403"));
+        let reached = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(reached.is_err(), "the local service was contacted");
+        Ok(())
+    }
+
+    /// Looks up metadata only; nothing is downloaded.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn restricted_lookup_of_a_public_video_works_through_the_guard() -> Result<()> {
+        let url = "https://www.youtube.com/watch?v=jNQXAC9IVRw".to_owned();
+        let media = inspect_restricted(&Settings::default(), url).await?;
+        println!(
+            "{} ({} s, {} formats)",
+            media.title,
+            media.duration,
+            media.formats.len()
+        );
+        println!(
+            "largest format: {:?} bytes",
+            media.formats.iter().filter_map(|f| f.bytes).max()
+        );
+        assert!(!media.formats.is_empty());
+        Ok(())
     }
 }

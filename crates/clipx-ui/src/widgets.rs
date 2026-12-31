@@ -263,6 +263,61 @@ pub fn with_action_tooltip(
         .child(child)
 }
 
+/// Height and corner radius shared by every control of a Settings row: buttons, droplists
+/// and text fields.
+pub(crate) const CONTROL_HEIGHT: f32 = 30.;
+pub(crate) const CONTROL_RADIUS: f32 = 7.;
+
+/// An action button of Settings, drawn like the droplists beside it.
+pub(crate) fn settings_button(id: impl Into<ElementId>, p: Palette, cx: &App) -> Button {
+    shape_settings_button(Button::new(id))
+        .custom(droplist_settings_trigger_variant(p, cx))
+        .bg(p.elevated)
+}
+
+/// The highlighted action of a group, with the same shape as [`settings_button`].
+pub(crate) fn settings_primary_button(id: impl Into<ElementId>) -> Button {
+    shape_settings_button(Button::new(id)).primary()
+}
+
+fn shape_settings_button(button: Button) -> Button {
+    button
+        .small()
+        .h(px(CONTROL_HEIGHT))
+        .px(px(12.))
+        .gap(px(6.))
+        .flex_shrink_0()
+        .rounded(px(CONTROL_RADIUS))
+        .text_size(rem_px(12.5))
+}
+
+/// A square [`settings_button`] that only shows an icon.
+pub(crate) fn settings_icon_button(
+    id: impl Into<ElementId>,
+    glyph: &str,
+    p: Palette,
+    cx: &App,
+) -> Button {
+    settings_button(id, p, cx)
+        .w(px(CONTROL_HEIGHT))
+        .px_0()
+        .icon(icon(glyph).size(px(14.)))
+}
+
+/// The frame of a text or number field: the same height and border as the droplists.
+pub(crate) fn settings_field(invalid: bool, p: Palette) -> Div {
+    div()
+        .h(px(CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(if invalid { p.bad } else { p.line })
+        .bg(p.bg)
+        .hover(move |d| d.border_color(if invalid { p.bad } else { p.dim }))
+        .in_focus(move |d| d.border_color(if invalid { p.bad } else { p.accent }))
+}
+
 /// Custom button variant for ClipX Droplist triggers using centralized `FloatingTokens`.
 pub fn droplist_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
     let ft = FloatingTokens::from_palette(p);
@@ -288,7 +343,7 @@ pub fn droplist_minimal_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVar
 /// contrasting against Settings group cards (`p.rail`) across all built-in themes.
 pub fn droplist_settings_trigger_variant(p: Palette, cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
-        .color(p.elevated)
+        .color(p.line)
         .foreground(p.text)
         .hover(p.hover)
         .hover_foreground(p.text)
@@ -343,8 +398,8 @@ impl RenderOnce for ClipxDroplist {
         let mut trigger = Button::new(self.id)
             .custom(variant)
             .small()
-            .h(px(if is_minimal { 28. } else { 30. }))
-            .rounded(px(if is_minimal { 6. } else { 7. }))
+            .h(px(if is_minimal { 28. } else { CONTROL_HEIGHT }))
+            .rounded(px(if is_minimal { 6. } else { CONTROL_RADIUS }))
             .border_1()
             .border_color(if is_open {
                 self.p.accent
@@ -400,6 +455,9 @@ impl RenderOnce for ClipxDroplist {
                             ),
                     ),
             );
+        if is_settings {
+            trigger = trigger.bg(self.p.elevated);
+        }
         if self.full_width {
             trigger = trigger.w_full();
         }

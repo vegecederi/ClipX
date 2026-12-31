@@ -1557,142 +1557,45 @@ fn job_title(job: &Job, p: Palette, badge_id: &'static str, show_type_icon: bool
     media_title_row(show_type_icon, type_icon, title, trailing)
 }
 
-impl Screen {
-    pub(crate) fn matches_page(&self, j: &Job, page: Page) -> bool {
-        match page {
-            Page::Downloads => true,
-            Page::Favorites => j.favorite && j.state == State::Completed,
-            Page::History => {
-                !j.history_hidden
-                    && matches!(j.state, State::Completed | State::Failed | State::Cancelled)
-            }
-            Page::Converter
-            | Page::Compressor
-            | Page::Trimmer
-            | Page::Terminal
-            | Page::Settings => false,
+/// The library view a page shows, if it shows one.
+fn collection(page: Page) -> Option<clipx_core::library::Collection> {
+    use clipx_core::library::Collection;
+    match page {
+        Page::Downloads => Some(Collection::All),
+        Page::Favorites => Some(Collection::Favorites),
+        Page::History => Some(Collection::History),
+        Page::Converter | Page::Compressor | Page::Trimmer | Page::Terminal | Page::Settings => {
+            None
         }
     }
+}
+
+impl Screen {
+    pub(crate) fn matches_page(&self, j: &Job, page: Page) -> bool {
+        collection(page).is_some_and(|c| j.in_collection(c))
+    }
     pub fn visible(&self, cx: &App) -> Vec<usize> {
+        let Some(collection) = collection(self.page) else {
+            return Vec::new();
+        };
         let query = if self.searching {
             self.search.read(cx).value().to_lowercase()
         } else {
             String::new()
         };
-        let f = &self.filter;
-        let mut indices: Vec<usize> = self
-            .jobs
-            .iter()
-            .enumerate()
-            .filter(|(_, j)| {
-                if !self.matches_page(j, self.page) {
-                    return false;
-                }
-                if let Some(kind) = f.kind {
-                    let matches_kind = match kind {
-                        MediaTypeFilter::Playlist => j.playlist,
-                        MediaTypeFilter::Video => !j.playlist && j.media_kind() == MediaKind::Video,
-                        MediaTypeFilter::Audio => !j.playlist && j.media_kind() == MediaKind::Audio,
-                        MediaTypeFilter::Other => !j.playlist && j.media_kind() == MediaKind::Other,
-                    };
-                    if !matches_kind {
-                        return false;
-                    }
-                }
-                if let Some(ref fmt) = f.format
-                    && j.effective_extension().as_deref() != Some(fmt.as_str())
-                {
-                    return false;
-                }
-                if let Some(st) = f.state {
-                    let matches_state = if st == State::Failed {
-                        matches!(j.state, State::Failed | State::Interrupted)
-                    } else {
-                        j.state == st
-                    };
-                    if !matches_state {
-                        return false;
-                    }
-                }
-                if let Some(ref plat) = f.platform
-                    && j.platform_name().as_deref() != Some(plat.as_str())
-                {
-                    return false;
-                }
-                if let Some(res) = f.resolution {
-                    let h = j
-                        .meta
-                        .height
-                        .or_else(|| (j.format.height > 0).then_some(j.format.height));
-                    if h != Some(res) {
-                        return false;
-                    }
-                }
-                if self.page == Page::History && f.period != HistoryPeriod::All {
-                    let now_secs = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    let ts = j.meta.completed_at.or(j.meta.created_at).unwrap_or(0);
-                    let bucket = history_bucket(
-                        clipx_platform::utc_to_local_secs(ts),
-                        clipx_platform::utc_to_local_secs(now_secs),
-                    );
-                    let age = now_secs.saturating_sub(ts);
-                    let ok = match f.period {
-                        HistoryPeriod::All => true,
-                        HistoryPeriod::Today => bucket == HistoryBucket::Today,
-                        HistoryPeriod::Yesterday => bucket == HistoryBucket::Yesterday,
-                        HistoryPeriod::Last7Days => age <= 7 * 86_400,
-                        HistoryPeriod::Last30Days => age <= 30 * 86_400,
-                        HistoryPeriod::Earlier => bucket == HistoryBucket::Earlier,
-                    };
-                    if !ok {
-                        return false;
-                    }
-                }
-                query.is_empty() || j.name.to_lowercase().contains(&query)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if !f.is_default() {
-            indices.sort_by(|&a, &b| {
-                let ja = &self.jobs[a];
-                let jb = &self.jobs[b];
-                let ord = match f.sort {
-                    SortKey::Added => ja
-                        .meta
-                        .created_at
-                        .unwrap_or(ja.id)
-                        .cmp(&jb.meta.created_at.unwrap_or(jb.id)),
-                    SortKey::Name => ja
-                        .name
-                        .to_ascii_lowercase()
-                        .cmp(&jb.name.to_ascii_lowercase()),
-                    SortKey::Size => {
-                        let sa = if ja.playlist && ja.playlist_bytes > 0 {
-                            ja.playlist_bytes
-                        } else {
-                            ja.meta.size_bytes.or(ja.format.bytes).unwrap_or(0)
-                        };
-                        let sb = if jb.playlist && jb.playlist_bytes > 0 {
-                            jb.playlist_bytes
-                        } else {
-                            jb.meta.size_bytes.or(jb.format.bytes).unwrap_or(0)
-                        };
-                        sa.cmp(&sb)
-                    }
-                    SortKey::Duration => ja
-                        .meta
-                        .duration
-                        .unwrap_or(0)
-                        .cmp(&jb.meta.duration.unwrap_or(0)),
-                };
-                if f.ascending { ord } else { ord.reverse() }
-            });
-        }
-        indices
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        clipx_core::library::select(
+            &self.jobs,
+            collection,
+            &self.filter,
+            &query,
+            now,
+            clipx_platform::utc_to_local_secs,
+        )
     }
     pub fn navigate(&mut self, forward: bool, cx: &mut Context<Self>) {
         let indices = self.visible(cx);

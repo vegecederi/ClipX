@@ -1,7 +1,7 @@
 use clipx_core::{AccelMode, Availability, Settings, filename};
 use clipx_media::{
     FfmpegCapabilities, ProgressUpdate, SourceMediaInfo, detect_capabilities, extract_thumbnail,
-    ffmpeg, finalize_temp_file, parse_ffmpeg_progress_line, probe_media,
+    ffmpeg, finalize_unique, parse_ffmpeg_progress_line, probe_media,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -421,6 +421,12 @@ pub struct CompressorJob {
 pub enum CompressorRequest {
     AddFiles(Vec<PathBuf>, PathBuf),
     RemoveJob(i64),
+    /// Adds an already probed file and starts it, replying with the job id.
+    Submit(
+        Box<SourceMediaInfo>,
+        Box<CompressionConfig>,
+        async_channel::Sender<i64>,
+    ),
     SetAvailability(i64, Availability),
     UpdateConfig(i64, Box<CompressionConfig>),
     ApplyConfigToCompatible(CompressKind, Box<CompressionConfig>),
@@ -1064,10 +1070,11 @@ async fn run_single_compression(
 
         match status {
             Ok(s) if s.success() => {
-                let final_path = resolve_compressed_output_path(&source.path, &out_dir, &out_ext);
-                if let Err(msg) = finalize_temp_file(&temp_path, &final_path).await {
-                    return (job_id, Err(msg), fell_back, chosen_enc);
-                }
+                let pick = || resolve_compressed_output_path(&source.path, &out_dir, &out_ext);
+                let final_path = match finalize_unique(&temp_path, pick).await {
+                    Ok(path) => path,
+                    Err(msg) => return (job_id, Err(msg), fell_back, chosen_enc),
+                };
                 let final_size = tokio::fs::metadata(&final_path)
                     .await
                     .map(|m| m.len())
@@ -1110,6 +1117,28 @@ async fn run_single_compression(
     }
 
     (job_id, Err("Compression failed".into()), fell_back, None)
+}
+
+fn spawn_thumbnail(
+    state: &WorkerState,
+    id: i64,
+    info: SourceMediaInfo,
+    thumb_tx: &async_channel::Sender<(i64, PathBuf)>,
+    sem: &Arc<Semaphore>,
+) {
+    let bin_dir = state.settings.binaries.clone();
+    let ffmpeg_override = state.settings.ffmpeg_path.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let thumb_tx = thumb_tx.clone();
+    let sem = sem.clone();
+    tokio::spawn(async move {
+        let Ok(_permit) = sem.acquire().await else {
+            return;
+        };
+        if let Some(p) = extract_thumbnail(&bin_dir, &ffmpeg_override, &info, &thumb_dir).await {
+            let _ = thumb_tx.send((id, p)).await;
+        }
+    });
 }
 
 /// Starts the asynchronous compressor worker on the supplied Tokio runtime.
@@ -1157,7 +1186,7 @@ pub fn start_compressor(
                     match req {
                         CompressorRequest::Quit => {
                             for cancel in state.running.values() {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             }
                             while join_set.join_next().await.is_some() {}
                             break;
@@ -1223,26 +1252,7 @@ pub fn start_compressor(
                                         });
                                         state.emit_job(id);
                                         if needs_thumb {
-                                            let bin_dir = state.settings.binaries.clone();
-                                            let ffmpeg_override = state.settings.ffmpeg_path.clone();
-                                            let thumb_dir = state.thumb_dir.clone();
-                                            let thumb_tx = thumb_tx.clone();
-                                            let sem = thumb_sem.clone();
-                                            tokio::spawn(async move {
-                                                let Ok(_permit) = sem.acquire().await else {
-                                                    return;
-                                                };
-                                                if let Some(p) = extract_thumbnail(
-                                                    &bin_dir,
-                                                    &ffmpeg_override,
-                                                    &thumb_info,
-                                                    &thumb_dir,
-                                                )
-                                                .await
-                                                {
-                                                    let _ = thumb_tx.send((id, p)).await;
-                                                }
-                                            });
+                                            spawn_thumbnail(&state, id, thumb_info, &thumb_tx, &thumb_sem);
                                         }
                                     }
                                     Err(e) => {
@@ -1254,9 +1264,38 @@ pub fn start_compressor(
                                 }
                             }
                         }
+                        CompressorRequest::Submit(info, config, reply) => {
+                            let info = *info;
+                            let kind = CompressKind::from_source(&info);
+                            state.next_id += 1;
+                            let id = state.next_id;
+                            state.jobs.push(CompressorJob {
+                                id,
+                                kind,
+                                source: info.clone(),
+                                config: *config,
+                                state: CompressorState::Queued,
+                                availability: Availability::Available,
+                                progress: 0.0,
+                                speed: None,
+                                elapsed_secs: 0,
+                                eta_secs: None,
+                                output_path: None,
+                                final_size_bytes: None,
+                                error: None,
+                                used_encoder: None,
+                                fell_back_to_software: false,
+                            });
+                            state.emit_job(id);
+                            let _ = reply.try_send(id);
+                            state.start_ready_jobs(&mut join_set);
+                            if info.has_video || info.has_attached_pic {
+                                spawn_thumbnail(&state, id, info, &thumb_tx, &thumb_sem);
+                            }
+                        }
                         CompressorRequest::RemoveJob(id) => {
                             if let Some(cancel) = state.running.remove(&id) {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             }
                             state.jobs.retain(|j| j.id != id);
                             let _ = ev_tx.try_send(CompressorEvent::JobRemoved(id));
@@ -1266,7 +1305,7 @@ pub fn start_compressor(
                                 job.availability = availability;
                                 if availability != Availability::Available {
                                     if let Some(cancel) = state.running.get(&id) {
-                                        cancel.notify_waiters();
+                                        cancel.notify_one();
                                     } else if job.state == CompressorState::Queued {
                                         job.state = CompressorState::Cancelled;
                                     }
@@ -1326,7 +1365,7 @@ pub fn start_compressor(
                         }
                         CompressorRequest::Cancel(id) => {
                             if let Some(cancel) = state.running.get(&id) {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             } else if let Some(job) = state.jobs.iter_mut().find(|j| j.id == id)
                                 && matches!(job.state, CompressorState::Pending | CompressorState::Queued)
                             {
@@ -1336,7 +1375,7 @@ pub fn start_compressor(
                         }
                         CompressorRequest::CancelAll => {
                             for cancel in state.running.values() {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             }
                             let ids: Vec<i64> = state
                                 .jobs

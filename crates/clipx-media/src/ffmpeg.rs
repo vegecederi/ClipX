@@ -73,6 +73,32 @@ pub async fn finalize_temp_file(temp_path: &Path, final_path: &Path) -> Result<(
     Ok(())
 }
 
+/// Moves `temp` to the name `pick` chooses, without ever replacing a file: the name is
+/// claimed atomically first, so two jobs finishing together cannot pick the same one.
+pub async fn finalize_unique(temp: &Path, pick: impl Fn() -> PathBuf) -> Result<PathBuf, String> {
+    for _ in 0..100 {
+        let candidate = pick();
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+            .await
+        {
+            Ok(claim) => {
+                drop(claim);
+                if let Err(message) = finalize_temp_file(temp, &candidate).await {
+                    let _ = tokio::fs::remove_file(&candidate).await;
+                    return Err(message);
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("Failed to create the output file: {e}")),
+        }
+    }
+    Err("Could not find a free output name".into())
+}
+
 /// Appends the encoder-specific quality argument (CRF/CQ/QP/global_quality) to FFmpeg argv.
 pub fn push_video_quality_args(args: &mut Vec<String>, venc: &str, crf: u32) {
     let q = crf.clamp(0, 51).to_string();

@@ -1,5 +1,8 @@
 pub mod batch;
+pub mod downloads;
 pub mod i18n;
+pub mod library;
+pub mod media_ops;
 pub mod native_ipc;
 pub mod profiles;
 pub mod theme;
@@ -274,6 +277,27 @@ impl Default for TrimmerPrefs {
     }
 }
 
+/// Port of the local REST API when the user does not choose another one.
+pub const DEFAULT_API_PORT: u16 = 8765;
+
+/// Local REST API. Disabled unless the user turns it on, and only reachable from this
+/// computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiPrefs {
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Default for ApiPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_API_PORT,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalPrefs {
@@ -510,6 +534,11 @@ pub struct Settings {
     pub compressor: CompressorPrefs,
     #[serde(default)]
     pub trimmer: TrimmerPrefs,
+    #[serde(default)]
+    pub api: ApiPrefs,
+    /// Extra folders whose files the local API may process.
+    #[serde(default)]
+    pub api_media_folders: Vec<PathBuf>,
     pub sections: SettingsSections,
 
     // Advanced · Network
@@ -601,6 +630,8 @@ impl Default for Settings {
             converter: ConverterPrefs::default(),
             compressor: CompressorPrefs::default(),
             trimmer: TrimmerPrefs::default(),
+            api_media_folders: Vec::new(),
+            api: ApiPrefs::default(),
             sections: SettingsSections::default(),
             limit_speed: false,
             speed_limit: 0,
@@ -1237,6 +1268,10 @@ pub struct Job {
     pub output: String,
     pub sub: String,
     pub playlist: bool,
+    /// Submitted remotely: only site-specific extractors may be used, never the
+    /// generic one that fetches arbitrary addresses.
+    #[serde(default)]
+    pub restricted: bool,
     #[serde(default)]
     pub playlist_items: String,
     #[serde(default)]
@@ -1433,6 +1468,17 @@ pub fn filename(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_api_is_disabled_for_new_and_existing_settings() {
+        let legacy: Settings = serde_json::from_str(r#"{"theme":"default-dark"}"#).unwrap();
+        for prefs in [Settings::default().api, legacy.api] {
+            assert!(!prefs.enabled);
+            assert_eq!(prefs.port, DEFAULT_API_PORT);
+        }
+        let partial: ApiPrefs = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(partial.port, DEFAULT_API_PORT);
+    }
     #[test]
     fn output_stays_in_its_directory() {
         for name in ["../test", r"C:\foo\bar", "a/b", "my\nvideo"] {

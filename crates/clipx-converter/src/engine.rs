@@ -3,7 +3,7 @@ use anyhow::Result;
 use clipx_core::{AccelMode, Availability, Settings, filename};
 use clipx_media::{
     FfmpegCapabilities, ProgressUpdate, SourceMediaInfo, detect_capabilities, extract_thumbnail,
-    ffmpeg, finalize_temp_file, parse_ffmpeg_progress_line, probe_media,
+    ffmpeg, finalize_unique, parse_ffmpeg_progress_line, probe_media,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -58,6 +58,12 @@ pub struct ConverterJob {
 pub enum ConverterRequest {
     AddFiles(Vec<PathBuf>, ConversionConfig),
     RemoveJob(i64),
+    /// Adds an already probed file and starts it, replying with the job id.
+    Submit(
+        Box<SourceMediaInfo>,
+        Box<ConversionConfig>,
+        async_channel::Sender<i64>,
+    ),
     SetAvailability(i64, Availability),
     StartAll(ConversionConfig),
     StartBatch(Vec<(i64, ConversionConfig)>),
@@ -708,11 +714,9 @@ async fn run_single_conversion(
 
         match status {
             Ok(s) if s.success() => {
-                let final_path = resolve_output_path(&source.path, &out_dir, config.output_format);
-                if let Err(msg) = finalize_temp_file(&temp_path, &final_path).await {
-                    return (job_id, Err(msg), fell_back, chosen_enc);
-                }
-                return (job_id, Ok(final_path), fell_back, chosen_enc);
+                let pick = || resolve_output_path(&source.path, &out_dir, config.output_format);
+                let result = finalize_unique(&temp_path, pick).await;
+                return (job_id, result, fell_back, chosen_enc);
             }
             Ok(s) => {
                 let _ = tokio::fs::remove_file(&temp_path).await;
@@ -750,6 +754,28 @@ async fn run_single_conversion(
     }
 
     (job_id, Err("Conversion failed".into()), fell_back, None)
+}
+
+fn spawn_thumbnail(
+    state: &WorkerState,
+    id: i64,
+    info: SourceMediaInfo,
+    thumb_tx: &async_channel::Sender<(i64, PathBuf)>,
+    sem: &Arc<tokio::sync::Semaphore>,
+) {
+    let bin_dir = state.settings.binaries.clone();
+    let ffmpeg_override = state.settings.ffmpeg_path.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let thumb_tx = thumb_tx.clone();
+    let sem = sem.clone();
+    tokio::spawn(async move {
+        let Ok(_permit) = sem.acquire().await else {
+            return;
+        };
+        if let Some(p) = extract_thumbnail(&bin_dir, &ffmpeg_override, &info, &thumb_dir).await {
+            let _ = thumb_tx.send((id, p)).await;
+        }
+    });
 }
 
 /// Starts the asynchronous converter worker on the supplied Tokio runtime.
@@ -797,7 +823,7 @@ pub fn start(
                     match req {
                         ConverterRequest::Quit => {
                             for cancel in state.running.values() {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             }
                             while join_set.join_next().await.is_some() {}
                             break;
@@ -858,26 +884,7 @@ pub fn start(
                                         state.jobs.push(job);
                                         state.emit_job(id);
                                         if needs_thumb {
-                                            let bin_dir = state.settings.binaries.clone();
-                                            let ffmpeg_override = state.settings.ffmpeg_path.clone();
-                                            let thumb_dir = state.thumb_dir.clone();
-                                            let thumb_tx = thumb_tx.clone();
-                                            let sem = thumb_sem.clone();
-                                            tokio::spawn(async move {
-                                                let Ok(_permit) = sem.acquire().await else {
-                                                    return;
-                                                };
-                                                if let Some(p) = extract_thumbnail(
-                                                    &bin_dir,
-                                                    &ffmpeg_override,
-                                                    &thumb_info,
-                                                    &thumb_dir,
-                                                )
-                                                .await
-                                                {
-                                                    let _ = thumb_tx.send((id, p)).await;
-                                                }
-                                            });
+                                            spawn_thumbnail(&state, id, thumb_info, &thumb_tx, &thumb_sem);
                                         }
                                     }
                                     Err(e) => {
@@ -889,9 +896,36 @@ pub fn start(
                                 }
                             }
                         }
+                        ConverterRequest::Submit(info, config, reply) => {
+                            let info = *info;
+                            let needs_thumb = info.has_video || info.has_attached_pic;
+                            state.next_id += 1;
+                            let id = state.next_id;
+                            state.jobs.push(ConverterJob {
+                                id,
+                                source: info.clone(),
+                                config: (*config).clone(),
+                                state: ConverterState::Pending,
+                                availability: Availability::Available,
+                                progress: 0.0,
+                                speed: None,
+                                elapsed_secs: 0,
+                                eta_secs: None,
+                                output_path: None,
+                                error: None,
+                                used_encoder: None,
+                                fell_back_to_software: false,
+                            });
+                            state.emit_job(id);
+                            let _ = reply.try_send(id);
+                            state.enqueue(HashMap::from([(id, *config)]), false, &mut join_set);
+                            if needs_thumb {
+                                spawn_thumbnail(&state, id, info, &thumb_tx, &thumb_sem);
+                            }
+                        }
                         ConverterRequest::RemoveJob(id) => {
                             if let Some(cancel) = state.running.remove(&id) {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             }
                             state.jobs.retain(|j| j.id != id);
                             let _ = ev_tx.try_send(ConverterEvent::JobRemoved(id));
@@ -901,7 +935,7 @@ pub fn start(
                                 job.availability = availability;
                                 if availability != Availability::Available {
                                     if let Some(cancel) = state.running.get(&id) {
-                                        cancel.notify_waiters();
+                                        cancel.notify_one();
                                     } else if job.state == ConverterState::Queued {
                                         job.state = ConverterState::Cancelled;
                                     }
@@ -921,7 +955,7 @@ pub fn start(
                         }
                         ConverterRequest::Cancel(id) => {
                             if let Some(cancel) = state.running.get(&id) {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             } else if let Some(job) = state.jobs.iter_mut().find(|j| j.id == id)
                                 && matches!(job.state, ConverterState::Pending | ConverterState::Queued)
                             {
@@ -931,7 +965,7 @@ pub fn start(
                         }
                         ConverterRequest::CancelAll => {
                             for cancel in state.running.values() {
-                                cancel.notify_waiters();
+                                cancel.notify_one();
                             }
                             let ids: Vec<i64> = state
                                 .jobs

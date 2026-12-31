@@ -31,6 +31,8 @@ WINDOWS_CROSS_CRATES = (
     "clipx-converter",
     "clipx-compressor",
     "clipx-trimmer",
+    "clipx-api",
+    "clipx-operations",
 )
 SHA_PIN_RE = re.compile(r"^\s*-?\s*uses:\s*([^@\s]+)@([0-9a-f]{40})\b")
 USES_RE = re.compile(r"^\s*-?\s*uses:\s*(\S+)")

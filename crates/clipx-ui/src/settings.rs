@@ -8,7 +8,7 @@ use gpui_component::switch::Switch;
 /// builds all settings pages needed over 600 KB of stack whichever page was open, and
 /// Windows only reserves 1 MB for the main thread by default.
 #[inline(never)]
-fn on_own_frame<R>(build: impl FnOnce() -> R) -> R {
+pub(crate) fn on_own_frame<R>(build: impl FnOnce() -> R) -> R {
     build()
 }
 
@@ -23,6 +23,7 @@ impl Screen {
             SettingsPage::Downloads,
             SettingsPage::Storage,
             SettingsPage::Network,
+            SettingsPage::ApiServer,
             SettingsPage::Advanced,
             SettingsPage::Tools,
             SettingsPage::About,
@@ -467,12 +468,7 @@ impl Screen {
                         .child(on_own_frame(|| Self::preference(
                             "reset-statusbar",
                             false,
-                            Button::new("reset-statusbar")
-                                .small()
-                                .outline()
-                                .rounded(px(6.))
-                                .h(rem_px(28.))
-                                .px_3()
+                            crate::widgets::settings_button("reset-statusbar", p, cx)
                                 .label(i18n::t("action-reset"))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.prefs.status_bar = StatusBarLayout::default();
@@ -655,12 +651,7 @@ impl Screen {
                     Self::preference(
                         "manage-profiles",
                         false,
-                        Button::new("btn-manage-profiles")
-                            .small()
-                            .outline()
-                            .rounded(px(6.))
-                            .h(rem_px(28.))
-                            .px_3()
+                        crate::widgets::settings_button("btn-manage-profiles", p, cx)
                             .icon(icon("settings").size(px(13.)))
                             .label(i18n::t("profile-manage"))
                             .on_click(|_, _, cx| {
@@ -713,6 +704,8 @@ impl Screen {
 
             SettingsPage::Storage => self.storage_sections(p, cx),
 
+            SettingsPage::ApiServer => self.api_sections(p, cx),
+
             SettingsPage::Network => on_own_frame(|| {
                 let speed_raw = self.speed_limit_input.read(cx).value().to_string();
                 let speed_invalid =
@@ -728,12 +721,8 @@ impl Screen {
                                 d.child(caption("0-9", p).text_size(rem_px(11.)).text_color(p.bad))
                             })
                             .child(
-                                div()
+                                crate::widgets::settings_field(speed_invalid, p)
                                     .w(px(86.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(if speed_invalid { p.bad } else { p.line })
-                                    .bg(p.rail)
                                     .font_family(mono_font(cx))
                                     .child(clipboard::input(
                                         &self.speed_limit_input,
@@ -779,13 +768,9 @@ impl Screen {
                                 )
                             })
                             .child(
-                                div()
+                                crate::widgets::settings_field(proxy_invalid, p)
                                     .w(px(210.))
                                     .max_w_full()
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(if proxy_invalid { p.bad } else { p.line })
-                                    .bg(p.rail)
                                     .font_family(mono_font(cx))
                                     .child(clipboard::input(
                                         &self.proxy_input,
@@ -1195,8 +1180,8 @@ impl Screen {
                                     div()
                                         .max_w(px(220.))
                                         .px(px(8.))
-                                        .h(rem_px(30.))
-                                        .rounded(px(6.))
+                                        .h(px(crate::widgets::CONTROL_HEIGHT))
+.rounded(px(crate::widgets::CONTROL_RADIUS))
                                         .border_1()
                                         .border_color(p.line)
                                         .bg(p.bg)
@@ -1207,12 +1192,7 @@ impl Screen {
                                 .child(crate::widgets::with_tooltip(
                                     "tip-tools-browse-out",
                                     i18n::t("tip-choose-folder"),
-                                    Button::new("tools-browse-out")
-.icon_box(30., 15.)
-                                        .outline()
-                                        .flex_shrink_0()
-                                        .rounded(px(7.))
-                                        .icon(icon("folder-open").size(px(15.)))
+                                    crate::widgets::settings_icon_button("tools-browse-out", "folder-open", p, cx)
                                         .on_click(cx.listener(|_, _, w, cx| {
                                             let prompt = crate::prompt_for_paths_native(
                                                 w,
@@ -1272,8 +1252,8 @@ impl Screen {
                                     div()
                                         .max_w(px(220.))
                                         .px(px(8.))
-                                        .h(rem_px(30.))
-                                        .rounded(px(6.))
+                                        .h(px(crate::widgets::CONTROL_HEIGHT))
+.rounded(px(crate::widgets::CONTROL_RADIUS))
                                         .border_1()
                                         .border_color(p.line)
                                         .bg(p.bg)
@@ -1284,12 +1264,7 @@ impl Screen {
                                 .child(crate::widgets::with_tooltip(
                                     "tip-tools-browse-cmp-out",
                                     i18n::t("tip-choose-folder"),
-                                    Button::new("tools-browse-cmp-out")
-.icon_box(30., 15.)
-                                        .outline()
-                                        .flex_shrink_0()
-                                        .rounded(px(7.))
-                                        .icon(icon("folder-open").size(px(15.)))
+                                    crate::widgets::settings_icon_button("tools-browse-cmp-out", "folder-open", p, cx)
                                         .on_click(cx.listener(|_, _, w, cx| {
                                             let prompt = crate::prompt_for_paths_native(
                                                 w,
@@ -1396,21 +1371,21 @@ impl Screen {
                             .py(px(11.))
                             .border_b_1()
                             .border_color(p.line.opacity(0.45))
-                            .child(on_own_frame(|| Button::new("check-ytdlp")
-                                .small()
-                                .outline()
-                                .label(i18n::t("pref-check-updates"))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.maintenance_msg = Some((true, i18n::t("tool-checking")));
-                                    s.send(Request::CheckYtdlpUpdate);
-                                    cx.notify();
-                                }))))
+                            .child(on_own_frame(|| crate::widgets::settings_button(
+                                "check-ytdlp",
+                                p,
+                                cx
+                            )
+                            .label(i18n::t("pref-check-updates"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.maintenance_msg = Some((true, i18n::t("tool-checking")));
+                                s.send(Request::CheckYtdlpUpdate);
+                                cx.notify();
+                            }))))
                             .child(on_own_frame(|| crate::widgets::with_tooltip(
                                 "tip-update-ytdlp",
                                 update_tip,
-                                Button::new("update-ytdlp")
-                                    .small()
-                                    .outline()
+                                crate::widgets::settings_button("update-ytdlp", p, cx)
                                     .disabled(!self.tools.ytdlp_can_update)
                                     .label(i18n::t("pref-update-ytdlp"))
                                     .on_click(cx.listener(|s, _, _, cx| {
@@ -1419,32 +1394,38 @@ impl Screen {
                                         cx.notify();
                                     })),
                             )))
-                            .child(on_own_frame(|| Button::new("open-logs")
-                                .small()
-                                .outline()
-                                .label(i18n::t("pref-open-logs"))
-                                .on_click(|_, _, _| {
-                                    clipx_platform::open(clipx_platform::logs_dir())
-                                })))
-                            .child(on_own_frame(|| Button::new("clear-cache")
-                                .small()
-                                .outline()
-                                .label(i18n::t("pref-clear-thumbs"))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.maintenance_msg = Some((true, i18n::t("tool-cache-cleared")));
-                                    s.send(Request::ClearThumbnailCache);
-                                    cx.notify();
-                                }))))
-                            .child(on_own_frame(|| Button::new("copy-diag")
-                                .small()
-                                .outline()
-                                .label(i18n::t("pref-copy-diag"))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    let report = s.system_info_report();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(report));
-                                    s.show_notice(i18n::t("tool-diag-copied"), w, cx);
-                                    cx.notify();
-                                }))))))
+                            .child(on_own_frame(|| crate::widgets::settings_button(
+                                "open-logs",
+                                p,
+                                cx
+                            )
+                            .label(i18n::t("pref-open-logs"))
+                            .on_click(|_, _, _| {
+                                clipx_platform::open(clipx_platform::logs_dir())
+                            })))
+                            .child(on_own_frame(|| crate::widgets::settings_button(
+                                "clear-cache",
+                                p,
+                                cx
+                            )
+                            .label(i18n::t("pref-clear-thumbs"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.maintenance_msg = Some((true, i18n::t("tool-cache-cleared")));
+                                s.send(Request::ClearThumbnailCache);
+                                cx.notify();
+                            }))))
+                            .child(on_own_frame(|| crate::widgets::settings_button(
+                                "copy-diag",
+                                p,
+                                cx
+                            )
+                            .label(i18n::t("pref-copy-diag"))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let report = s.system_info_report();
+                                cx.write_to_clipboard(ClipboardItem::new_string(report));
+                                s.show_notice(i18n::t("tool-diag-copied"), w, cx);
+                                cx.notify();
+                            }))))))
                         .when_some(self.maintenance_msg.clone(), |d, (ok, msg)| {
                             d.child(
                                 div()
@@ -1655,17 +1636,13 @@ impl Screen {
 
                 let action_btn: AnyElement = on_own_frame(|| match upd_state.clone() {
                     clipx_updater::UpdateState::Checking { .. } => on_own_frame(|| {
-                        Button::new("btn-check-updates")
-                            .small()
-                            .outline()
+                        crate::widgets::settings_button("btn-check-updates", p, cx)
                             .disabled(true)
                             .label(i18n::t("pref-check-updates-checking"))
                             .into_any_element()
                     }),
                     clipx_updater::UpdateState::Downloading { .. } => on_own_frame(|| {
-                        Button::new("btn-cancel-update")
-                            .small()
-                            .outline()
+                        crate::widgets::settings_button("btn-cancel-update", p, cx)
                             .label(i18n::t("update-dialog-cancel"))
                             .on_click(|_, _, cx| {
                                 if cx.has_global::<AppController>() {
@@ -1675,34 +1652,26 @@ impl Screen {
                             .into_any_element()
                     }),
                     clipx_updater::UpdateState::Verifying { .. } => on_own_frame(|| {
-                        Button::new("btn-busy-update")
-                            .small()
-                            .outline()
+                        crate::widgets::settings_button("btn-busy-update", p, cx)
                             .disabled(true)
                             .label(i18n::t("statusbar-update-verifying"))
                             .into_any_element()
                     }),
                     clipx_updater::UpdateState::Installing { .. } => on_own_frame(|| {
-                        Button::new("btn-installing-update")
-                            .small()
-                            .outline()
+                        crate::widgets::settings_button("btn-installing-update", p, cx)
                             .disabled(true)
                             .label(i18n::t("statusbar-update-installing"))
                             .into_any_element()
                     }),
                     clipx_updater::UpdateState::ReadyToInstall { .. } => on_own_frame(|| {
-                        Button::new("btn-restart-update")
-                            .small()
-                            .primary()
+                        crate::widgets::settings_primary_button("btn-restart-update")
                             .label(i18n::t("pref-check-updates-restart-btn"))
                             .on_click(|_, _, cx| crate::updater_ui::request_restart_to_update(cx))
                             .into_any_element()
                     }),
                     clipx_updater::UpdateState::UpdateAvailable(meta) => on_own_frame(|| {
                         if can_auto_install {
-                            Button::new("btn-download-update")
-                                .small()
-                                .primary()
+                            crate::widgets::settings_primary_button("btn-download-update")
                                 .label(i18n::t("pref-check-updates-download-btn"))
                                 .on_click(move |_, _, cx| {
                                     if cx.has_global::<AppController>() {
@@ -1714,9 +1683,7 @@ impl Screen {
                                 .into_any_element()
                         } else {
                             let url = crate::updater_ui::safe_release_url(Some(&meta));
-                            Button::new("btn-open-update-release")
-                                .small()
-                                .outline()
+                            crate::widgets::settings_button("btn-open-update-release", p, cx)
                                 .label(i18n::t("update-dialog-open-release"))
                                 .on_click(move |_, _, _| {
                                     crate::updater_ui::open_external_url(url.clone())
@@ -1726,9 +1693,7 @@ impl Screen {
                     }),
                     clipx_updater::UpdateState::Failed { .. } => on_own_frame(|| {
                         let retry_meta = meta_opt.clone().filter(|_| can_auto_install);
-                        Button::new("btn-retry-update")
-                            .small()
-                            .outline()
+                        crate::widgets::settings_button("btn-retry-update", p, cx)
                             .label(i18n::t("update-dialog-retry"))
                             .on_click(move |_, _, cx| {
                                 if !cx.has_global::<AppController>() {
@@ -1744,9 +1709,7 @@ impl Screen {
                             .into_any_element()
                     }),
                     _ => on_own_frame(|| {
-                        Button::new("btn-check-updates")
-                            .small()
-                            .outline()
+                        crate::widgets::settings_button("btn-check-updates", p, cx)
                             .label(i18n::t("pref-check-updates-btn"))
                             .on_click(|_, _, cx| {
                                 if cx.has_global::<AppController>() {
@@ -1852,9 +1815,7 @@ impl Screen {
                             Self::preference(
                                 "preview-update-dialog",
                                 false,
-                                Button::new("btn-preview-update-dialog")
-                                    .small()
-                                    .outline()
+                                crate::widgets::settings_button("btn-preview-update-dialog", p, cx)
                                     .label(i18n::t("pref-preview-update-dialog"))
                                     .on_click(|_, _, cx| {
                                         crate::updater_ui::open_update_preview(cx);

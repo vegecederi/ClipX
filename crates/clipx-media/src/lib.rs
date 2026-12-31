@@ -2,7 +2,7 @@ pub mod ffmpeg;
 pub mod formats;
 pub mod probe;
 
-pub use ffmpeg::{ProgressUpdate, finalize_temp_file, parse_ffmpeg_progress_line};
+pub use ffmpeg::{ProgressUpdate, finalize_temp_file, finalize_unique, parse_ffmpeg_progress_line};
 pub use formats::{
     MediaCategory, MediaInputRejection, OutputFormat, RESOLUTION_OPTIONS,
     SUPPORTED_AUDIO_INPUT_EXTENSIONS, SUPPORTED_VIDEO_INPUT_EXTENSIONS, VIDEO_FPS_OPTIONS,

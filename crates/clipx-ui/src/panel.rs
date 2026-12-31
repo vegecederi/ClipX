@@ -180,12 +180,19 @@ impl Screen {
         };
         row()
             .min_w_0()
+            .gap(px(6.))
+            .items_center()
             .child(caption(label, p))
             .child(crate::widgets::with_tooltip(
                 ["tip-folder", "tip-default", "tip-bin"][kind],
                 i18n::t("tip-choose-folder"),
-                tool_plain(["folder", "default", "bin"][kind], "folder-open")
-                    .on_click(cx.listener(move |s, _, w, cx| s.folder_picker(kind, w, cx))),
+                crate::widgets::settings_icon_button(
+                    ["folder", "default", "bin"][kind],
+                    "folder-open",
+                    p,
+                    cx,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| s.folder_picker(kind, w, cx))),
             ))
     }
     fn file_picker(&self, kind: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -372,14 +379,8 @@ impl Screen {
                     .border_color(p.line),
             )
             .child(
-                div()
+                crate::widgets::settings_field(invalid, p)
                     .w(px(108.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if invalid { p.bad } else { p.line })
-                    .hover(|d| d.border_color(if invalid { p.bad } else { p.dim }))
-                    .in_focus(|d| d.border_color(if invalid { p.bad } else { p.accent }))
-                    .bg(p.rail)
                     .font_family(mono_font(cx))
                     .child(clipboard::input(
                         &self.accent_input,
@@ -563,9 +564,7 @@ impl Screen {
         let built_with_sec =
             settings_group(i18n::t("about-built-with"), built_with_rows, None, p, cx);
 
-        let copy_btn = Button::new("copy-sysinfo")
-            .small()
-            .outline()
+        let copy_btn = crate::widgets::settings_button("copy-sysinfo", p, cx)
             .icon(icon("copy").xsmall())
             .label(i18n::t("about-copy-sysinfo"))
             .on_click(cx.listener(move |s, _, w, cx| {
@@ -638,8 +637,7 @@ impl Screen {
         let credits_sec =
             settings_group(i18n::t("about-project-credits"), credits_rows, None, p, cx).child(
                 row().pt_2().child(
-                    Button::new("quit")
-                        .small()
+                    crate::widgets::settings_button("quit", p, cx)
                         .label(i18n::t("about-quit"))
                         .on_click(|_, _, cx| request_quit(cx)),
                 ),

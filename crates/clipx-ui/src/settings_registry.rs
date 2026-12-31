@@ -142,6 +142,14 @@ entries! {
         "fragment-retries": "pref-fragment-retries";
         "proxy": "pref-proxy", "pref-proxy-info";
     }
+    ApiServer {
+        "api-enabled": "pref-api-enabled", "pref-api-enabled-info" => "rest http swagger openapi";
+        "api-port": "pref-api-port", "pref-api-port-info" => "rest http localhost";
+        "api-status": "pref-api-status" => "rest server servidor";
+        "api-token": "pref-api-token", "pref-api-token-info" => "bearer auth";
+        "api-folders": "pref-api-folders", "pref-api-folders-info" => "media pasta folder path";
+        "api-swagger": "pref-api-swagger", "pref-api-swagger-info" => "openapi docs";
+    }
     BehaviorSub {
         "resume": "pref-resume";
         "keep-partial": "pref-keep-partial";

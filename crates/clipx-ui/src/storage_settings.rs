@@ -330,12 +330,12 @@ impl Screen {
         };
         let refresh_btn = row()
             .id("storage-refresh-btn")
-            .h(rem_px(28.))
-            .px(px(10.))
+            .h(px(crate::widgets::CONTROL_HEIGHT))
+            .px(px(12.))
             .gap(px(6.))
             .flex_shrink_0()
             .items_center()
-            .rounded(px(6.))
+            .rounded(px(crate::widgets::CONTROL_RADIUS))
             .border_1()
             .border_color(p.line)
             .bg(p.elevated)
@@ -370,6 +370,7 @@ impl Screen {
                     mono.clone(),
                     secondary.clone(),
                     reduce,
+                    cx,
                 ));
             }
         } else {
@@ -557,23 +558,19 @@ fn render_volume_card(
     mono: SharedString,
     secondary: SharedString,
     reduce: bool,
+    cx: &App,
 ) -> Div {
     let open_path = entry.primary_path.clone();
     let display_path = entry.primary_path.display().to_string();
-    let open_btn = Button::new(SharedString::from(format!("storage-open-{idx}")))
-        .small()
-        .outline()
-        .rounded(px(6.))
-        .h(rem_px(28.))
-        .px(px(10.))
-        .flex_shrink_0()
-        .icon(icon("folder-open").size(px(13.)))
-        .label(i18n::t("storage-open-folder"))
-        .on_click(move |_, _, _| {
-            if open_path.exists() {
-                clipx_platform::open(open_path.clone());
-            }
-        });
+    let open_btn =
+        crate::widgets::settings_button(SharedString::from(format!("storage-open-{idx}")), p, cx)
+            .icon(icon("folder-open").size(px(13.)))
+            .label(i18n::t("storage-open-folder"))
+            .on_click(move |_, _, _| {
+                if open_path.exists() {
+                    clipx_platform::open(open_path.clone());
+                }
+            });
 
     let mut card = div()
         .w_full()

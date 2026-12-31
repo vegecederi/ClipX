@@ -10,6 +10,9 @@ Distributed packages bundle or rely on the following open-source projects:
 - FFmpeg / FFprobe (LGPL / GPL, depending on build) — https://ffmpeg.org
 - GPUI & gpui-component (Apache-2.0) — https://github.com/zed-industries/zed
 - Tokio (MIT) — https://tokio.rs
+- Axum (MIT) — https://github.com/tokio-rs/axum
+- Utoipa (MIT OR Apache-2.0) — https://github.com/juhaku/utoipa
+- Swagger UI (Apache-2.0) — https://github.com/swagger-api/swagger-ui
 - rusqlite / SQLite (MIT / Public Domain) — https://www.sqlite.org
 - Project Fluent / fluent-bundle (Apache-2.0 / MIT) — https://projectfluent.org
 - Lucide Icons (ISC) — https://lucide.dev

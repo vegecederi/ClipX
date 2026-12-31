@@ -1,12 +1,19 @@
+mod events;
+mod guard;
 pub mod monitor;
+mod plan;
 mod process;
+mod service;
 mod ytdlp_update;
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use clipx_core::*;
 pub use clipx_media as media;
 use clipx_storage::Store;
+pub use events::EventBus;
+pub use plan::{PlanError, job_meta_from_media, plan_job};
 pub use process::{url_host, valid};
+pub use service::DownloadService;
 use std::{collections::HashMap, path::PathBuf};
 use tokio::{
     runtime::Runtime,
@@ -93,6 +100,8 @@ pub struct ToolDiagnostics {
 }
 
 pub enum Request {
+    /// A request whose sender wants to know what happened: the affected job's id.
+    Command(Command, Sender<Result<i64, CommandError>>),
     Inspect(String),
     InspectBatch {
         batch_id: String,
@@ -132,6 +141,7 @@ pub enum Request {
     Settings(Box<Settings>),
     Quit,
 }
+#[derive(Debug, Clone)]
 pub enum Event {
     Job(Box<Job>),
     Removed(i64),
@@ -187,6 +197,20 @@ pub enum Event {
     Terminal(TerminalChunk),
     Tray(clipx_platform::TrayEvent),
 }
+#[derive(Debug)]
+pub enum Command {
+    Add(Box<Job>),
+    Cancel(i64),
+    Retry(i64),
+    SetFavorite(i64, bool),
+    RemoveFromHistory(i64),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandError {
+    NotFound,
+    Duplicate,
+    NotAllowed(State),
+}
 pub struct Client {
     pub tx: Sender<Request>,
     pub rx: Receiver<Event>,
@@ -197,6 +221,8 @@ pub struct Session {
     pub client: Client,
     pub worker: JoinHandle<()>,
     pub instance_guard: Option<clipx_platform::InstanceGuard>,
+    /// The same engine, for callers other than the interface.
+    pub downloads: DownloadService,
 }
 
 pub fn start(rt: &Runtime) -> Result<Option<Session>> {
@@ -214,7 +240,9 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
     };
     let (store, settings, jobs) = Store::open(dir.clone(), folder)?;
     let (tx, requests) = async_channel::unbounded();
-    let (events, rx) = async_channel::unbounded();
+    let events = EventBus::new(jobs.clone(), settings.clone());
+    let rx = events.subscribe();
+    let downloads = DownloadService::new(events.clone(), tx.clone(), dir.join("cache"));
     if let Some(recv) = instance_rx {
         let out = events.clone();
         rt.spawn(async move {
@@ -266,6 +294,7 @@ pub fn start(rt: &Runtime) -> Result<Option<Session>> {
         },
         worker: rt.spawn(worker.run(requests)),
         instance_guard,
+        downloads,
     }))
 }
 /// Number of dispatches ahead of a waiting job before its effective priority ages upward.
@@ -300,7 +329,7 @@ struct Worker {
     cache: PathBuf,
     settings: Settings,
     jobs: Vec<Job>,
-    events: Sender<Event>,
+    events: EventBus,
     running: HashMap<i64, AbortHandle>,
     retry_timers: HashMap<i64, AbortHandle>,
     retry_tx: Sender<Request>,
@@ -541,8 +570,71 @@ impl Worker {
             let _ = state;
         }
     }
+    /// Checks that a command can apply, then runs it through [`Self::handle`] so it
+    /// behaves exactly like the same action in the interface.
+    async fn execute(&mut self, command: Command, next: &mut i64) -> Result<i64, CommandError> {
+        let find = |jobs: &[Job], id| {
+            jobs.iter()
+                .find(|j| j.id == id)
+                .map(|j| (j.state, j.retry_in_secs.is_some()))
+                .ok_or(CommandError::NotFound)
+        };
+        match command {
+            Command::Add(job) => {
+                if clipx_core::is_duplicate_active(&self.jobs, &job.url) {
+                    return Err(CommandError::Duplicate);
+                }
+                self.handle(Request::Add(job), next).await;
+                Ok(*next)
+            }
+            Command::Cancel(id) => {
+                let (state, retry_pending) = find(&self.jobs, id)?;
+                if state == State::Queued || state.running() {
+                    self.handle(Request::Cancel(id), next).await;
+                } else if retry_pending {
+                    self.handle(Request::CancelRetry(id), next).await;
+                } else {
+                    return Err(CommandError::NotAllowed(state));
+                }
+                Ok(id)
+            }
+            Command::Retry(id) => {
+                let (state, _) = find(&self.jobs, id)?;
+                if !state.retryable() {
+                    return Err(CommandError::NotAllowed(state));
+                }
+                self.handle(Request::Resume(id), next).await;
+                Ok(id)
+            }
+            Command::SetFavorite(id, favorite) => {
+                let job = self
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == id)
+                    .ok_or(CommandError::NotFound)?;
+                if favorite && !job.can_favorite() {
+                    return Err(CommandError::NotAllowed(job.state));
+                }
+                self.handle(Request::SetFavorite(id, favorite), next).await;
+                Ok(id)
+            }
+            Command::RemoveFromHistory(id) => {
+                let (state, _) = find(&self.jobs, id)?;
+                if state == State::Queued || state.running() {
+                    return Err(CommandError::NotAllowed(state));
+                }
+                if !self.jobs.iter().any(|j| j.id == id && j.in_history()) {
+                    return Err(CommandError::NotFound);
+                }
+                self.handle(Request::RemoveFromHistory(id), next).await;
+                Ok(id)
+            }
+        }
+    }
     async fn handle(&mut self, req: Request, next: &mut i64) {
         match req {
+            // Unwrapped by the run loop before reaching this point.
+            Request::Command(..) => {}
             Request::Quit => {
                 for (_, handle) in self.batch_lookups.drain() {
                     handle.abort();
@@ -645,6 +737,7 @@ impl Worker {
                     || self.settings.ffmpeg_path != s.ffmpeg_path
                     || self.settings.ffprobe_path != s.ffprobe_path;
                 self.settings = s;
+                self.events.set_settings(self.settings.clone());
                 if let Err(e) = self.store.settings(&self.settings) {
                     self.error(e)
                 }
@@ -1059,7 +1152,7 @@ impl Worker {
             }
             Request::SetFavorite(id, fav) => {
                 if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
-                    let next = fav && job.state == State::Completed && !job.missing();
+                    let next = fav && job.can_favorite();
                     if job.favorite != next || (!fav && job.favorite) {
                         job.favorite = if fav { next } else { false };
                         self.publish(id);
@@ -1242,9 +1335,12 @@ impl Worker {
                                     line: "[ClipX] Refreshing media metadata after HTTP 403 before retrying...".into(),
                                 }),
                             ));
-                            if let Ok(fresh) =
+                            let lookup = if job.restricted {
+                                process::inspect_restricted(&settings, job.url.clone()).await
+                            } else {
                                 process::inspect(&settings, job.url.clone(), None).await
-                            {
+                            };
+                            if let Ok(fresh) = lookup {
                                 // Preserve exact requested audio/video mode and height; never silently downgrade.
                                 let matched = fresh.formats.iter().find(|f| {
                                     f.audio == job.format.audio
@@ -1333,6 +1429,10 @@ impl Worker {
                 }
                 request = requests.recv() => match request {
                     Ok(Request::Quit) | Err(_) => break,
+                    Ok(Request::Command(command, reply)) => {
+                        let result = self.execute(command, &mut next).await;
+                        let _ = reply.try_send(result);
+                    }
                     Ok(request) => {
                         let refresh = matches!(request, Request::Remove(_) | Request::RemoveMissing(_) | Request::RemoveQueued(_) | Request::ClearCompleted | Request::DeleteFile(_) | Request::Rename(..));
                         self.handle(request, &mut next).await;
@@ -1372,7 +1472,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("clipx-events-{}", std::process::id()));
         let (store, mut settings, _) = Store::open(root.clone(), root.clone())?;
         settings.notifications = false;
-        let (events, rx) = async_channel::unbounded();
+        let events = EventBus::default();
+        let rx = events.subscribe();
         let (retry_tx, _retry_rx) = async_channel::unbounded();
         let mut worker = Worker {
             store,
@@ -1469,7 +1570,8 @@ mod tests {
         let track1 = pl_dir.join("001 - Track One.mp3");
         std::fs::write(&track1, b"audio")?;
 
-        let (events, _rx) = async_channel::unbounded();
+        let events = EventBus::default();
+        let _rx = events.subscribe();
         let (retry_tx, _retry_rx) = async_channel::unbounded();
         let mut worker = Worker {
             store,
@@ -1639,7 +1741,8 @@ printf 'FILE:"%s"\n' "$out"
             )?;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
             let (tx, requests) = async_channel::unbounded();
-            let (events, rx) = async_channel::unbounded();
+            let events = EventBus::default();
+            let rx = events.subscribe();
             let mut worker = Worker {
                 store,
                 settings,
@@ -1754,7 +1857,8 @@ printf 'FILE:"%s"\n' "$out"
         let media =
             process::inspect(&settings, "http://127.0.0.1:18372/slow.mp4".into(), None).await?;
         let (tx, requests) = async_channel::unbounded();
-        let (events, rx) = async_channel::unbounded();
+        let events = EventBus::default();
+        let rx = events.subscribe();
         let worker = tokio::spawn(
             Worker {
                 store,
@@ -1848,7 +1952,8 @@ printf 'FILE:"%s"\n' "$out"
         let _ = std::fs::remove_dir_all(&root);
         let (store, settings, _) = Store::open(root.clone(), root.clone())?;
         let (tx, _rx_req) = async_channel::unbounded();
-        let (events, _rx) = async_channel::unbounded();
+        let events = EventBus::default();
+        let _rx = events.subscribe();
         let mut worker = Worker {
             store,
             settings,
@@ -1941,7 +2046,8 @@ printf 'FILE:"%s"\n' "$out"
         let _ = std::fs::remove_dir_all(&root);
         let (store, settings, _) = Store::open(root.clone(), root.clone())?;
         let (tx, _rx_req) = async_channel::unbounded();
-        let (events, rx) = async_channel::unbounded();
+        let events = EventBus::default();
+        let rx = events.subscribe();
         let mut worker = Worker {
             store,
             settings,
@@ -2218,6 +2324,149 @@ exit 12
             std::fs::read(root.join("test % file.mp4"))?
         );
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_share_the_queue_and_reach_every_subscriber() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, settings, jobs) =
+            Store::open(dir.path().join("data"), dir.path().join("media"))?;
+        let bus = EventBus::new(jobs.clone(), settings.clone());
+        let (interface, other) = (bus.subscribe(), bus.subscribe());
+        let (tx, requests) = async_channel::unbounded();
+        let mut worker = Worker {
+            store,
+            cache: dir.path().join("cache"),
+            settings,
+            jobs,
+            events: bus.clone(),
+            running: HashMap::new(),
+            retry_timers: HashMap::new(),
+            retry_tx: tx.clone(),
+            lookup: None,
+            batch_lookups: HashMap::new(),
+            thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            pending_refresh: Default::default(),
+            wait_order: HashMap::new(),
+            wait_skips: HashMap::new(),
+            enqueue_seq: 0,
+        };
+        // Runs the command logic directly so that nothing is actually transferred.
+        drop(requests);
+        let mut next = 0;
+        let job = Job {
+            url: "https://example.com/v".into(),
+            name: "v".into(),
+            folder: dir.path().into(),
+            output: "mp4".into(),
+            ..Default::default()
+        };
+        let id = worker
+            .execute(Command::Add(Box::new(job.clone())), &mut next)
+            .await
+            .unwrap();
+        assert_eq!(bus.download(id).unwrap().job.state, State::Queued);
+        assert_eq!(
+            worker.execute(Command::Add(Box::new(job)), &mut next).await,
+            Err(CommandError::Duplicate)
+        );
+        assert_eq!(
+            worker.execute(Command::Retry(id), &mut next).await,
+            Err(CommandError::NotAllowed(State::Queued))
+        );
+        worker
+            .execute(Command::Cancel(id), &mut next)
+            .await
+            .unwrap();
+        assert_eq!(bus.download(id).unwrap().job.state, State::Cancelled);
+        worker.execute(Command::Retry(id), &mut next).await.unwrap();
+        assert_eq!(bus.download(id).unwrap().job.state, State::Queued);
+        assert_eq!(
+            worker.execute(Command::Cancel(99), &mut next).await,
+            Err(CommandError::NotFound)
+        );
+        for receiver in [interface, other] {
+            let states: Vec<State> = std::iter::from_fn(|| receiver.try_recv().ok())
+                .filter_map(|e| match e {
+                    Event::Job(j) => Some(j.state),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(states, [State::Queued, State::Cancelled, State::Queued]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn favorites_and_history_commands_persist_and_keep_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, settings, _) = Store::open(dir.path().join("data"), dir.path().join("media"))?;
+        let file = dir.path().join("done.mp4");
+        std::fs::write(&file, b"media")?;
+        let done = Job {
+            id: 1,
+            state: State::Completed,
+            file: file.clone(),
+            ..Default::default()
+        };
+        let queued = Job {
+            id: 2,
+            state: State::Queued,
+            ..Default::default()
+        };
+        store.save(&done)?;
+        store.save(&queued)?;
+        let (tx, _requests) = async_channel::unbounded();
+        let mut worker = Worker {
+            store,
+            cache: dir.path().join("cache"),
+            settings,
+            jobs: vec![queued, done],
+            events: EventBus::default(),
+            running: HashMap::new(),
+            retry_timers: HashMap::new(),
+            retry_tx: tx,
+            lookup: None,
+            batch_lookups: HashMap::new(),
+            thumb_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            pending_refresh: Default::default(),
+            wait_order: HashMap::new(),
+            wait_skips: HashMap::new(),
+            enqueue_seq: 0,
+        };
+        let mut next = 2;
+        worker
+            .execute(Command::SetFavorite(1, true), &mut next)
+            .await
+            .unwrap();
+        worker
+            .execute(Command::RemoveFromHistory(1), &mut next)
+            .await
+            .unwrap();
+        assert_eq!(
+            worker
+                .execute(Command::SetFavorite(2, true), &mut next)
+                .await,
+            Err(CommandError::NotAllowed(State::Queued))
+        );
+        assert_eq!(
+            worker
+                .execute(Command::RemoveFromHistory(2), &mut next)
+                .await,
+            Err(CommandError::NotAllowed(State::Queued))
+        );
+        assert_eq!(
+            worker
+                .execute(Command::RemoveFromHistory(1), &mut next)
+                .await,
+            Err(CommandError::NotFound)
+        );
+        drop(worker);
+        let (_, _, jobs) = Store::open(dir.path().join("data"), dir.path().join("media"))?;
+        let saved = jobs.iter().find(|j| j.id == 1).unwrap();
+        assert!(saved.favorite && saved.history_hidden);
+        assert!(file.exists());
         Ok(())
     }
 }

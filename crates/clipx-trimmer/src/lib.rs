@@ -7,7 +7,9 @@ mod export;
 mod playback;
 mod preview;
 
-pub use export::{ExportRequest, TrimMethod, build_export_args, output_path};
+pub use export::{
+    ExportRequest, TrimMethod, build_export_args, output_path, run_export, temp_path,
+};
 
 use clipx_media::SourceMediaInfo;
 use std::{
@@ -281,7 +283,7 @@ async fn worker(requests: async_channel::Receiver<Request>, events: async_channe
                     Request::Export(request) => {
                         if exports.is_empty() {
                             let temp = export::temp_path(&request);
-                            let handle = exports.spawn(export::run(
+                            let handle = exports.spawn(export::run_export(
                                 *request,
                                 temp.clone(),
                                 events.clone(),

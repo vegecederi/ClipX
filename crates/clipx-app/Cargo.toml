@@ -6,6 +6,8 @@ license="MIT"
 repository="https://github.com/vegecederi/ClipX"
 
 [dependencies]
+clipx-operations={path="../clipx-operations"}
+clipx-api={path="../clipx-api"}
 clipx-core={path="../clipx-core"}
 clipx-compressor={path="../clipx-compressor"}
 clipx-converter={path="../clipx-converter"}
