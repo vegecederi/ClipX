@@ -10,6 +10,13 @@ Rules for every contributor and AI agent working in this repository.
 - Handle Unicode paths, spaces, disconnected external volumes, and differing path separators safely.
 
 ## 2. Crate Boundaries & Workspace Impact
+Crates live under `crates/<group>/`:
+- `core/`: `clipx-core`, `clipx-storage`
+- `platform/`: `clipx-platform`, `clipx-updater`
+- `media/`: `clipx-media`, `clipx-downloader`, `clipx-converter`, `clipx-compressor`, `clipx-trimmer`, `clipx-operations`
+- `integrations/`: `clipx-ai`, `clipx-api`, `clipx-native-host`
+- `ui/`: `clipx-ui`, `clipx-app`
+
 - `clipx-platform`: OS integration, processes, volumes/disk space, writability checks, clipboard, tray, DWM borders.
 - `clipx-core`: data models, Settings, Download Profiles, centralized destination resolution, Theme Engine, i18n.
 - `clipx-storage`: SQLite/TOML persistence and deduplicated managed storage accounting.

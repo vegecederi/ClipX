@@ -1,0 +1,26 @@
+[package]
+name = "clipx-api"
+version = "26.5.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-core = { path = "../../core/clipx-core" }
+axum = { version = "0.8", default-features = false, features=["http1", "json", "tokio", "query"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3"
+# `vendored` embeds Swagger UI, so builds do not download it.
+utoipa-swagger-ui = { version = "10", default-features = false, features = ["axum", "vendored"] }
+getrandom = "0.4"
+subtle = "2"
+# Already part of the tree through axum; only used to build the event stream.
+futures-util = { version = "0.3", default-features = false }
+tracing = "0.1"
+serde_json = "1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["io-util", "rt-multi-thread"] }

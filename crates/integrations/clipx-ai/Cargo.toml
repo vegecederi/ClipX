@@ -1,0 +1,14 @@
+[package]
+name="clipx-ai"
+version="26.5.1"
+edition="2024"
+license="MIT"
+repository="https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-core={path="../../core/clipx-core"}
+serde={version="1",features=["derive"]}
+serde_json="1"
+futures-lite="2"
+ureq="3"
+url="2"

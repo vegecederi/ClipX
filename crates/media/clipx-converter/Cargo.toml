@@ -1,0 +1,15 @@
+[package]
+name = "clipx-converter"
+version = "26.5.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-core = { path = "../../core/clipx-core" }
+clipx-media = { path = "../clipx-media" }
+clipx-platform = { path = "../../platform/clipx-platform" }
+anyhow = "1"
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }

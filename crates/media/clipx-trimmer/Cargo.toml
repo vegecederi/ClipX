@@ -1,0 +1,13 @@
+[package]
+name = "clipx-trimmer"
+version = "26.5.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-core = { path = "../../core/clipx-core" }
+clipx-media = { path = "../clipx-media" }
+clipx-platform = { path = "../../platform/clipx-platform" }
+async-channel = "2"
+tokio = { version = "1", features = ["full"] }

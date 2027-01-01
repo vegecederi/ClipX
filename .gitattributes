@@ -1,8 +1,8 @@
 # Signature verification and legacy SQLite fixtures require exact bytes.
-crates/clipx-downloader/tests/fixtures/SHA2-256SUMS -text
-crates/clipx-downloader/tests/fixtures/SHA2-256SUMS.sig -text
-crates/clipx-downloader/src/yt-dlp-signing-key.asc text eol=lf
-crates/clipx-storage/tests/fixtures/*.sqlite* -text
+crates/media/clipx-downloader/tests/fixtures/SHA2-256SUMS -text
+crates/media/clipx-downloader/tests/fixtures/SHA2-256SUMS.sig -text
+crates/media/clipx-downloader/src/yt-dlp-signing-key.asc text eol=lf
+crates/core/clipx-storage/tests/fixtures/*.sqlite* -text
 
 # Languages
 website/** linguist-vendored=true

@@ -1,7 +1,7 @@
 [workspace]
-members=["crates/*"]
+members=["crates/*/*"]
 resolver="3"
-default-members=["crates/clipx-app"]
+default-members=["crates/ui/clipx-app"]
 
 [profile.dev]
 debug=0

@@ -1,0 +1,23 @@
+[package]
+name="clipx-app"
+version="26.5.1"
+edition="2024"
+license="MIT"
+repository="https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-operations={path="../../media/clipx-operations"}
+clipx-api={path="../../integrations/clipx-api"}
+clipx-core={path="../../core/clipx-core"}
+clipx-compressor={path="../../media/clipx-compressor"}
+clipx-converter={path="../../media/clipx-converter"}
+clipx-platform={path="../../platform/clipx-platform"}
+clipx-ui={path="../clipx-ui"}
+clipx-downloader={path="../../media/clipx-downloader"}
+clipx-storage={path="../../core/clipx-storage"}
+clipx-updater={path="../../platform/clipx-updater"}
+tracing-subscriber="0.3"
+tokio={version="1",features=["rt-multi-thread"]}
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource="0.1"

@@ -1,0 +1,19 @@
+[package]
+name = "clipx-operations"
+version = "26.5.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vegecederi/ClipX"
+
+[dependencies]
+clipx-core = { path = "../../core/clipx-core" }
+clipx-platform = { path = "../../platform/clipx-platform" }
+clipx-media = { path = "../clipx-media" }
+clipx-converter = { path = "../clipx-converter" }
+clipx-compressor = { path = "../clipx-compressor" }
+clipx-trimmer = { path = "../clipx-trimmer" }
+tokio = { version = "1", features = ["rt", "sync", "time", "fs", "io-util", "macros"] }
+async-channel = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
