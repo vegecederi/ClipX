@@ -57,17 +57,17 @@ jobs:
       - name: Build AppImage
         run: |
           chmod +x packaging/linux/build-appimage.sh
-          ./packaging/linux/build-appimage.sh target/tools ClipX-26.5.1-linux-x86_64.AppImage
-          test -x dist/ClipX-26.5.1-linux-x86_64.AppImage
+          ./packaging/linux/build-appimage.sh target/tools ClipX-27.1-linux-x86_64.AppImage
+          test -x dist/ClipX-27.1-linux-x86_64.AppImage
       - name: Generate Linux CycloneDX SBOM
-        run: python3 scripts/generate-sbom.py linux dist/ClipX-26.5.1-linux-x86_64.AppImage target/ClipX.AppDir/usr/bin/bin dist/ClipX-26.5.1-linux-x86_64.cdx.json
+        run: python3 scripts/generate-sbom.py linux dist/ClipX-27.1-linux-x86_64.AppImage target/ClipX.AppDir/usr/bin/bin dist/ClipX-27.1-linux-x86_64.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-appimage
           if-no-files-found: error
           path: |
-            dist/ClipX-26.5.1-linux-x86_64.AppImage
-            dist/ClipX-26.5.1-linux-x86_64.cdx.json
+            dist/ClipX-27.1-linux-x86_64.AppImage
+            dist/ClipX-27.1-linux-x86_64.cdx.json
 
   build-windows:
     name: Build Windows Installer (x64)
@@ -117,18 +117,18 @@ jobs:
         shell: pwsh
         run: |
           iscc packaging/windows/clipx.iss
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist/ClipX-26.5.1-windows-x64-setup.exe)) {
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist/ClipX-27.1-windows-x64-setup.exe)) {
             throw "Installer build failed"
           }
       - name: Generate Windows CycloneDX SBOM
-        run: python scripts/generate-sbom.py windows dist/ClipX-26.5.1-windows-x64-setup.exe dist/win-stage/bin dist/ClipX-26.5.1-windows-x64.cdx.json
+        run: python scripts/generate-sbom.py windows dist/ClipX-27.1-windows-x64-setup.exe dist/win-stage/bin dist/ClipX-27.1-windows-x64.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
           if-no-files-found: error
           path: |
-            dist/ClipX-26.5.1-windows-x64-setup.exe
-            dist/ClipX-26.5.1-windows-x64.cdx.json
+            dist/ClipX-27.1-windows-x64-setup.exe
+            dist/ClipX-27.1-windows-x64.cdx.json
 
   test-linux-appimage:
     name: Test Linux AppImage compatibility (Ubuntu 24.04)
@@ -155,10 +155,10 @@ jobs:
           path: dist
       - name: Run headless AppImage compatibility smoke test
         run: |
-          chmod +x dist/ClipX-26.5.1-linux-x86_64.AppImage scripts/smoke-appimage.sh
-          ./scripts/smoke-appimage.sh dist/ClipX-26.5.1-linux-x86_64.AppImage \
+          chmod +x dist/ClipX-27.1-linux-x86_64.AppImage scripts/smoke-appimage.sh
+          ./scripts/smoke-appimage.sh dist/ClipX-27.1-linux-x86_64.AppImage \
             --expected-glibc 2.39 \
-            --expected-version "ClipX v26.5.1" \
+            --expected-version "ClipX v27.1 (27.1.0)" \
             --allow-no-fuse
 
   checksums:
@@ -173,8 +173,8 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum ClipX-26.5.1-windows-x64-setup.exe ClipX-26.5.1-linux-x86_64.AppImage \
-            ClipX-26.5.1-windows-x64.cdx.json ClipX-26.5.1-linux-x86_64.cdx.json > SHA256SUMS.txt
+          sha256sum ClipX-27.1-windows-x64-setup.exe ClipX-27.1-linux-x86_64.AppImage \
+            ClipX-27.1-windows-x64.cdx.json ClipX-27.1-linux-x86_64.cdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -198,17 +198,17 @@ jobs:
       - name: Verify release checksums before attesting
         working-directory: release-assets
         run: |
-          sha256sum ClipX-26.5.1-windows-x64-setup.exe ClipX-26.5.1-linux-x86_64.AppImage \
-            ClipX-26.5.1-windows-x64.cdx.json ClipX-26.5.1-linux-x86_64.cdx.json | diff - SHA256SUMS.txt
+          sha256sum ClipX-27.1-windows-x64-setup.exe ClipX-27.1-linux-x86_64.AppImage \
+            ClipX-27.1-windows-x64.cdx.json ClipX-27.1-linux-x86_64.cdx.json | diff - SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
       - name: Generate build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            release-assets/ClipX-26.5.1-windows-x64-setup.exe
-            release-assets/ClipX-26.5.1-linux-x86_64.AppImage
-            release-assets/ClipX-26.5.1-windows-x64.cdx.json
-            release-assets/ClipX-26.5.1-linux-x86_64.cdx.json
+            release-assets/ClipX-27.1-windows-x64-setup.exe
+            release-assets/ClipX-27.1-linux-x86_64.AppImage
+            release-assets/ClipX-27.1-windows-x64.cdx.json
+            release-assets/ClipX-27.1-linux-x86_64.cdx.json
             release-assets/SHA256SUMS.txt
 
   publish:
@@ -242,33 +242,48 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RELEASE_NOTES="$(cat <<'EOF'
-          **ClipX v26.5.1** is a maintenance release. It adds no new features.
+          **Happy New Year, everyone! 🎉** Thank you for every download, report and contribution. We are opening the year with the biggest ClipX update so far: an assistant inside the app, a local API for your own tools, and a new language.
 
-          ### Why this release
-          The files of v26.5 were replaced after it was first published, so their checksums no longer matched the ones recorded by package managers, and installing it through Rustyard failed integrity verification. v26.5.1 ships the same fixes as newly built files under a new version number.
+          ## ✨ Clippy, the built-in assistant
+          Ask for what you want in plain words, in a side panel (`Ctrl+Shift+A`) or in its own window.
 
-          ### Fixes since the original v26.5 build
-          - **Windows startup:** ClipX no longer exits silently on launch ([#1](https://github.com/vegecederi/ClipX/issues/1)).
-          - **Windows Settings:** fixed a stack overflow when opening Settings.
-          - **Fonts:** DM Sans now loads on Windows, and a font that fails to load no longer closes the app.
-          - **Diagnostics:** startup errors and panics are logged to `%LOCALAPPDATA%\clipx\logs` on Windows and `~/.local/share/clipx/logs` on Linux.
+          - **Your provider, your model:** OpenAI, Anthropic, Google Gemini, Ollama or any OpenAI-compatible server. API keys are kept in the system credential store, never in ClipX's settings files.
+          - **Does the work:** starts, follows, cancels and retries downloads; converts, compresses and trims media; searches the library, marks favorites and manages download profiles.
+          - **Plans longer requests** and shows the progress of each step, asks when something is ambiguous and suggests what to do next.
+          - **Conversations:** attach video or audio, edit or delete messages, and search, rename, pin or delete past chats.
+          - **You stay in control:** tools can be turned off, changes can require confirmation, and destructive actions always do. Deleted files go to the system trash; where there is none, they are left in place.
 
-          Coming from v26.4.2 or earlier? See the [v26.5 release notes](https://github.com/vegecederi/ClipX/releases/tag/v26.5) for the Trimmer and the other changes in that version.
+          Clippy needs a provider of your choice: an account with an API key, or a local model. What you send it, including the results of its tools, goes to that provider, which may charge for it.
 
-          ### Downloads & Integrity
-          Official releases include SHA-256 checksums (`SHA256SUMS.txt`), CycloneDX SBOMs (`*.cdx.json`), SHA-256-verified bundled tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`), and GitHub Artifact Attestations verified before publishing.
-          - **Windows (x64 Installer):** `ClipX-26.5.1-windows-x64-setup.exe`
-          - **Linux (x86_64 AppImage):** `ClipX-26.5.1-linux-x86_64.AppImage`
+          ## 🔌 ClipX API v1
+          A REST API for scripts and automations on your own computer.
+
+          - Downloads, library, history, favorites, conversion, compression, trimming and live events.
+          - Off by default, reachable only from `127.0.0.1` and protected by a token. Enable it in **Settings → API**.
+          - OpenAPI specification and Swagger UI included. See the [API guide](https://github.com/vegecederi/ClipX/blob/v27.1/docs/api/README.md).
+
+          ## 🌍 Also in this release
+          - **Ukrainian** interface, contributed by @VoronUA1 in [#2](https://github.com/vegecederi/ClipX/pull/2).
+          - A more polished Settings screen.
+          - Updated D-Bus libraries, fixing two RustSec advisories (RUSTSEC-2026-0751 and RUSTSEC-2026-0752).
+
+          **Full changelog:** https://github.com/vegecederi/ClipX/compare/v27.1...v27.1
+
+          ## 📦 Downloads & integrity
+          Official releases include SHA-256 checksums, CycloneDX SBOMs, SHA-256-verified bundled tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`) and GitHub Artifact Attestations verified before publishing.
+
+          - **Windows (x64 installer):** `ClipX-27.1-windows-x64-setup.exe`
+          - **Linux (x86_64 AppImage):** `ClipX-27.1-linux-x86_64.AppImage`
           - **Checksums:** `SHA256SUMS.txt`
-          - **SBOM:** `ClipX-26.5.1-windows-x64.cdx.json`, `ClipX-26.5.1-linux-x86_64.cdx.json`
-          - **Provenance:** GitHub Artifact Attestations (see `docs/security/release-security.md`)
+          - **SBOM:** `ClipX-27.1-windows-x64.cdx.json`, `ClipX-27.1-linux-x86_64.cdx.json`
+          - **Provenance:** see `docs/security/release-security.md`
           EOF
           )"
-          gh release create "${GITHUB_REF_NAME}" --verify-tag --repo "$GITHUB_REPOSITORY" \
-            release-assets/ClipX-26.5.1-windows-x64-setup.exe \
-            release-assets/ClipX-26.5.1-linux-x86_64.AppImage \
-            release-assets/ClipX-26.5.1-windows-x64.cdx.json \
-            release-assets/ClipX-26.5.1-linux-x86_64.cdx.json \
+          gh release create "${GITHUB_REF_NAME}" --draft --verify-tag --repo "$GITHUB_REPOSITORY" \
+            release-assets/ClipX-27.1-windows-x64-setup.exe \
+            release-assets/ClipX-27.1-linux-x86_64.AppImage \
+            release-assets/ClipX-27.1-windows-x64.cdx.json \
+            release-assets/ClipX-27.1-linux-x86_64.cdx.json \
             release-assets/SHA256SUMS.txt \
-            --title "ClipX v26.5.1" \
+            --title "ClipX v27.1 — The Intelligence Update" \
             --notes "$RELEASE_NOTES"

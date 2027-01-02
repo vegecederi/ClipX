@@ -1,6 +1,6 @@
-; ClipX 26.5.1 — Inno Setup Installer Script
+; ClipX 27.1 — Inno Setup Installer Script
 #define MyAppName "ClipX"
-#define MyAppVersion "26.5.1"
+#define MyAppVersion "27.1"
 #define MyAppPublisher "vegecederi"
 #define MyAppURL "https://github.com/vegecederi/ClipX"
 #define MyAppExeName "clipx.exe"
@@ -19,7 +19,7 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 LicenseFile=..\..\LICENSE
 OutputDir=..\..\dist
-OutputBaseFilename=ClipX-26.5.1-windows-x64-setup
+OutputBaseFilename=ClipX-27.1-windows-x64-setup
 SetupIconFile=clipx.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 WizardStyle=modern

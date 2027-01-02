@@ -10,7 +10,7 @@
   </p>
 </div>
 
-ClipX is a desktop app for downloading and editing video and audio, built with Rust and GPUI.
+ClipX is a desktop app for downloading and editing video and audio, built with Rust and GPUI. It comes with Clippy, a built-in assistant, and a local REST API for your own scripts.
 
 ## Features
 
@@ -18,8 +18,28 @@ ClipX is a desktop app for downloading and editing video and audio, built with R
 - **Converter:** convert local media to other formats.
 - **Compressor:** reduce file size with configurable quality.
 - **Trimmer:** cut video and audio on a preview timeline, with accurate or lossless export.
+- **Clippy:** ask in plain words and the assistant downloads, converts, compresses, trims and organizes for you.
+- **REST API:** control ClipX from scripts and automations on your computer.
 
 It also includes themes, interface fonts, storage monitoring, a system tray menu, notifications and automatic updates, in English, Brazilian Portuguese and Ukrainian.
+
+## Clippy
+
+Open Clippy with `Ctrl+Shift+A`, in a side panel or in its own window, and choose a provider in **Settings → Clippy**: OpenAI, Anthropic, Google Gemini, Ollama or any OpenAI-compatible server.
+
+It can run downloads and media tools, search your library, manage download profiles and plan longer requests. Conversations are saved and searchable. You can turn its tools off or require confirmation for every change; destructive actions always ask first.
+
+API keys are stored in the system credential store. Your messages, attached details and tool results are sent to the provider you choose, which may charge for them.
+
+## REST API
+
+The ClipX API manages downloads, the library, conversion, compression, trimming and live events while the app is running. It is off by default, listens only on `127.0.0.1` and requires a token. Enable it in **Settings → API**, then:
+
+```bash
+curl http://127.0.0.1:8765/api/v1/health
+```
+
+Interactive documentation is served at `http://127.0.0.1:8765/swagger-ui/`. See the [API guide](docs/api/README.md) for endpoints and examples.
 
 ## Installation
 
@@ -57,6 +77,7 @@ rustyard install clipx
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+N` | New download |
+| `Ctrl+Shift+A` | Open or close Clippy |
 | `Ctrl+B` | Collapse or expand the sidebar |
 | `Ctrl+F` | Search the current view |
 | `Ctrl+,` | Settings |

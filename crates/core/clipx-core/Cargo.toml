@@ -1,6 +1,6 @@
 [package]
 name="clipx-core"
-version="26.5.1"
+version="27.1.0"
 edition="2024"
 license="MIT"
 repository="https://github.com/vegecederi/ClipX"

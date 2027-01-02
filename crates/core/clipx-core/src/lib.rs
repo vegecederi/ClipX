@@ -1652,11 +1652,11 @@ mod tests {
     #[test]
     fn centralized_version_helpers_match_v26_4_1() {
         assert_eq!(APP_NAME, "ClipX");
-        assert_eq!(APP_VERSION_SEMVER, "26.5.1");
-        assert_eq!(app_version_public(), "26.5.1");
-        assert_eq!(app_version_short(), "v26.5.1");
-        assert_eq!(app_version_display(), "v26.5.1");
-        assert_eq!(app_version_cli(), "ClipX v26.5.1");
+        assert_eq!(APP_VERSION_SEMVER, "27.1.0");
+        assert_eq!(app_version_public(), "27.1");
+        assert_eq!(app_version_short(), "v27.1");
+        assert_eq!(app_version_display(), "v27.1");
+        assert_eq!(app_version_cli(), "ClipX v27.1 (27.1.0)");
         assert_eq!(format_public_version("26.4.0"), "26.4");
         assert_eq!(format_public_version("26.4.1"), "26.4.1");
         assert_eq!(format_public_version("26.4.2"), "26.4.2");
